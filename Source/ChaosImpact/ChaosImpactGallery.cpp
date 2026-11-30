@@ -162,6 +162,18 @@ namespace
 	{
 		P.Arc(C, Radius, Time * 360.0f, Time * 360.0f + 250.0f, Ice, 5.0f);
 	}
+
+	/** A work's ペイント still coming: its picture dimmed under the turning ring, and 読み込み中 at its foot (that picture only). */
+	void GaPaintLoading(const FPainter& P, const FBox2D& R, const float Time)
+	{
+		GaRound(P, R, 12.0f, FLinearColor(0.0f, 0.0f, 0.02f, 0.5f));
+		const FPainter Mark{P.Geometry, P.Elements, P.Layer + 1, P.Alpha};
+		const float Side = static_cast<float>(FMath::Min(R.GetSize().X, R.GetSize().Y));
+		GaSpinner(Mark, FVector2D(R.GetCenter().X, R.Min.Y + R.GetSize().Y * 0.44), FMath::Max(10.0f, Side * 0.12f), Time);
+		const float Size = FMath::Clamp(Side * 0.1f, 13.0f, 22.0f);
+		GaText(Mark, TEXT("読み込み中"), static_cast<float>(R.GetCenter().X), static_cast<float>(R.Max.Y) - Size * 1.9f, Size, static_cast<float>(R.GetSize().X) - 10.0f,
+			Paper, ETextAlign::Center, TEXT("Bold"));
+	}
 }
 
 // ---- Opening and closing -----------------------------------------------------------------------------------------------
@@ -450,6 +462,12 @@ TArray<UTexture*> UChaosImpactGallery::PaintTextures(const FString& PostId) cons
 		Cache->GetTextures(Download->Key, Out);
 	}
 	return Out;
+}
+
+bool UChaosImpactGallery::IsPaintFailed(const FString& PostId) const
+{
+	const FDownload* Download = Downloads.Find(PostId);
+	return Download && Download->bFailed;
 }
 
 float UChaosImpactGallery::DownloadProgress(const FString& PostId) const
@@ -1716,6 +1734,10 @@ int32 UChaosImpactGallery::Paint(const FGeometry& Design, FSlateWindowElementLis
 				Face.SetUVRegion(FBox2f(FVector2f(0.5f - Across * 0.5f, 0.0f), FVector2f(0.5f + Across * 0.5f, 1.0f)));
 				GaPicture(Over, Face, Picture);
 			}
+			if (Post.PaintBytes > 0 && DownloadProgress(Post.Id) < 1.0f && !IsPaintFailed(Post.Id))
+			{
+				GaPaintLoading(Top, Picture, Time);
+			}
 			// Its words on the right.
 			const float TX = static_cast<float>(Card.Min.X) + 164.0f;
 			const float TW = static_cast<float>(Card.Max.X) - TX - 14.0f;
@@ -1819,6 +1841,10 @@ int32 UChaosImpactGallery::Paint(const FGeometry& Design, FSlateWindowElementLis
 		const FBox2D Shown = GaDetailShown();
 		GaRound(Back, GaGrow(Shown, 8.0f), 22.0f, FLinearColor(0.02f, 0.035f, 0.09f, 1.0f));
 		GaPicture(P, StageBrush, Shown);
+		if (Post.PaintBytes > 0 && !IsDetailPaintReady() && !IsPaintFailed(Post.Id))
+		{
+			GaPaintLoading(Top, Shown, Time);
+		}
 		const FString TurnHow = bPhone ? FString(TEXT("ドラッグで回す")) : ChaosImpactHints::Text(Device, TEXT("{kb:ドラッグ・Z / X}{pad:{RStick}} で回す"));
 		Over.Text(TurnHow, static_cast<float>(Shown.GetCenter().X), static_cast<float>(Shown.Max.Y) - 34.0f, bPhone ? 18.0f : 14.0f,
 			WithAlpha(Paper, 0.65f), ETextAlign::Center, TEXT("Bold"));

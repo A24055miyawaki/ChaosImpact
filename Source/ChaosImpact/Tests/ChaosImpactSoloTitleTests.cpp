@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "ChaosImpactOpening.h"
+#include "EngineUtils.h"
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactSoloStages.h"
 #include "ChaosImpactSoloTitle.h"
@@ -42,6 +44,19 @@ namespace
 				return false;
 			}
 			AChaosImpactPlayerController* PC = Cast<AChaosImpactPlayerController>(World->GetFirstPlayerController());
+			if (World->GetMapName().Contains(TEXT("L_Opening")))
+			{
+				// A new file's opening movie (AChaosImpactOpening): skipped, on to the file's world map.
+				for (TActorIterator<AChaosImpactOpening> It(World); It; ++It)
+				{
+					if (It->GetGameTimeSinceCreation() > 1.0f)
+					{
+						bSawOpening = true;
+						It->Skip();
+					}
+				}
+				return false;
+			}
 			AChaosImpactSoloTitle* Title = AChaosImpactSoloTitle::Find(World);
 			const auto Shot = [](const TCHAR* Name)
 			{
@@ -56,18 +71,25 @@ namespace
 					return false;
 				}
 				Test->TestTrue(TEXT("On solo mode's title"), PC->IsSoloTitle());
-				// File 2 begun (four stages cleared, standing on stage 8), files 1 and 3 empty.
+				// (A click as the window came up may have opened the files already: back to PRESS START first.)
+				if (Title->GetStep() != EChaosImpactSoloTitleStep::Press)
+				{
+					Title->Back();
+					NextAt = Now + 0.6;
+					return false;
+				}
+				// File 2 begun (four stages cleared, standing on stage 5), files 1 and 3 empty.
 				for (int32 Slot = 1; Slot <= 3; ++Slot)
 				{
 					UChaosImpactSoloProgress::DeleteSlot(Slot);
 				}
 				UChaosImpactSoloProgress::SetActiveSlot(2);
 				UChaosImpactSoloProgress* Progress = UChaosImpactSoloProgress::Load();
-				for (const int32 Id : {1, 2, 3, 8})
+				for (const int32 Id : {1, 2, 3, 4})
 				{
 					Progress->MarkCleared(Id);
 				}
-				Progress->LastNode = 8;
+				Progress->LastNode = 5;
 				Progress->Save();
 				UChaosImpactSoloProgress::SetActiveSlot(1);
 				Shot(TEXT("1_Press.png"));
@@ -117,6 +139,7 @@ namespace
 					return false;
 				}
 				Test->TestEqual(TEXT("Playing file 3"), UChaosImpactSoloProgress::GetActiveSlot(), 3);
+				Test->TestTrue(TEXT("File 3 (new) played the opening first"), bSawOpening);
 				Test->TestTrue(TEXT("File 3 saved"), UChaosImpactSoloProgress::DoesSlotExist(3));
 				for (int32 Slot = 1; Slot <= 3; ++Slot)
 				{
@@ -133,6 +156,7 @@ namespace
 		FAutomationTestBase* Test;
 		double StartedAt = FPlatformTime::Seconds();
 		double NextAt = 0.0;
+		bool bSawOpening = false;
 		int32 Step = 0;
 	};
 }

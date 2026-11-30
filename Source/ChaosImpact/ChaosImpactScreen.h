@@ -75,6 +75,18 @@ enum class EChaosImpactScreen : uint8
 	OnlineHistory,
 	/** Online: the ランキング of 1v1 or 8人 (UChaosImpactRecordBoards). */
 	OnlineRanking,
+	/** MyChara maker: making the ten MyChara (UChaosImpactMyCharaMaker). */
+	MyCharaMaker,
+	/** (2026-11-25) Mode select practice tile: Training or Dojo. */
+	PracticeSelect,
+	/** (2026-11-25) Mode select my-room tile: profile card, achievements, dex, mastery, colour edit, MyChara. */
+	MyRoom,
+	/** (2026-11-25) The collection board: achievements / dex / mastery / profile card tabs (UChaosImpactCollectionBoard). */
+	Collection,
+	/** (2026-11-26) An online room: the members' profile cards, one at a time (the pause menu, or P in the lobby). */
+	MemberCards,
+	/** (2026-11-26) マイルーム: the アドベンチャー's scenes to watch again (ChaosImpactMovies). */
+	MovieRoom,
 };
 
 /** Which mode the player-count and controller-assignment screens are setting up. */

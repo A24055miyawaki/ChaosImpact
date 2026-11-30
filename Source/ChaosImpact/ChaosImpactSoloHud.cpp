@@ -4,6 +4,10 @@
 // lettering; every change moves (the goal slides in, the count pops, a cleared room flashes, the boss's bar drains).
 #include "ChaosImpactChargeWidget.h"
 #include "ChaosImpactCharacter.h"
+#include "ChaosImpactCraneYardStage.h"
+#include "ChaosImpactSoloMinigame.h"
+#include "ChaosImpactSfx.h"
+#include "Blueprint/WidgetLayoutLibrary.h"
 #include "ChaosImpactEase.h"
 #include "ChaosImpactPaint.h"
 #include "ChaosImpactPlayerController.h"
@@ -21,6 +25,36 @@ bool UChaosImpactChargeWidget::GetSoloObjective(FSoloObjective& Out) const
 	if (!PC || !World || !PC->IsSoloMode() || PC->IsSoloWorldMap() || PC->IsSoloTitle() || PC->GetSoloClearedAt() >= 0.0)
 	{
 		return false;
+	}
+	// The crane yard (no rooms: one course of stacks): how many hops made, how many to go.
+	for (TActorIterator<AChaosImpactCraneYardStage> It(World); It; ++It)
+	{
+		if (It->HasReachedGoal())
+		{
+			return false;
+		}
+		Out.Kind = 3;
+		Out.Course = *It;
+		Out.Rooms = AChaosImpactCraneYardStage::GetHopCount();
+		Out.Cleared = FMath::Clamp(It->GetReachedPlatform(), 0, Out.Rooms);
+		Out.Left = Out.Rooms - Out.Cleared;
+		Out.RoomProgress = static_cast<float>(Out.Cleared) / Out.Rooms;
+		return true;
+	}
+	// A world's minigame: its own goal and count.
+	for (TActorIterator<AChaosImpactSoloMinigame> It(World); It; ++It)
+	{
+		if (It->IsFinished())
+		{
+			return false;
+		}
+		Out.Kind = 4;
+		Out.Game = *It;
+		Out.Rooms = It->GetTotal();
+		Out.Cleared = FMath::Clamp(It->GetDone(), 0, Out.Rooms);
+		Out.Left = Out.Rooms - Out.Cleared;
+		Out.RoomProgress = static_cast<float>(Out.Cleared) / Out.Rooms;
+		return true;
 	}
 	TArray<const AChaosImpactSoloRoom*> Rooms;
 	for (TActorIterator<AChaosImpactSoloRoom> It(World); It; ++It)
@@ -128,11 +162,12 @@ void UChaosImpactChargeWidget::PaintSoloObjective(const FGeometry& Geometry, FSl
 		Anim.LeftAt = Goal.Left < Anim.Left ? Now : Anim.LeftAt;
 		Anim.Left = Goal.Left;
 	}
-	if (Goal.Cleared > Anim.Cleared)
+	if (Goal.Cleared > Anim.Cleared && Goal.Kind != 3 && Goal.Kind != 4)
 	{
 		Anim.ClearedAt = Now;
 		Anim.Fill = 0.0f;
 	}
+
 	Anim.Cleared = Goal.Cleared;
 	const AChaosImpactCharacter* Boss = Goal.Boss.Get();
 	const float BossRatio = Boss && Boss->GetMaxHealth() > 0.0f ? FMath::Clamp(Boss->GetHealth() / Boss->GetMaxHealth(), 0.0f, 1.0f) : 0.0f;
@@ -190,25 +225,28 @@ void UChaosImpactChargeWidget::PaintSoloObjective(const FGeometry& Geometry, FSl
 	{
 	case 1: Line = TEXT("敵をすべて倒せ"); break;
 	case 2: Line = TEXT("ボスを倒せ！"); break;
+	case 3: Line = TEXT("アンカーで 次の足場へ"); break;
+	case 4: Line = Goal.Game ? Goal.Game->GetGoalLine() : FString(); break;
 	default: Line = TEXT("先へ進んで 次の部屋へ"); break;
 	}
 	const float Slide = ChaosImpactEase::Out(FMath::Clamp(Since / 0.32f, 0.0f, 1.0f));
-	const float RightW = Goal.Kind == 1 ? 118.0f : 64.0f;
+	// (Room for あと and the count: wider for a count of two figures.)
+	const float RightW = Goal.Kind == 1 || Goal.Kind == 3 || Goal.Kind == 4 ? (Goal.Left >= 10 ? 150.0f : 118.0f) : 64.0f;
 	const float LineX = 12.0f + TagW + 18.0f;
 	const float LineSize = HudFit(Line, 25.0f, Width - LineX - RightW - 12.0f, TEXT("BlackItalic"));
 	const FPainter Words{PlateSpace, Elements, Layer + 7, Alpha * Slide};
 	HudText3D(Words, Line, LineX + 34.0f * (1.0f - Slide), (PlateH - LineSize) * 0.5f - 3.0f, LineSize, Paper, ETextAlign::Left,
 		TEXT("BlackItalic"));
-	if (Goal.Kind == 1)
+	if (Goal.Kind == 1 || Goal.Kind == 3 || Goal.Kind == 4)
 	{
-		// How many are left: a big number that pops each time one goes down (the last one glinting).
+		// How many are left (enemies, or hops to the goal): a big number that pops each time one goes (the last glinting).
 		const float Pop = 1.0f + 0.55f * FMath::Exp(-11.0f * static_cast<float>(Now - Anim.LeftAt));
 		const float NumberSize = 36.0f * Pop;
 		const FString Number = FString::FromInt(Goal.Left);
 		const FLinearColor NumberColor = Goal.Left <= 1 ? FMath::Lerp(Gold, Paper, 0.25f + 0.25f * FMath::Sin(Time * 6.0f)) : Gold;
 		HudText3D(Words, Number, Width - 22.0f, (PlateH - NumberSize) * 0.5f - 4.0f, NumberSize, NumberColor, ETextAlign::Right,
 			TEXT("BlackItalic"));
-		Words.Text(TEXT("あと"), Width - 64.0f, 22.0f, 15.0f, WithAlpha(Paper, 0.8f), ETextAlign::Right, TEXT("Bold"), 1.5f, Ink);
+		Words.Text(TEXT("あと"), Width - 30.0f - NumberSize * 0.62f * Number.Len(), 22.0f, 15.0f, WithAlpha(Paper, 0.8f), ETextAlign::Right, TEXT("Bold"), 1.5f, Ink);
 	}
 	else if (Goal.Kind == 0)
 	{
@@ -239,8 +277,43 @@ void UChaosImpactChargeWidget::PaintSoloObjective(const FGeometry& Geometry, FSl
 	const FPainter StripTop = HudAbove(StripBack, 3);
 	HudShard(StripBack, Bar(0.0f, 0.0f, StripW, StripH), SolidFill(Navy), 2.0f, FVector2D(3.0, 4.0));
 	const float Gap = 6.0f;
+	const bool bCourse = Goal.Kind == 3 || Goal.Kind == 4;
+	if (bCourse)
+	{
+		const float X = 4.0f;
+		const float Y = 3.0f;
+		const float H = StripH - 6.0f;
+		const float Full = StripW - 8.0f;
+		HudPoly(StripTop, Bar(X, Y, Full, H), SolidFill(FLinearColor(0.06f, 0.09f, 0.16f, 1.0f)), 1);
+		const float W = FMath::Max(Full * Anim.Fill, 0.0f);
+		if (W > 1.0f)
+		{
+			HudPoly(StripTop, Bar(X, Y, W, H), MakeFill(FLinearColor(1.0f, 0.92f, 0.45f), Gold), 2);
+			const float Flash = FMath::Clamp(1.0f - static_cast<float>(Now - Anim.LeftAt) / 0.5f, 0.0f, 1.0f);
+			if (Flash > 0.0f)
+			{
+				HudPoly(HudAbove(StripTop, 2), Bar(X, Y, W, H), SolidFill(WithAlpha(Paper, 0.6f * Flash)), 1);
+			}
+		}
+		// The checkpoints along it: a small flag each (gold once reached).
+		const int32 Reached = Goal.Course ? Goal.Course->GetCheckpointsReached() : 0;
+		static const TArray<int32> NoCheckpoints;
+		const TArray<int32>& Checkpoints = Goal.Course ? AChaosImpactCraneYardStage::GetCheckpoints() : NoCheckpoints;
+		for (int32 Point = 0; Point < Checkpoints.Num(); ++Point)
+		{
+			const float PX = X + Full * Checkpoints[Point] / FMath::Max(Goal.Rooms, 1);
+			const FHudFill Cloth = Point < Reached ? MakeFill(FLinearColor(1.0f, 0.95f, 0.6f), Gold)
+				: MakeFill(FLinearColor(0.6f, 0.85f, 1.0f), FLinearColor(0.15f, 0.4f, 0.9f));
+			HudAbove(StripTop, 4).Line(FVector2D(PX, Y - 8.0f), FVector2D(PX, Y + H + 1.0f), Paper, 1.5f);
+			HudPoly(HudAbove(StripTop, 4), {{PX, Y - 8.0f}, {PX + 11.0f, Y - 4.0f}, {PX, Y}}, Cloth, 1);
+		}
+		// The goal flag at the end.
+		const float FlagX = X + Full - 8.0f;
+		HudPoly(HudAbove(StripTop, 4), {{FlagX, Y - 7.0f}, {FlagX + 12.0f, Y - 2.0f}, {FlagX, Y + 3.0f}}, FireFill, 1);
+		HudAbove(StripTop, 4).Line(FVector2D(FlagX, Y - 8.0f), FVector2D(FlagX, Y + H + 1.0f), Paper, 1.5f);
+	}
 	const float Segment = (StripW - 8.0f - Gap * (Goal.Rooms - 1)) / FMath::Max(Goal.Rooms, 1);
-	for (int32 Index = 0; Index < Goal.Rooms; ++Index)
+	for (int32 Index = 0; Index < (bCourse ? 0 : Goal.Rooms); ++Index)
 	{
 		const float X = 4.0f + Index * (Segment + Gap);
 		const float Y = 3.0f;
@@ -283,11 +356,82 @@ void UChaosImpactChargeWidget::PaintSoloObjective(const FGeometry& Geometry, FSl
 		}
 	}
 	// 部屋 2/3 beside it.
-	const FString RoomText = FString::Printf(TEXT("部屋 %d/%d"), FMath::Min(Goal.Cleared + 1, Goal.Rooms), Goal.Rooms);
+	const FString RoomText = Goal.Kind == 4 && Goal.Game ? FString::Printf(TEXT("%s %d/%d"), *Goal.Game->GetCountWord(), Goal.Cleared, Goal.Rooms)
+		: bCourse ? FString::Printf(TEXT("足場 %d/%d"), Goal.Cleared, Goal.Rooms)
+		: FString::Printf(TEXT("部屋 %d/%d"), FMath::Min(Goal.Cleared + 1, Goal.Rooms), Goal.Rooms);
 	const FGeometry LabelSpace = MakeSkewed(Anchor, Width * 0.5f - LabelW, StripY - 3.0f, LabelW, 22.0f, Shear);
 	FPainter{LabelSpace, Elements, Layer + 4, Alpha}.Text(RoomText, LabelW - 6.0f, 0.0f, HudFit(RoomText, 17.0f, LabelW - 8.0f), Paper,
 		ETextAlign::Right, TEXT("Black"), 2.0f, Ink);
 	float Bottom = StripY + StripH;
+	if (bCourse)
+	{
+		PaintCourseTarget(Geometry, Elements, Layer + 20, Goal);
+	}
+	if (Goal.Kind == 4 && Goal.Game)
+	{
+		// The minigame's own line (throws left...) and its clock, on a small plate under the strip (the clock in fire
+		// for its last ten seconds, the seconds ticking out loud).
+		const FString Sub = Goal.Game->GetSubLine();
+		const float Left = Goal.Game->GetTimeLeft();
+		FString Clock;
+		if (Left >= 0.0f)
+		{
+			const int32 Whole = FMath::CeilToInt(Left);
+			Clock = FString::Printf(TEXT("残り %d:%02d"), Whole / 60, Whole % 60);
+			if (Whole <= 10 && Whole > 0 && Whole != Anim.LastTick)
+			{
+				ChaosImpactSfx::Play2D(PC, EChaosImpactSfx::MatchTick, 0.6f);
+			}
+			Anim.LastTick = Whole;
+		}
+		if (!Sub.IsEmpty() || !Clock.IsEmpty())
+		{
+			const float SubH = 30.0f;
+			const float SubW = Width - 120.0f;
+			const FGeometry SubSpace = MakeSkewed(Anchor, -SubW * 0.5f, Bottom + 8.0f, SubW, SubH, Shear);
+			const FPainter SubBack{SubSpace, Elements, Layer, Alpha};
+			HudShard(SubBack, Plate(SubW, SubH, 6.0f), NightFill, 2.0f, FVector2D(3.0, 4.0));
+			const bool bHurry = Left >= 0.0f && Left <= 10.0f;
+			const float Half = Clock.IsEmpty() || Sub.IsEmpty() ? SubW - 24.0f : (SubW - 36.0f) * 0.5f;
+			if (!Sub.IsEmpty())
+			{
+				HudAbove(SubBack, 3).Text(Sub, 14.0f, 4.0f, HudFit(Sub, 18.0f, Half, TEXT("Bold")), Paper, ETextAlign::Left, TEXT("Bold"), 1.5f, Ink);
+			}
+			if (!Clock.IsEmpty())
+			{
+				const FLinearColor ClockColor = bHurry ? FMath::Lerp(Fire, Paper, 0.2f + 0.2f * FMath::Sin(Time * 10.0f)) : Gold;
+				HudText3D(HudAbove(SubBack, 3), Clock, SubW - 14.0f, 2.0f, HudFit(Clock, 21.0f, Half, TEXT("BlackItalic")), ClockColor,
+					ETextAlign::Right, TEXT("BlackItalic"));
+			}
+			Bottom += 8.0f + SubH;
+		}
+		// Its word for a moment (STRIKE!, TIME UP...), as the crane yard's CHECKPOINT!.
+		const double ToastAt = Goal.Game->GetToastAt();
+		const float Age = ToastAt > 0.0 ? static_cast<float>(Now - ToastAt) : -1.0f;
+		if (Age >= 0.0f && Age < 2.2f && !Goal.Game->GetToast().IsEmpty())
+		{
+			const float In = ChaosImpactEase::Out(FMath::Clamp(Age / 0.22f, 0.0f, 1.0f));
+			const float Out = 1.0f - ChaosImpactEase::InOut(FMath::Clamp((Age - 1.7f) / 0.5f, 0.0f, 1.0f));
+			const float Pop = 1.0f + 0.3f * FMath::Exp(-9.0f * Age);
+			const FString& Big = Goal.Game->GetToast();
+			const float BigSize = HudFit(Big, 46.0f, Width - 30.0f, TEXT("BlackItalic")) * Pop;
+			const FLinearColor BigColor = Goal.Game->IsToastGood() ? FMath::Lerp(Gold, Paper, 0.2f + 0.2f * FMath::Sin(Age * 10.0f))
+				: FMath::Lerp(Fire, Paper, 0.15f);
+			const FGeometry Toast = MakeSkewed(Anchor, -Width * 0.5f, Bottom + 14.0f - 14.0f * (1.0f - In), Width, BigSize * 1.3f, Shear);
+			HudText3D(FPainter{Toast, Elements, Layer + 8, Alpha * In * Out}, Big, Width * 0.5f, 0.0f, BigSize, BigColor, ETextAlign::Center,
+				TEXT("BlackItalic"));
+			Bottom += 14.0f + BigSize * 1.3f;
+			const FString& Small = Goal.Game->GetToastLine();
+			if (!Small.IsEmpty())
+			{
+				const float SmallSize = HudFit(Small, 20.0f, Width - 30.0f, TEXT("Bold"));
+				const FGeometry SubToast = MakeSkewed(Anchor, -Width * 0.5f, Bottom, Width, SmallSize * 1.4f, Shear);
+				FPainter{SubToast, Elements, Layer + 8, Alpha * In * Out}.Text(Small, Width * 0.5f, 0.0f, SmallSize, Paper, ETextAlign::Center,
+					TEXT("Bold"), 2.0f, Ink);
+				Bottom += SmallSize * 1.4f;
+			}
+		}
+	}
 
 	// ---- In a boss fight: its own bar, sliding down out from under the goal (jolting as it is hit).
 	if (Boss)
@@ -337,9 +481,28 @@ void UChaosImpactChargeWidget::PaintSoloObjective(const FGeometry& Geometry, FSl
 		Bottom = PanelY + PanelH;
 	}
 
+	// ---- A checkpoint reached (the crane yard): CHECKPOINT! large in gold, and which one, health back.
+	const float PointAge = Goal.Course && Goal.Course->GetCheckpointShownAt() > 0.0 ? static_cast<float>(Now - Goal.Course->GetCheckpointShownAt()) : -1.0f;
+	if (PointAge >= 0.0f && PointAge < 2.6f)
+	{
+		const float In = ChaosImpactEase::Out(FMath::Clamp(PointAge / 0.22f, 0.0f, 1.0f));
+		const float Out = 1.0f - ChaosImpactEase::InOut(FMath::Clamp((PointAge - 2.1f) / 0.5f, 0.0f, 1.0f));
+		const float Pop = 1.0f + 0.35f * FMath::Exp(-9.0f * PointAge);
+		const FString Big = TEXT("CHECKPOINT!");
+		const float BigSize = HudFit(Big, 46.0f, Width - 30.0f, TEXT("BlackItalic")) * Pop;
+		const FGeometry Toast = MakeSkewed(Anchor, -Width * 0.5f, Bottom + 14.0f - 14.0f * (1.0f - In), Width, BigSize * 1.3f, Shear);
+		HudText3D(FPainter{Toast, Elements, Layer + 8, Alpha * In * Out}, Big, Width * 0.5f, 0.0f, BigSize,
+			FMath::Lerp(Gold, Paper, 0.2f + 0.2f * FMath::Sin(static_cast<float>(PointAge) * 10.0f)), ETextAlign::Center, TEXT("BlackItalic"));
+		const FString Small = FString::Printf(TEXT("チェックポイント %d/%d 到達　体力回復"), Goal.Course->GetCheckpointsReached(),
+			AChaosImpactCraneYardStage::GetCheckpoints().Num());
+		const float SmallSize = HudFit(Small, 20.0f, Width - 30.0f, TEXT("Bold"));
+		const FGeometry Sub = MakeSkewed(Anchor, -Width * 0.5f, Bottom + 14.0f + BigSize * 1.3f, Width, SmallSize * 1.4f, Shear);
+		FPainter{Sub, Elements, Layer + 8, Alpha * In * Out}.Text(Small, Width * 0.5f, 0.0f, SmallSize, Paper, ETextAlign::Center, TEXT("Bold"), 2.0f, Ink);
+		Bottom += 14.0f + BigSize * 1.3f + SmallSize * 1.4f;
+	}
 	// ---- A room just cleared (not the last: STAGE CLEAR! says that): a word in gold under it for a moment.
 	const float ClearAge = static_cast<float>(Now - Anim.ClearedAt);
-	if (ClearAge >= 0.0f && ClearAge < 1.8f && !Boss)
+	if (ClearAge >= 0.0f && ClearAge < 1.8f && !Boss && !bCourse)
 	{
 		const float In = ChaosImpactEase::Out(FMath::Clamp(ClearAge / 0.25f, 0.0f, 1.0f));
 		const float Out = 1.0f - ChaosImpactEase::InOut(FMath::Clamp((ClearAge - 1.4f) / 0.4f, 0.0f, 1.0f));
@@ -351,4 +514,65 @@ void UChaosImpactChargeWidget::PaintSoloObjective(const FGeometry& Geometry, FSl
 		Bottom += 12.0f + TextSize * 1.4f;
 	}
 	Occupy(Anchor, -Width * 0.5f - 8.0f, -4.0f, Width + 16.0f, Bottom + 12.0f);
+}
+
+void UChaosImpactChargeWidget::PaintCourseTarget(const FGeometry& Geometry, FSlateWindowElementList& Elements, const int32 Layer,
+	const FSoloObjective& Goal) const
+{
+	using namespace ChaosImpactPaint;
+	APlayerController* PC = GetOwningPlayer();
+	FVector Target = FVector::ZeroVector;
+	if (!PC || !(Goal.Course ? Goal.Course->GetNextMarker(Target) : Goal.Game && Goal.Game->GetNextMarker(Target)))
+	{
+		return;
+	}
+	const FVector2f Size = Geometry.GetLocalSize();
+	const float S = GetHudScale(Size.X, Size.Y);
+	const float Time = static_cast<float>(FMath::Fmod(FPlatformTime::Seconds(), 3600.0));
+	FVector2D At;
+	const bool bAhead = UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(PC, Target, At, true);
+	const float Margin = 70.0f * S;
+	const FVector2D Middle(Size.X * 0.5f, Size.Y * 0.5f);
+	// (Never under the goal's plate at the top: there it is shown as an arrow at the edge instead.)
+	const bool bOnScreen = bAhead && At.X > Margin && At.X < Size.X - Margin && At.Y > Margin + 210.0f * S && At.Y < Size.Y - Margin;
+	const APawn* Player = PC->GetPawn();
+	const float Metres = Player ? static_cast<float>(FVector::Dist(Player->GetActorLocation(), Target)) / 100.0f : 0.0f;
+	const FString Far = FString::Printf(TEXT("%.0fm"), Metres);
+	if (bOnScreen)
+	{
+		// Over the post's marker: 次 in a gold tag, bobbing.
+		const float Bob = 4.0f * FMath::Sin(Time * 5.0f);
+		const FGeometry Tag = MakeAnchor(Geometry, At.X, At.Y - 58.0f * S + Bob * S, S);
+		const FPainter P{Tag, Elements, Layer, 1.0f};
+		HudShard(P, {{-32.0f, -18.0f}, {36.0f, -18.0f}, {32.0f, 14.0f}, {6.0f, 14.0f}, {0.0f, 24.0f}, {-6.0f, 14.0f}, {-36.0f, 14.0f}},
+			MakeFill(FLinearColor(1.0f, 0.93f, 0.5f), FLinearColor(0.85f, 0.45f, 0.02f)), 2.0f, FVector2D(2.0, 3.0));
+		HudAbove(P, 3).Text(TEXT("次"), 0.0f, -15.0f, 22.0f, Ink, ETextAlign::Center, TEXT("Black"));
+		HudAbove(P, 3).Text(Far, 0.0f, 28.0f, 15.0f, Paper, ETextAlign::Center, TEXT("Bold"), 1.5f, Ink);
+		return;
+	}
+	// Off the screen (or behind): an arrow at the edge, on the line from the middle towards it.
+	FVector2D Way = bAhead ? At - Middle : Middle - At;
+	if (Way.IsNearlyZero())
+	{
+		Way = FVector2D(0.0, -1.0);
+	}
+	Way.Normalize();
+	const float HalfW = Size.X * 0.5f - Margin;
+	const float HalfH = Size.Y * 0.5f - Margin;
+	const float Reach = FMath::Min(FMath::Abs(Way.X) > 0.001 ? HalfW / FMath::Abs(Way.X) : 1.0e6f, FMath::Abs(Way.Y) > 0.001 ? HalfH / FMath::Abs(Way.Y) : 1.0e6f);
+	FVector2D Edge = Middle + Way * Reach;
+	// (Kept below the goal's plate at the top of the screen.)
+	Edge.Y = FMath::Max(Edge.Y, 230.0f * S);
+	const FGeometry Pin = MakeAnchor(Geometry, Edge.X, Edge.Y, S);
+	const FPainter P{Pin, Elements, Layer, 1.0f};
+	const FVector2D Ahead = Way;
+	const FVector2D Side(-Way.Y, Way.X);
+	const float Push = 6.0f * FMath::Sin(Time * 6.0f);
+	const FVector2D Tip = Ahead * (34.0f + Push);
+	HudShard(P, {Tip, Ahead * (4.0f + Push) + Side * 22.0f, Ahead * (12.0f + Push), Ahead * (4.0f + Push) - Side * 22.0f},
+		MakeFill(FLinearColor(1.0f, 0.93f, 0.5f), FLinearColor(0.85f, 0.45f, 0.02f)), 2.0f, FVector2D(2.0, 3.0));
+	// 次 and how far, on the inner side of the arrow.
+	const FVector2D Label = -Ahead * 34.0f;
+	HudAbove(P, 3).Text(TEXT("次"), Label.X, Label.Y - 24.0f, 20.0f, Gold, ETextAlign::Center, TEXT("Black"), 2.0f, Ink);
+	HudAbove(P, 3).Text(Far, Label.X, Label.Y - 2.0f, 15.0f, Paper, ETextAlign::Center, TEXT("Bold"), 1.5f, Ink);
 }

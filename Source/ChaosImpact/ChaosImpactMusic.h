@@ -27,7 +27,37 @@ enum class EChaosImpactBgm : uint8
 	/** The solo mode's title screen (2026-11-19): 秋声に消ゆ. */
 	SoloTitle,
 	/** The final boss (ドッチ・ボール大統領), from the fight's start after the talk up to the ending: タクティカルエンカウンター. */
-	FinalBoss
+	FinalBoss,
+	/** (2026-11-22) Solo mode's world map: worlds 1-3 ころころワールド, worlds 4-6 小さな作戦. */
+	SoloMap,
+	/** A solo stage: its world's own song (Good Jobs, White ice snowing, 雲海, Comet Highway, 絶祭活祭, 決戦＠都市). */
+	SoloStage,
+	/** A world's minigame (its 4th stage): ターイムアタッーク！. */
+	SoloMiniGame,
+	/** A 四天王's arrival (its film): ゴリラ登場, once. */
+	BossEntrance,
+	/** A 四天王's talk, before and after the fight: each its own (Nicola キャンサー, Simae うさぎのひみつ, Robo イレギュリズム,
+	 *  Cell Malice in Wonderland). */
+	BossTalk,
+	/** A 四天王's fight: each its own (フダツキ・ゴロツキ, Crystal Battle, タンク・ファイア, VSサイバーエネミー). */
+	BossFight,
+	/** The President's arrival and the words before the fight: 嵐の王のテーマ. */
+	PresidentTalk,
+	/** The ending (its end roll and last scene): 暁. */
+	Ending,
+	/** STAGE CLEAR!: its jingle, then quiet (back to the map). */
+	SoloClear,
+	/** (2026-11-26) The rules' 試聴: the battle song chosen there, while the rules are open. */
+	BattlePreview
+};
+
+/** Solo mode's jingles over the world map's music (it stops for them and comes back after). */
+enum class EChaosImpactJingle : uint8
+{
+	/** WORLD CLEAR (back on the map after a world's boss): 少し長めのファンファーレ. */
+	WorldClear,
+	/** Into the next world (its banner): 明日へのファンファーレ. */
+	NextWorld
 };
 
 /**
@@ -49,6 +79,9 @@ public:
 	static void RefreshVolume();
 	/** The results' podium has come up (after FINISH, which is quiet): the results' music starts. */
 	static void NotifyResultsShown(const UObject* WorldContext);
+	/** Solo mode's world map: a jingle (the map's music out, the jingle, the map's music again). Called before the music has
+	 *  started (the loading screen still up), the jingle comes first. */
+	static void PlayJingle(const UObject* WorldContext, EChaosImpactJingle Which);
 	/** What is playing now (tests). */
 	EChaosImpactBgm GetCurrent() const { return Current; }
 	/** The music asset playing now, if any (tests). */
@@ -61,14 +94,26 @@ private:
 	EChaosImpactBgm Decide(UWorld* World, bool& bOutPaused) const;
 	void Switch(UWorld* World, EChaosImpactBgm Next);
 	UAudioComponent* Start(UWorld* World, const TCHAR* Asset, float FadeSeconds);
+	/** The song's loop itself (Start plays its intro first, when it has one). */
+	UAudioComponent* StartLoop(UWorld* World, const FString& Name, float FadeSeconds);
+	USoundBase* LoadSong(const FString& Name);
+	/** A song with an intro (BGM_<name>_Intro, 2026-11-22: played from its very start): near the intro's end, its loop
+	 *  comes in under a short crossfade (from the very point the intro reaches). */
+	UFUNCTION()
+	void HandleIntroPercent(const USoundWave* PlayingSoundWave, const float PlaybackPercent);
 	float GetLevel(const UAudioComponent* Component) const;
 	void ApplyVolume(float Seconds);
 	void StartScene(UWorld* World);
 public:
 	/** How many battle songs take turns. */
 	static int32 GetBattleSongCount();
-	/** The host: the next battle's song (in turn; the first at random), for every machine (AChaosImpactGameState::BattleSong). */
+	/** The host: the next battle's song (at random, never the last one again), for every machine (AChaosImpactGameState::BattleSong). */
 	static int32 PickNextBattleSong();
+	/** A battle song's name as the rules show it. */
+	static FString GetBattleSongName(int32 Song);
+	/** The rules' 試聴: plays this battle song while the rules are open (INDEX_NONE: stops); the one playing (or INDEX_NONE). */
+	static void SetBattlePreview(const UObject* WorldContext, int32 Song);
+	static int32 GetBattlePreview(const UObject* WorldContext);
 private:
 	void HandlePreLoadMap(const FString& MapName);
 	bool IsLoadingShown() const;
@@ -80,6 +125,16 @@ private:
 	EChaosImpactBgm Current = EChaosImpactBgm::None;
 	UPROPERTY(Transient)
 	TObjectPtr<UAudioComponent> Playing;
+	/** A song's intro playing (its loop to follow: IntroSong), and the world it plays in. */
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> Intro;
+	FString IntroSong;
+	TWeakObjectPtr<UWorld> IntroWorld;
+	/** Solo mode's song for its scene now (the world's, the boss's...). */
+	const TCHAR* GetSoloSong(UWorld* World) const;
+	/** A jingle asked for (PlayJingle), to start once the old music is out; and after a jingle, the scene's song again. */
+	const TCHAR* PendingJingle = nullptr;
+	bool bResumeAfterJingle = false;
 	/** The results' jingle, before CLAP!. */
 	UPROPERTY(Transient)
 	TObjectPtr<UAudioComponent> Jingle;
@@ -90,6 +145,9 @@ private:
 	TMap<FString, TObjectPtr<USoundBase>> Loaded;
 	/** Which battle song played last (the next battle has the next one). */
 	int32 LastBattleSong = INDEX_NONE;
+	/** The rules' 試聴: the song asked for, and the one playing. */
+	int32 PreviewSong = INDEX_NONE;
+	int32 PreviewPlaying = INDEX_NONE;
 	/** When the battle music began here (a host's pick arriving a moment late still changes it). */
 	double BattleStartedAt = 0.0;
 	bool bPaused = false;

@@ -14,11 +14,17 @@ void AChaosImpactPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 	DOREPLIFETIME(AChaosImpactPlayerState, ColourChoice);
 	DOREPLIFETIME(AChaosImpactPlayerState, CustomColours);
 	DOREPLIFETIME(AChaosImpactPlayerState, PaintKey);
+	DOREPLIFETIME(AChaosImpactPlayerState, MyCharaData);
+	DOREPLIFETIME(AChaosImpactPlayerState, ProfileCard);
 	DOREPLIFETIME(AChaosImpactPlayerState, bRoomHost);
 	DOREPLIFETIME(AChaosImpactPlayerState, bSpectating);
 	DOREPLIFETIME(AChaosImpactPlayerState, Knockouts);
 	DOREPLIFETIME(AChaosImpactPlayerState, Points);
 	DOREPLIFETIME(AChaosImpactPlayerState, CrashPushes);
+	DOREPLIFETIME(AChaosImpactPlayerState, bPartyZombie);
+	DOREPLIFETIME(AChaosImpactPlayerState, PartyZombieSince);
+	DOREPLIFETIME(AChaosImpactPlayerState, PartyStunnedUntil);
+	DOREPLIFETIME(AChaosImpactPlayerState, PartyInfections);
 	DOREPLIFETIME(AChaosImpactPlayerState, TeamIndex);
 	DOREPLIFETIME(AChaosImpactPlayerState, bHostMachine);
 	DOREPLIFETIME(AChaosImpactPlayerState, bSecondOfMachine);
@@ -42,6 +48,13 @@ void AChaosImpactPlayerState::ResetMatchStats()
 {
 	Points = 0;
 	CrashPushes = 0;
+	bPartyZombie = false;
+	PartyZombieSince = 0.0;
+	PartyStunnedUntil = 0.0;
+	PartyInfections = 0;
+	PartyStunImmuneUntil = 0.0;
+	PartyRefillAt = 0.0;
+	PartySurvivalCarry = 0.0;
 	Knockouts = 0;
 	Throws = 0;
 	Hits = 0;
@@ -69,6 +82,8 @@ void AChaosImpactGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
 	DOREPLIFETIME(AChaosImpactGameState, Crash);
 	DOREPLIFETIME(AChaosImpactGameState, RubyField);
 	DOREPLIFETIME(AChaosImpactGameState, PartyCrown);
+	DOREPLIFETIME(AChaosImpactGameState, PartyBombs);
+	DOREPLIFETIME(AChaosImpactGameState, PartyTagWinner);
 	DOREPLIFETIME(AChaosImpactGameState, StageCenter);
 	DOREPLIFETIME(AChaosImpactGameState, StageHalfExtent);
 	DOREPLIFETIME(AChaosImpactGameState, ReadyStartedAt);
@@ -167,7 +182,23 @@ const FChaosImpactRoyaleEntry* AChaosImpactGameState::GetRoyaleEntry(const APlay
 bool AChaosImpactGameState::IsRoyaleEliminated(const APlayerState* Member) const
 {
 	const auto* Entry = GetRoyaleEntry(Member);
-	return IsBattleRoyale() && Entry && Entry->bOut;
+	return UsesSurvival() && Entry && Entry->bOut;
+}
+
+bool AChaosImpactGameState::CanSkipRoyale(const APlayerController* Who) const
+{
+	// (2026-11-25, the user) Only CPUs left alive in a バトルロイヤル: straight to the results, by the room's host online
+	// (anyone at this machine offline).
+	if (!Who || !IsBattleRoyale() || Phase != EChaosImpactOnlinePhase::Match || Royale.bFinished || !Royale.bOnlyCPUsLeft)
+	{
+		return false;
+	}
+	if (Who->GetNetMode() == NM_Standalone)
+	{
+		return true;
+	}
+	const AChaosImpactPlayerState* Member = Who->GetPlayerState<AChaosImpactPlayerState>();
+	return Member && Member->bRoomHost;
 }
 
 float AChaosImpactGameState::GetRoyaleTeamHealth(const int32 Team) const
@@ -311,7 +342,7 @@ TArray<AChaosImpactPlayerState*> AChaosImpactGameState::GetRanking() const
 	const APlayerState* CrownHolder = IsCrownKeep() && IsValid(PartyCrown) ? PartyCrown->GetHolderState() : nullptr;
 	Ranking.StableSort([this, bDuel, CrownHolder](const AChaosImpactPlayerState& A, const AChaosImpactPlayerState& B)
 	{
-		if (IsBattleRoyale())
+		if (UsesSurvival())
 		{
 			const auto* EA = GetRoyaleEntry(&A); const auto* EB = GetRoyaleEntry(&B);
 			const int32 RA = EA && EA->Place > 0 ? EA->Place : 1;

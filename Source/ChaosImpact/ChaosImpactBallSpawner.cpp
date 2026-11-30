@@ -1,4 +1,6 @@
 #include "ChaosImpactBallSpawner.h"
+#include "ChaosImpactSoloLives.h"
+#include "ChaosImpactGameState.h"
 #include "ChaosImpactBallSwitch.h"
 
 #include "ChaosImpactBall.h"
@@ -79,8 +81,9 @@ float AChaosImpactBallSpawner::GetChance(const EChaosImpactBallType Type) const
 {
 	const bool bAllowPrison = !GetWorld() || !GetWorld()->IsGameWorld() || ChaosImpactBallTypes::IsPrisonMode(GetWorld());
 	if (ChaosImpactBallTypes::IsVersusOnly(Type) && !bAllowPrison) { return 0.f; }
-	// The heal ball: solo mode only.
-	const bool bSolo = GetWorld() && GetWorld()->URL.HasOption(TEXT("CISolo=1"));
+	// The heal ball: solo mode, and バトルロイヤル (2026-11-23: no comeback there, so a heal is worth looking for).
+	const AChaosImpactGameState* Match = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr;
+	const bool bSolo = (GetWorld() && GetWorld()->URL.HasOption(TEXT("CISolo=1"))) || (Match && Match->IsBattleRoyale());
 	if (ChaosImpactBallTypes::IsSoloOnly(Type) && !bSolo) { return 0.f; }
 	// ボールスイッチ: a kind the host switched off never comes out.
 	if (ChaosImpactBallSwitch::IsOff(GetWorld(), Type)) { return 0.f; }
@@ -192,8 +195,16 @@ void AChaosImpactBallSpawner::TrySpawnBall()
 		ActiveBall.Reset();
 	}
 	// A nova part on the pad stays until it is taken.
-	if (!GetWorld() || !HasAuthority() || !BallClass || ActiveBall.IsValid() || ActiveNovaPart.IsValid())
+	if (!GetWorld() || !HasAuthority() || !BallClass || ActiveBall.IsValid() || ActiveNovaPart.IsValid() || ActiveOneUp.IsValid())
 	{
+		return;
+	}
+	// ソロの残機: now and then (once a visit) a 1UPボール instead of a ball.
+	if (AActor* OneUp = AChaosImpactSoloOneUp::TryPlaceAt(this))
+	{
+		ActiveOneUp = OneUp;
+		SpawnLight->SetLightColor(FLinearColor(0.2f, 1.0f, 0.35f));
+		SpawnLight->SetIntensity(4200.0f);
 		return;
 	}
 

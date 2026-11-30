@@ -1,0 +1,1456 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#050812">
+<title>カオスインパクト スマホコントローラー</title>
+<link rel="icon" type="image/png" sizes="192x192" href="icon192.png">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="カオスインパクト">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!--
+  スマホコントローラー (2026-11-23). Served by the game itself (UChaosImpactPhonePadSubsystem) on the local network.
+  Sends: "h,<id>" once, "i,<buttons>,<lx>,<ly>,<rx>,<ry>" on every change (sticks in thousandths, Y up), "p" each second.
+  Also "o,<1|0>" (its sounds wanted or not), "t,<name>" / "tc" (a name written on its own keyboard / left).
+  Hears: "s,<mode>,<player>,<colour>,<name>", "m,<camera yaw>,<picture no.>;Z,..;N,..;G,..;C,..;B,..;P,..,<name>" (over
+  map.png, which spans ±1080), "v,<ms>,<kind>", "a,<sound>" (sfx/<sound>.mp3), "k,1,<title>,<text>,<max>" / "k,0" (a name
+  to write), "p", "x,full".
+  Buttons (bits): 0 A ジャンプ, 1 B ダッシュ, 2 X, 3 Y タックル, 4 LB 入れ替え, 5 RB, 6 LT やめる, 7 RT 投げる, 8 START ポーズ,
+  9 BACK メニュー, 10 L3 ルール, 11 R3 全体マップ, 12-15 D-pad (up down left right; right: 合体).
+-->
+<style>
+  /* The game's own look (2026-11-23, the user: the same feel as on the PC): dark navy plates with a coloured edge, slanted
+     corner buttons, round see-through touch buttons with a light ring (as the スマホ版's 通常 style), bold italic lettering
+     with a dark edge. */
+  :root { --ink:#060a18; --navy:#1a2246; --navy2:#232d58; --plate:rgba(24,32,70,.92); --line:rgba(225,235,255,.55); --paper:#f2f5ff;
+          --muted:#93a0c4; --gold:#ffd23f; --fire:#ff3d55; --ice:#19c8ff; --violet:#a46bff; --orange:#ff8a2a; --accent:#19c8ff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+  html, body { margin:0; height:100%; background:var(--ink); color:var(--paper); overflow:hidden; touch-action:none; overscroll-behavior:none;
+    font-family: "Roboto","Noto Sans JP","Hiragino Kaku Gothic ProN","Yu Gothic",system-ui,sans-serif; }
+  .t3d { font-weight:900; font-style:italic; text-shadow: 0 2px 0 #0b1230, 2px 0 0 #0b1230, -2px 0 0 #0b1230, 0 -2px 0 #0b1230, 0 4px 6px rgba(0,0,0,.55); }
+  #stage { position:fixed; inset:0; }
+  /* The menus' background: deep navy, a blue side and a red side, light streaks slanting across. */
+  #bg { position:absolute; inset:0; background:
+      linear-gradient(105deg, rgba(25,110,210,.55) 0%, rgba(25,110,210,.18) 22%, rgba(0,0,0,0) 23%),
+      linear-gradient(105deg, rgba(0,0,0,0) 78%, rgba(200,20,60,.2) 79%, rgba(200,20,60,.55) 100%),
+      repeating-linear-gradient(105deg, rgba(255,255,255,.035) 0 2px, rgba(0,0,0,0) 2px 46px),
+      linear-gradient(180deg, #1b2342 0%, #0d1328 100%); }
+  /* Touch buttons: round, see-through, a light ring; pressed: lit. */
+  .ctl { position:absolute; transform:translate(-50%,-50%); border-radius:50%; display:flex; align-items:center; justify-content:center;
+    flex-direction:column; color:var(--paper); background:rgba(16,26,56,.42); border:3px solid var(--line);
+    box-shadow:0 0 0 1px rgba(0,0,0,.25), inset 0 0 18px rgba(255,255,255,.06); }
+  .ctl .lab { font-size:calc(var(--r) * .34); line-height:1; white-space:nowrap; font-weight:700; text-shadow:0 2px 3px rgba(0,0,0,.6); }
+  .ctl .sub { font-size:calc(var(--r) * .19); color:rgba(242,245,255,.65); margin-top:.3em; font-weight:700; }
+  .ctl.down { background:rgba(120,200,255,.42); border-color:#ffffff; transform:translate(-50%,-50%) scale(.95); }
+  #throw .lab { font-size:calc(var(--r) * .4); }
+  #throw.down { background:rgba(255,230,120,.5); border-color:var(--gold); }
+  #throwgauge { position:absolute; inset:-9px; border-radius:50%; pointer-events:none; opacity:0;
+    background:conic-gradient(var(--gold) calc(var(--charge, 0) * 360deg), rgba(0,0,0,0) 0);
+    -webkit-mask:radial-gradient(circle, transparent 62%, #000 63%); mask:radial-gradient(circle, transparent 62%, #000 63%); }
+  #throw.down #throwgauge { opacity:1; }
+  #cancel { background:rgba(120,20,40,.45); border-color:var(--fire); }
+  #cancel::before { content:'✕'; position:absolute; font-size:calc(var(--r) * 1.2); color:rgba(255,255,255,.18); font-weight:900; }
+  #cancel.down { background:rgba(255,61,85,.6); }
+  .hidden { display:none !important; }
+  .stickbase { position:absolute; transform:translate(-50%,-50%); border-radius:50%; border:3px solid rgba(225,235,255,.5); background:rgba(16,26,56,.3); pointer-events:none; }
+  .stickknob { position:absolute; transform:translate(-50%,-50%); border-radius:50%; background:rgba(200,210,230,.6); pointer-events:none; }
+  .stickhome { opacity:.7; }
+  .stickhome::after { content:''; position:absolute; left:50%; top:50%; width:40%; height:40%; transform:translate(-50%,-50%); border-radius:50%; background:rgba(200,210,230,.45); }
+  #aimstick { background:rgba(16,26,56,.32); }
+  #aimstick::before { content:''; position:absolute; inset:12%; border-radius:50%; border:2px dashed rgba(225,235,255,.25); }
+  #aimknob { position:absolute; width:44%; height:44%; border-radius:50%; background:rgba(200,210,230,.6); left:50%; top:50%; transform:translate(-50%,-50%); pointer-events:none; }
+  #aimstick .name { position:absolute; bottom:-1.35em; font-size:13px; font-weight:700; color:var(--paper); text-shadow:0 2px 3px rgba(0,0,0,.7); }
+  /* The top: who this is (P2 and the name, as over the HP), and the slanted corner buttons. */
+  #top { position:absolute; left:0; right:0; top:0; height:56px; display:flex; align-items:center; gap:6px;
+    padding:8px max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); pointer-events:none; }
+  #top > * { pointer-events:auto; }
+  #who { display:flex; align-items:baseline; gap:8px; padding:4px 6px; }
+  #who .pnum { font-size:22px; color:var(--gold); }
+  #who .pname { font-size:16px; color:var(--paper); white-space:nowrap; }
+  #who { min-width:0; flex-shrink:1; white-space:nowrap; }
+  #top .tbtn { flex-shrink:0; }
+  #net { font-size:11px; color:var(--muted); font-weight:700; font-style:normal; text-shadow:none; }
+  .tbtn { position:relative; background:linear-gradient(180deg, #2c3970 0%, #1a2350 100%); border:1.5px solid rgba(200,215,255,.6); color:var(--paper);
+    padding:7px 14px; font-size:14px; font-weight:700; transform:skewX(-12deg); border-radius:3px; box-shadow:0 3px 0 rgba(0,0,0,.35); font-family:inherit; }
+  .tbtn > span { display:inline-block; transform:skewX(12deg); white-space:nowrap; }
+  .tbtn.down, .tbtn:active { background:linear-gradient(180deg, #3f8fe0 0%, #2560b8 100%); }
+  .tbtn.gold { background:linear-gradient(180deg, #ffb347 0%, #ff7a1a 100%); color:#2a1200; border-color:#ffd9a0; }
+  .tbtn.slate { background:linear-gradient(180deg, #3a4466 0%, #262e4c 100%); }
+  #spacer { flex:1; }
+  /* The map: a navy plate with its blue edge on top. */
+  #map { position:absolute; border-radius:6px; background:rgba(16,22,50,.82); border:1.5px solid rgba(200,215,255,.35);
+    box-shadow:inset 0 3px 0 var(--ice), 0 6px 14px rgba(0,0,0,.45); pointer-events:none; }
+  #flash { position:absolute; inset:0; pointer-events:none; box-shadow: inset 0 0 0 0 rgba(255,40,40,0); transition: box-shadow .25s; }
+  #flash.on { box-shadow: inset 0 0 60px 26px rgba(255,40,60,.75); transition:none; }
+  .plate { background:var(--plate); border:1.5px solid rgba(200,215,255,.35); border-radius:6px; box-shadow:inset 0 4px 0 var(--ice), 0 8px 20px rgba(0,0,0,.5); }
+  #msg { position:absolute; left:50%; top:52%; transform:translate(-50%,-50%); text-align:center; padding:22px 30px 18px; font-weight:700; font-size:18px; line-height:1.6; max-width:80vw; }
+  #msg small { display:block; font-size:13px; color:var(--muted); font-weight:700; }
+  /* ペイント (2026-11-23): the model as the PC shows it, drawn on with a finger; the tools down the right. */
+  #paint { position:absolute; inset:0; z-index:55; display:none; background:#0b1022; }
+  body.paint #paint { display:block; }
+  #pview { position:absolute; overflow:hidden; border-radius:12px; background:#05070f; box-shadow:0 0 0 2px rgba(25,200,255,.35); touch-action:none; }
+  #pview img, #pview canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #pview img { object-fit:fill; }
+  #pwait { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); color:var(--muted); font-weight:700; font-size:14px; }
+  #pside { position:absolute; top:0; right:0; bottom:0; overflow-y:auto; touch-action:pan-y; -webkit-overflow-scrolling:touch;
+    padding:10px max(10px, env(safe-area-inset-right)) 12px 10px; display:flex; flex-direction:column; gap:8px; background:rgba(10,16,40,.96); }
+  #pside .prow { display:flex; gap:6px; }
+  #ptools { display:grid !important; grid-template-columns:1fr 1fr; gap:6px; }
+  #pside .prow > * { flex:1; }
+  #pside h4 { margin:2px 0 -2px; font-size:12px; color:var(--muted); font-weight:700; }
+  .pbtn { position:relative; padding:8px 4px 7px; border-radius:8px; border:1.5px solid rgba(200,215,255,.35); background:#1b2550; color:var(--paper);
+    font:700 13px/1.1 inherit; font-family:inherit; text-align:center; white-space:nowrap; }
+  .pbtn.on { background:#2d7fe0; border-color:#9fd8ff; }
+  .pbtn.gold { background:linear-gradient(180deg, #ffb347, #ff7a1a); color:#2a1200; border-color:#ffd9a0; font-weight:900; }
+  .pbtn:disabled { opacity:.4; }
+  .pbtn svg { display:block; margin:0 auto 3px; width:22px; height:22px; }
+  #pnow { display:flex; align-items:center; gap:8px; }
+  #pswatch { width:40px; height:28px; border-radius:6px; border:2px solid rgba(255,255,255,.7); }
+  #phex { font-weight:900; font-size:14px; }
+  #ppalette, #precent { display:grid; gap:3px; }
+  #ppalette i, #precent i { display:block; aspect-ratio:1; border-radius:3px; }
+  #ppalette i.on, #precent i.on { outline:2px solid #fff; outline-offset:1px; }
+  #pside label { display:flex; flex-direction:column; gap:2px; font-size:12px; font-weight:700; }
+  #pside label span { display:flex; justify-content:space-between; }
+  #pside input[type=range] { width:100%; accent-color:var(--ice); }
+  #pshapes, #pask { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:58; display:none; flex-direction:column; gap:10px;
+    padding:14px 16px; width:min(92vw, 520px); font-weight:700; }
+  #pshapes.open, #pask.open { display:flex; }
+  #pshapes .grid { display:grid; grid-template-columns:repeat(7, 1fr); gap:6px; }
+  #pshapes label { display:flex; flex-direction:column; gap:2px; font-size:13px; }
+  #pshapes label span { display:flex; justify-content:space-between; }
+  #pshapes input[type=range] { width:100%; accent-color:var(--ice); }
+  #pask .row { display:flex; gap:10px; justify-content:flex-end; }
+  #start { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:12px; z-index:50; text-align:center; padding:20px;
+    background:linear-gradient(105deg, rgba(25,110,210,.5) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 70%, rgba(200,20,60,.5) 100%), #0d1328; }
+  #start h1 { margin:0; font-size:34px; letter-spacing:.04em; }
+  #start h2 { margin:0; font-size:15px; color:var(--ice); letter-spacing:.2em; font-style:italic; }
+  #start .go { margin-top:10px; padding:14px 46px; font-size:22px; font-weight:900; font-style:italic; color:#2a1a00; border:none; font-family:inherit;
+    background:linear-gradient(180deg, #ffe27a 0%, #ffd23f 100%); transform:skewX(-12deg); border-radius:3px; box-shadow:0 5px 0 rgba(0,0,0,.4); }
+  #start .go > span { display:inline-block; transform:skewX(12deg); }
+  #start p { margin:0; color:var(--muted); font-size:14px; font-weight:700; }
+  .logo { position:relative; display:inline-block; line-height:0; }
+  .logo img { height:min(32vh, 180px); width:auto; max-width:70vw; filter:drop-shadow(0 6px 10px rgba(0,0,0,.6)); }
+  /* A light running over the logo now and then (only over its letters: the logo is its own mask). */
+  .logo .shine { position:absolute; inset:0; pointer-events:none; -webkit-mask:url(logo.png) center/contain no-repeat; mask:url(logo.png) center/contain no-repeat;
+    background:linear-gradient(105deg, rgba(255,255,255,0) 40%, rgba(255,255,255,.75) 50%, rgba(255,255,255,0) 60%) no-repeat;
+    background-size:250% 100%; animation:shine 3.2s ease-in-out infinite; }
+  @keyframes shine { 0% { background-position:150% 0; } 55%, 100% { background-position:-60% 0; } }
+  #start .sub { margin:4px 0 0; font-size:20px; letter-spacing:.08em; }
+  /* In the menus: the logo faint behind the controls (no map there). */
+  #menulogo { position:absolute; left:47%; top:55%; transform:translate(-50%,-50%); width:min(36vw, 340px); opacity:.2; pointer-events:none; display:none; }
+  body.menu #menulogo { display:block; }
+  body.menu #map { display:none; }
+  /* The line to the game lost: a plate in the middle until it is back. */
+  #lost { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); padding:18px 28px 16px; text-align:center; z-index:30; display:none; }
+  body.lost #lost { display:block; }
+  #lost .spin { width:34px; height:34px; margin:0 auto 10px; border-radius:50%; border:4px solid rgba(25,200,255,.25); border-top-color:var(--ice); animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  #lost b { display:block; font-size:19px; }
+  #lost small { display:block; margin-top:4px; color:var(--muted); font-size:13px; font-weight:700; }
+  #rotate { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:#0d1328; z-index:60; font-size:22px; text-align:center; padding:20px; }
+  @media (orientation: portrait) { #rotate.need { display:flex; } }
+  /* キャラ選択 (2026-11-24): the roster as the スマホ版's cards, three across, scrolled with a finger; this phone's player
+     picks on it (its colour and nickname too). */
+  #chara { position:absolute; inset:0; z-index:54; display:none; flex-direction:column; background:linear-gradient(105deg, rgba(25,110,210,.35) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 70%, rgba(200,20,60,.35) 100%), #0d1328; }
+  body.chara #chara { display:flex; }
+  #chead { display:flex; align-items:center; gap:10px; padding:62px max(14px, env(safe-area-inset-right)) 8px max(14px, env(safe-area-inset-left)); }
+  #chead .ttl { font-size:22px; white-space:nowrap; }
+  #chead .pn { font-size:20px; color:var(--accent); }
+  #cnick { margin-left:auto; display:flex; align-items:center; gap:6px; padding:7px 12px; border-radius:6px; background:#1b2550; border:1.5px solid rgba(200,215,255,.45);
+    font-weight:900; font-size:15px; max-width:52vw; overflow:hidden; white-space:nowrap; }
+  #cnick b { overflow:hidden; text-overflow:clip; }
+  #cnick small { color:var(--muted); font-size:11px; }
+  #cgrid { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; touch-action:pan-y; display:grid; gap:10px; align-content:start;
+    grid-template-columns:repeat(3, minmax(0, 1fr)); grid-auto-rows:max-content; padding:6px max(12px, env(safe-area-inset-right)) 120px max(12px, env(safe-area-inset-left)); }
+  body.yoko #cgrid { grid-template-columns:repeat(7, minmax(0, 1fr)); }
+  .ccard { position:relative; height:0; padding-top:140%; border-radius:8px; overflow:hidden; border:2px solid rgba(200,215,255,.3);
+    background:linear-gradient(180deg, #2a3e86 0%, #142050 60%, #0b1234 100%); box-shadow:0 4px 10px rgba(0,0,0,.45); }
+  .ccard img { position:absolute; left:0; right:0; top:0; width:100%; height:82%; object-fit:cover; display:block; }
+  .ccard .cn { position:absolute; left:7px; top:4px; font:900 italic 15px/1 inherit; font-family:inherit; color:rgba(242,245,255,.55); text-shadow:0 2px 3px rgba(0,0,0,.6); }
+  .ccard .cp { position:absolute; left:0; right:0; bottom:0; height:22%; display:flex; align-items:center; justify-content:center; padding:0 4px;
+    background:linear-gradient(180deg, #1f2a5c, #10173a); border-top:2px solid rgba(25,200,255,.6); font-weight:900; text-align:center; line-height:1.05; }
+  .ccard.lock { filter:grayscale(1) brightness(.6); }
+  .ccard.lock .cp { color:var(--muted); }
+  .ccard.on { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent), 0 0 18px var(--accent); }
+  .ccard.on .cp { background:linear-gradient(180deg, var(--accent), #10173a 140%); }
+  #cbar { position:absolute; left:0; right:0; bottom:0; display:flex; gap:10px; align-items:center; justify-content:space-between;
+    padding:12px max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    background:linear-gradient(180deg, rgba(5,8,18,0), rgba(5,8,18,.92) 35%); }
+  #cbar .tbtn { font-size:18px; padding:10px 22px; }
+  #chint { flex:1; text-align:center; font-weight:700; color:var(--muted); font-size:13px; }
+  /* The colour (and 準備OK) sheet: this player's picture in its colour, ◀ ▶, 決定 / もどる. */
+  #csheet { position:absolute; left:50%; bottom:max(12px, env(safe-area-inset-bottom)); transform:translateX(-50%); width:min(94vw, 520px); z-index:2;
+    display:none; flex-direction:column; align-items:center; gap:10px; padding:14px 16px 16px; }
+  #csheet.open { display:flex; }
+  #cpicwrap { position:relative; width:min(56vw, 240px); aspect-ratio:3/4; border-radius:10px; overflow:hidden;
+    background:linear-gradient(180deg, #2a3e86, #0b1234); box-shadow:0 0 0 2px var(--accent); }
+  #cpic { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  #cname { font-size:22px; }
+  #crow { display:flex; align-items:center; gap:14px; }
+  #crow .arrow { width:54px; height:54px; border-radius:50%; font-size:24px; font-weight:900; color:var(--paper); background:#1b2550; border:2px solid rgba(200,215,255,.5); font-family:inherit; }
+  #cswatch { width:46px; height:30px; border-radius:6px; border:2px solid rgba(255,255,255,.8); }
+  #csheet .row { display:flex; gap:12px; }
+  #csheet .tbtn { font-size:18px; padding:10px 24px; }
+  #cready { font-size:28px; color:var(--gold); display:none; }
+  #csheet.done #cready { display:block; }
+  #csheet.done #crow { display:none; }
+  /* The nicknames: pick one, or write a new one. */
+  #cnames { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:min(92vw, 460px); max-height:84vh; z-index:3; display:none;
+    flex-direction:column; gap:8px; padding:14px 16px; }
+  #cnames.open { display:flex; }
+  #cnlist { overflow-y:auto; -webkit-overflow-scrolling:touch; touch-action:pan-y; display:flex; flex-direction:column; gap:6px; max-height:46vh; }
+  #cnlist button { text-align:left; padding:11px 14px; border-radius:8px; border:1.5px solid rgba(200,215,255,.35); background:#1b2550; color:var(--paper);
+    font:900 17px/1.1 inherit; font-family:inherit; }
+  #cnlist button.on { background:#2d7fe0; border-color:#9fd8ff; }
+  #cnnew { display:flex; gap:8px; }
+  #cnnew input { flex:1; min-width:0; font:700 17px inherit; font-family:inherit; padding:10px; border-radius:8px; border:1.5px solid rgba(200,215,255,.5); background:#0b1022; color:var(--paper); }
+  /* 片手モード (2026-11-24): one thumb: no ダッシュ / 向き / やめる (a flick dashes; 投げる: hold, drag to aim, let go). */
+  body.onehand:not(.menu) #dash, body.onehand:not(.menu) #aimstick, body.onehand:not(.menu) #cancel,
+  body.onehand:not(.menu) #stickhome { display:none !important; }
+  /* The menu's own controls: D-pad, 決定 (gold), もどる, L / R, X / Y. */
+  .menuonly { display:none; }
+  body.menu .menuonly { display:flex; }
+  body.menu .playonly { display:none !important; }
+  .dpad { position:absolute; transform:translate(-50%,-50%); width:calc(var(--r) * 2); height:calc(var(--r) * 2); pointer-events:none; }
+  .dpad .ctl { border-radius:10px; pointer-events:auto; }
+  #ok { background:rgba(255,210,63,.32); border-color:var(--gold); }
+  #lb, #rb { border-radius:10px; transform:translate(-50%,-50%) skewX(-12deg); }
+  #lb .lab, #rb .lab { transform:skewX(12deg); }
+  #lb.down, #rb.down { transform:translate(-50%,-50%) skewX(-12deg) scale(.95); }
+  #ok.down { background:rgba(255,210,63,.7); }
+  /* The placing editor: what can be moved, outlined; the chosen one, gold. */
+  body.edit .ctl, body.edit .editable { outline:2px dashed rgba(255,210,63,.75); outline-offset:4px; }
+  body.edit .ctl.sel, body.edit .editable.sel { outline:3px solid var(--gold); }
+  /* (Top left, where nothing is to be placed: never over what is being moved.) */
+  #editbar { position:absolute; left:max(12px, env(safe-area-inset-left)); top:62px; display:none; flex-wrap:wrap; gap:8px; align-items:center;
+    max-width:min(38vw, 330px); padding:14px 14px 12px; z-index:40; font-weight:700; font-size:13px; }
+  #editbar > * { white-space:nowrap; }
+  #editbar #edname { width:100%; color:var(--gold); font-size:16px; }
+  body.edit #editbar { display:flex; }
+  #edtop { width:100%; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  #edgrip { padding:6px 10px; border-radius:6px; background:#1b2550; border:1.5px dashed rgba(200,215,255,.5); color:var(--paper); touch-action:none; font-size:13px; }
+  #edtop .tbtn { font-size:12px; padding:5px 10px; }
+  /* Pieces the player hid, still shown faintly while placing (to bring them back). */
+  .tbtn.ghost { opacity:.35; }
+  body.edit .tbtn.sel { outline:3px solid var(--gold); outline-offset:2px; }
+  #editbar input[type=range] { width:110px; accent-color:var(--ice); }
+  #editbar .tbtn { padding:6px 12px; font-size:13px; }
+  #settings { position:absolute; right:14px; top:62px; display:none; flex-direction:column; gap:10px; padding:16px 16px 14px; z-index:45; font-weight:700; font-size:14px; min-width:270px; }
+  /* Two columns (a phone on its side is short), scrolling if it still does not fit. */
+  #settings.open { display:grid; grid-template-columns:1fr 1fr; column-gap:22px; row-gap:9px; width:min(94vw, 640px);
+    max-height:calc(100% - 72px); overflow-y:auto; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
+  #settings h3, #settings .code, #settings .row { grid-column:1 / -1; }
+  #settings .row { justify-content:flex-end; }
+  #settings h3 { margin:0 0 2px; font-size:18px; }
+  #settings label { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+  #settings input[type=checkbox] { width:22px; height:22px; accent-color:var(--ice); }
+  #settings input[type=range] { accent-color:var(--ice); }
+  #haptic { position:absolute; left:-200px; top:-200px; opacity:0; }
+  #settings .row { display:flex; gap:8px; flex-wrap:wrap; }
+  #settings .code { color:var(--muted); font-size:12px; }
+  #settings .code b { color:var(--gold); font-size:14px; letter-spacing:.04em; }
+  /* A name to write (PC's name entry): the phone's own keyboard. */
+  #entry, #join { position:absolute; left:50%; top:46%; transform:translate(-50%,-50%); display:none; flex-direction:column; gap:12px;
+    padding:18px 20px 16px; z-index:60; width:min(86vw, 460px); font-weight:700; }
+  #entry.open, #join.open { display:flex; }
+  #entry h3, #join h3 { margin:0; font-size:19px; }
+  #entry input, #join input { width:100%; font:700 22px/1.2 inherit; font-family:inherit; padding:10px 12px; border-radius:8px; border:2px solid var(--ice);
+    background:#0b1230; color:var(--paper); outline:none; -webkit-user-select:text; user-select:text; }
+  #entry .count, #join small { color:var(--muted); font-size:12px; }
+  #entry .row, #join .row { display:flex; gap:10px; justify-content:flex-end; }
+  #join .err { color:var(--fire); font-size:13px; min-height:1em; }
+  #start .home { margin:0; color:var(--muted); font-size:12px; font-weight:700; }
+  #start .other { margin-top:2px; }
+  /* In play, the D-pad on its own (ルーム's ready, ボールを落とす...): only when asked for. */
+  body.playpad:not(.menu) #dpad { display:flex; }
+  body.menu #bpad { display:none; }
+</style>
+</head>
+<body class="menu">
+<div id="stage">
+  <div id="bg"></div>
+  <canvas id="map" class="editable" data-id="map"></canvas>
+
+  <!-- 試合中 (通常 style): the move stick anywhere on the left, the buttons on the right. -->
+  <div id="stickhome" class="stickbase stickhome playonly"></div>
+  <div id="stickbase" class="stickbase hidden"></div>
+  <div id="stickknob" class="stickknob hidden"></div>
+  <div class="ctl playonly" id="throw" data-id="throw" data-bit="7"><div id="throwgauge"></div><div class="lab">投げる</div></div>
+  <div class="ctl playonly" id="dash" data-id="dash" data-bit="1"><div class="lab">ダッシュ</div></div>
+  <div class="ctl playonly" id="jump" data-id="jump" data-bit="0"><div class="lab">ジャンプ</div></div>
+  <div class="ctl playonly" id="tackle" data-id="tackle" data-bit="3"><div class="lab">タックル</div></div>
+  <div class="ctl playonly" id="swap" data-id="swap" data-bit="4"><div class="lab">入れ替え</div></div>
+  <div class="ctl playonly" id="fuse" data-id="fuse" data-bit="15"><div class="lab">合体</div></div>
+  <div class="ctl playonly" id="drop" data-id="drop"><div class="lab">捨てる</div></div>
+  <div class="ctl playonly" id="aimstick" data-id="aim"><div id="aimknob"></div><div class="name">向き</div></div>
+  <div class="ctl hidden" id="cancel" data-id="cancel" data-bit="6"><div class="lab">やめる</div></div>
+
+  <!-- メニュー: D-pad, 決定 (A), もどる (B), L / R. The move stick works too. -->
+  <div class="dpad menuonly" id="dpad" data-id="dpad">
+    <div class="ctl" data-bit="12" style="left:50%;top:18%;width:34%;height:34%"><div class="lab">▲</div></div>
+    <div class="ctl" data-bit="13" style="left:50%;top:82%;width:34%;height:34%"><div class="lab">▼</div></div>
+    <div class="ctl" data-bit="14" style="left:18%;top:50%;width:34%;height:34%"><div class="lab">◀</div></div>
+    <div class="ctl" data-bit="15" style="left:82%;top:50%;width:34%;height:34%"><div class="lab">▶</div></div>
+  </div>
+  <div class="ctl menuonly" id="ok" data-bit="0"><div class="lab">決定</div><div class="sub">A</div></div>
+  <div class="ctl menuonly" id="back" data-bit="1"><div class="lab">もどる</div><div class="sub">B</div></div>
+  <div class="ctl menuonly" id="lb" data-bit="4"><div class="lab">L</div></div>
+  <div class="ctl menuonly" id="rb" data-bit="5"><div class="lab">R</div></div>
+  <div class="ctl menuonly" id="x" data-bit="2"><div class="lab">X</div></div>
+  <div class="ctl menuonly" id="y" data-bit="3"><div class="lab">Y</div></div>
+
+  <img id="menulogo" src="logo.png" alt="">
+  <div id="flash"></div>
+  <div id="lost" class="plate"><div class="spin"></div><b class="t3d">再接続中…</b><small>PCと同じWi-Fiにつながっているか確かめてください</small></div>
+  <div id="top">
+    <div id="who" class="t3d"><span class="pnum" id="pnum"></span><span class="pname" id="whotext">接続中…</span><span id="net"></span></div>
+    <div id="spacer"></div>
+    <button class="tbtn" id="bmap" data-bit="11"><span>全体マップ</span></button>
+    <button class="tbtn" id="bmenu" data-bit="9"><span>メニュー</span></button>
+    <button class="tbtn" id="bpause" data-bit="8"><span>ポーズ</span></button>
+    <button class="tbtn" id="bpad"><span>十字キー</span></button>
+    <button class="tbtn" id="bedit"><span>配置</span></button>
+    <button class="tbtn" id="bset"><span>設定</span></button>
+  </div>
+  <div id="msg" class="plate hidden"></div>
+  <div id="editbar" class="plate">
+    <div id="edtop"><span id="edgrip" title="うごかす">≡ うごかす</span><button class="tbtn slate" id="edflip"><span>反対側へ</span></button></div>
+    <span id="edname" class="t3d">ボタンを選ぶ</span>
+    <span>大きさ</span><input type="range" id="edsize" min="60" max="180" value="100">
+    <button class="tbtn slate" id="edhide"><span>かくす</span></button>
+    <button class="tbtn slate" id="edreset"><span>全部元に戻す</span></button>
+    <button class="tbtn gold" id="eddone"><span>完了</span></button>
+  </div>
+  <div id="settings" class="plate"><h3 class="t3d">設定</h3>
+    <label>ボタンを押したときの振動 <input type="checkbox" id="sbtn" checked></label>
+    <label>当てられたときの振動 <input type="checkbox" id="shit" checked></label>
+    <label>当てられたとき画面のふちを光らせる <input type="checkbox" id="sflash" checked></label>
+    <label>マップを表示 <input type="checkbox" id="smap" checked></label>
+    <label>マップをカメラの向きに回す <input type="checkbox" id="sturn" checked></label>
+    <label>片手モード（親指1本で操作） <input type="checkbox" id="sone"></label>
+    <label>ボタンのこさ <input type="range" id="salpha" min="30" max="100" value="100"></label>
+    <label>効果音 <input type="checkbox" id="ssfx" checked></label>
+    <label>効果音の大きさ <input type="range" id="svol" min="10" max="100" value="80"></label>
+    <span class="code">このPCのコード <b id="mycode"></b></span>
+    <div class="row"><button class="tbtn slate" id="sother"><span>別のPCにつなげる</span></button>
+    <button class="tbtn slate" id="sclose"><span>とじる</span></button></div>
+  </div>
+  <label id="haptic"><input type="checkbox" switch id="hapticbox"></label>
+  <div id="chara">
+    <div id="chead"><span class="t3d ttl">キャラクター選択</span><span class="t3d pn" id="cpn"></span>
+      <button id="cnick"><small>ニックネーム</small><b id="cnicktext">ゲスト</b></button></div>
+    <div id="cgrid"></div>
+    <div id="cbar"><button class="tbtn slate" id="cback"><span>もどる</span></button><span id="chint">カードをタップしてえらぶ</span>
+      <button class="tbtn gold hidden" id="cstart"><span>スタート</span></button></div>
+    <div id="csheet" class="plate">
+      <div id="cpicwrap"><img id="cpic" alt=""></div>
+      <div class="t3d" id="cname"></div>
+      <div id="crow"><button class="arrow" id="cprev">◀</button><div id="cswatch"></div><button class="arrow" id="cnext">▶</button></div>
+      <div class="t3d" id="cready">準備OK！</div>
+      <div class="row"><button class="tbtn slate" id="csback"><span>もどる</span></button><button class="tbtn gold" id="csok"><span>決定</span></button></div>
+    </div>
+    <div id="cnames" class="plate">
+      <h3 class="t3d" style="margin:0;font-size:19px">ニックネーム</h3>
+      <div id="cnlist"></div>
+      <div id="cnnew"><input id="cnin" maxlength="12" placeholder="新しいニックネーム" autocomplete="off"><button class="tbtn gold" id="cnadd"><span>つかう</span></button></div>
+      <div style="display:flex;justify-content:flex-end"><button class="tbtn slate" id="cnclose"><span>とじる</span></button></div>
+    </div>
+  </div>
+  <div id="paint">
+    <div id="pview"><img id="pimg" alt=""><canvas id="pink"></canvas><div id="pwait">読み込み中…</div></div>
+    <div id="pside">
+      <div class="prow" id="ptools">
+        <button class="pbtn" data-tool="0">ペン</button><button class="pbtn" data-tool="1">消しゴム</button>
+        <button class="pbtn" data-tool="2">バケツ</button><button class="pbtn" data-tool="3">スポイト</button>
+      </div>
+      <div class="prow"><button class="pbtn" id="pshapebtn"><span id="pshapeicon"></span>ペンの形</button><button class="pbtn" id="pmirror">左右対称</button></div>
+      <div id="pnow"><div id="pswatch"></div><span id="phex"></span></div>
+      <div id="ppalette"></div>
+      <h4>最近つかった色</h4>
+      <div id="precent"></div>
+      <label><span>太さ<b id="pv0"></b></span><input type="range" id="ps0" min="0" max="1000"></label>
+      <label><span>かたさ<b id="pv1"></b></span><input type="range" id="ps1" min="0" max="1000"></label>
+      <label><span>こさ<b id="pv2"></b></span><input type="range" id="ps2" min="0" max="1000"></label>
+      <div class="prow"><button class="pbtn" id="pundo">もどす</button><button class="pbtn" id="predo">やりなおす</button></div>
+      <div class="prow"><button class="pbtn" id="preset">視点リセット</button></div>
+      <div class="prow"><button class="pbtn gold" id="pdone">完了</button><button class="pbtn" id="pquit">やめる</button></div>
+    </div>
+    <div id="pshapes" class="plate">
+      <h3 class="t3d" style="margin:0;font-size:19px">ペンの形</h3>
+      <div class="grid"><button class="pbtn" data-shape="0"><svg viewBox="-12 -12 24 24"><circle r="10" fill="currentColor"/></svg>まる</button><button class="pbtn" data-shape="1"><svg viewBox="-12 -12 24 24"><rect x="-9" y="-9" width="18" height="18" fill="currentColor"/></svg>しかく</button><button class="pbtn" data-shape="2"><svg viewBox="-12 -12 24 24"><polygon points="0,-11 9.5,6 -9.5,6" fill="currentColor"/></svg>さんかく</button><button class="pbtn" data-shape="3"><svg viewBox="-12 -12 24 24"><polygon points="0,-11 11,0 0,11 -11,0" fill="currentColor"/></svg>ひし</button><button class="pbtn" data-shape="4"><svg viewBox="-12 -12 24 24"><polygon points="0,-11 2.7,-3.7 10.5,-3.4 4.3,1.4 6.5,8.9 0,4.6 -6.5,8.9 -4.3,1.4 -10.5,-3.4 -2.7,-3.7" fill="currentColor"/></svg>ほし</button><button class="pbtn" data-shape="5"><svg viewBox="-12 -12 24 24"><path d="M0 9 C-14 0 -9 -11 0 -4 C9 -11 14 0 0 9Z" fill="currentColor"/></svg>ハート</button><button class="pbtn" data-shape="6"><svg viewBox="-12 -12 24 24"><rect x="-10" y="-9" width="20" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M-7 6 L-2 -1 L2 3 L4 1 L7 6Z" fill="currentColor"/><circle cx="4" cy="-4" r="2" fill="currentColor"/></svg>画像</button></div>
+      <label><span>回転<b id="pangv"></b></span><input type="range" id="pang" min="0" max="359"></label>
+      <label><span>たて・よこ<b id="paspv"></b></span><input type="range" id="pasp" min="0" max="1000"></label>
+      <div class="prow" style="display:flex;justify-content:flex-end"><button class="tbtn slate" id="pshapeclose"><span>とじる</span></button></div>
+    </div>
+    <div id="pask" class="plate">
+      <b class="t3d" style="font-size:18px">描いたものをすてて、ペイントを終わりますか？</b>
+      <div class="row"><button class="tbtn slate" id="pasknot"><span>つづける</span></button><button class="tbtn gold" id="paskyes"><span>すてて終わる</span></button></div>
+    </div>
+  </div>
+  <div id="entry" class="plate">
+    <h3 class="t3d" id="entitle">名前を入力</h3>
+    <input id="entext" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+    <span class="count" id="encount"></span>
+    <div class="row"><button class="tbtn slate" id="encancel"><span>やめる</span></button><button class="tbtn gold" id="enok"><span>決定</span></button></div>
+  </div>
+  <div id="join" class="plate">
+    <h3 class="t3d">別のPCにつなげる</h3>
+    <button class="tbtn gold" id="jphoto"><span>QRコードを写真で読みとる</span></button>
+    <input type="file" id="jfile" accept="image/*" style="display:none">
+    <small>または、つなげたいPCの「スマホをつなぐ」に出ているコードを入れてください（例 205-1a2b3c4d）</small>
+    <input id="jcode" type="text" inputmode="url" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="205-1a2b3c4d">
+    <span class="err" id="jerr"></span>
+    <div class="row"><button class="tbtn slate" id="jcancel"><span>やめる</span></button><button class="tbtn gold" id="jgo"><span>つなげる</span></button></div>
+  </div>
+  <div id="start">
+    <div class="logo"><img src="logo.png" alt="カオスインパクト"><div class="shine"></div></div>
+    <h1 class="t3d sub">スマホコントローラー</h1>
+    <p>縦でも横でも使えます。ゲームの効果音もスマホから出ます（設定で切り替え）</p>
+    <button class="go" id="go"><span>タップしてはじめる</span></button>
+    <p>PCの「人数選択」でどれかボタンを押すと参加できます</p>
+    <p class="home" id="hometip"></p>
+    <button class="tbtn slate other" id="gother"><span>別のPCにつなげる</span></button>
+  </div>
+  <div id="rotate" class="t3d">スマホを横向きにしてください</div>
+</div>
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const store = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+                  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  // ---- Who this page is (kept, to come back to the same place after a reload).
+  let clientId = store.get('ci_pad_id', null);
+  if (!clientId) { clientId = Math.random().toString(36).slice(2, 12); store.set('ci_pad_id', clientId); }
+
+  // ---- Settings.
+  const settings = Object.assign({ btn: true, hit: true, flash: true, map: true, turn: true, alpha: 100, sfx: true, vol: 80, pad: false, onehand: false },
+    store.get('ci_pad_settings', {}));
+  const bindSetting = (id, key, isRange) => {
+    const el = $(id);
+    if (isRange) { el.value = settings[key]; el.addEventListener('input', () => { settings[key] = +el.value; store.set('ci_pad_settings', settings); applyLayout(); }); }
+    else { el.checked = !!settings[key]; el.addEventListener('change', () => { settings[key] = el.checked; store.set('ci_pad_settings', settings); applyLayout(); }); }
+  };
+  bindSetting('sbtn', 'btn'); bindSetting('shit', 'hit'); bindSetting('sflash', 'flash'); bindSetting('smap', 'map'); bindSetting('sturn', 'turn'); bindSetting('salpha', 'alpha', true);
+  bindSetting('ssfx', 'sfx'); bindSetting('svol', 'vol', true);
+  $('ssfx').addEventListener('change', () => sendSound());
+  bindSetting('sone', 'onehand');
+  $('sone').addEventListener('change', () => sendOneHand());
+  const standalone = (window.matchMedia && (matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches)) || navigator.standalone === true;
+
+  // ---- Sounds: the game's own (sfx/<name>.mp3), each fetched once, played through Web Audio (it needs the first tap to begin).
+  let audio = null;
+  const sounds = new Map();
+  function startAudio() {
+    if (audio) { if (audio.state === 'suspended') audio.resume().catch(() => {}); return; }
+    const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return;
+    try { audio = new Ctx(); const b = audio.createBuffer(1, 1, 22050), src = audio.createBufferSource(); src.buffer = b; src.connect(audio.destination); src.start(0); } catch (e) { audio = null; }
+  }
+  function playSound(name, loud) {
+    loud = loud > 0 ? Math.min(2, loud / 100) : 1;
+    if (!settings.sfx || !audio || !/^[A-Za-z0-9_]{1,60}$/.test(name)) return;
+    if (audio.state === 'suspended') audio.resume().catch(() => {});
+    const play = (buf) => { if (!buf) return; try { const src = audio.createBufferSource(), gain = audio.createGain(); gain.gain.value = settings.vol / 100 * loud;
+      src.buffer = buf; src.connect(gain); gain.connect(audio.destination); src.start(0); } catch (e) {} };
+    const had = sounds.get(name);
+    if (had instanceof AudioBuffer) return play(had);
+    if (had === null) return;
+    if (had) { had.then(play); return; }
+    const p = fetch('sfx/' + name + '.mp3').then(r => r.ok ? r.arrayBuffer() : null)
+      .then(data => data ? new Promise((ok) => audio.decodeAudioData(data, ok, () => ok(null))) : null)
+      .then(buf => { sounds.set(name, buf || null); return buf; }).catch(() => { sounds.set(name, null); return null; });
+    sounds.set(name, p); p.then(play);
+  }
+  function sendSound() { if (ws && ws.readyState === 1) ws.send('o,' + (settings.sfx ? 1 : 0)); }
+  // 片手モード (2026-11-24): the game told, so it charges by walking, aims, dodges, jumps steps as the スマホ版's does.
+  function sendOneHand() { if (ws && ws.readyState === 1) ws.send('oh,' + (settings.onehand ? 1 : 0)); }
+  const oneHand = () => !!settings.onehand && !document.body.classList.contains('menu');
+  // The map's stream only while it is shown (less over the Wi-Fi when it is hidden).
+  let lastMapWanted = null;
+  function sendMapWanted() { const want = settings.map && !(layout.map && layout.map.hide) ? 1 : 0; if (want !== lastMapWanted && ws && ws.readyState === 1) { ws.send('mv,' + want); lastMapWanted = want; } }
+
+  // ---- Haptics: Android vibrates; an iPhone (iOS 18 and later) gives a short tap when a switch is flipped.
+  const tick = (ms) => {
+    if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) {} return; }
+    if (isIOS) { try { $('haptic').click(); } catch (e) {} }
+  };
+  const flash = () => { if (!settings.flash) return; const f = $('flash'); f.classList.add('on'); setTimeout(() => f.classList.remove('on'), 90); };
+
+  // ---- The placing: each control's centre (share of the screen's width and height) and size (share of its short side).
+  // (2026-11-24) Upright (縦) has its own: the map at the top, the thumbs' controls in the lower half.
+  const DEFAULTS_TATE = {
+    stick:  { x: .25, y: .80, r: .24 },
+    throw:  { x: .79, y: .81, r: .18 },
+    dash:   { x: .55, y: .91, r: .10 },
+    jump:   { x: .89, y: .63, r: .10 },
+    tackle: { x: .63, y: .69, r: .10 },
+    swap:   { x: .11, y: .60, r: .08 },
+    fuse:   { x: .36, y: .62, r: .08 },
+    drop:   { x: .11, y: .48, r: .07 },
+    aim:    { x: .50, y: .53, r: .10 },
+    cancel: { x: .73, y: .52, r: .09 },
+    map:    { x: .50, y: .27, r: .40 },
+  };
+  // 片手モード: ジャンプ the biggest in the middle of the right thumb's arc, タックル low and in, 入れ替え high by the edge, 合体 in
+  // from ジャンプ; the map on the left (the thumb goes down anywhere else to walk).
+  // (2026-11-24 later: walking and throwing apart again: the big 投げる in the middle of the fan, hold to charge, drag from
+  // it to aim, let go to throw.)
+  const DEFAULTS_ONE = {
+    stick: { x: .52, y: .62, r: .20 }, throw: { x: .80, y: .66, r: .17 }, jump: { x: .92, y: .34, r: .11 },
+    tackle: { x: .60, y: .88, r: .095 }, swap: { x: .68, y: .30, r: .08 }, fuse: { x: .62, y: .55, r: .08 }, drop: { x: .52, y: .34, r: .07 }, map: { x: .24, y: .55, r: .32 },
+  };
+  const DEFAULTS_ONE_TATE = {
+    stick: { x: .50, y: .63, r: .24 }, throw: { x: .70, y: .80, r: .17 }, jump: { x: .88, y: .63, r: .11 },
+    tackle: { x: .40, y: .92, r: .095 }, swap: { x: .58, y: .62, r: .085 }, fuse: { x: .34, y: .75, r: .085 }, drop: { x: .14, y: .86, r: .075 }, map: { x: .50, y: .26, r: .40 },
+  };
+  const DEFAULTS_YOKO = {
+    stick:  { x: .17, y: .68, r: .20 },
+    throw:  { x: .86, y: .72, r: .155 },
+    dash:   { x: .69, y: .83, r: .095 },
+    jump:   { x: .93, y: .40, r: .095 },
+    tackle: { x: .73, y: .55, r: .095 },
+    swap:   { x: .57, y: .88, r: .07 },
+    fuse:   { x: .58, y: .66, r: .07 },
+    drop:   { x: .48, y: .58, r: .06 },
+    aim:    { x: .46, y: .80, r: .09 },
+    cancel: { x: .70, y: .28, r: .08 },
+    map:    { x: .50, y: .30, r: .20 },
+  };
+  const NAMES = { stick: '移動スティック', throw: '投げる', dash: 'ダッシュ', jump: 'ジャンプ', tackle: 'タックル', swap: '入れ替え', fuse: '合体',
+                  aim: '向きスティック', cancel: 'やめる', map: 'マップ' };
+  const CAN_HIDE = { swap: 1, fuse: 1, aim: 1, tackle: 1, map: 1, drop: 1, bmap: 1, bmenu: 1, bpause: 1, bpad: 1 };
+  NAMES.drop = '捨てる';
+  // (The top's buttons, each movable on its own: 2026-11-24.)
+  const TOP_BUTTONS = ['bmap', 'bmenu', 'bpause', 'bpad', 'bedit', 'bset'];
+  Object.assign(NAMES, { bmap: '全体マップ', bmenu: 'メニュー', bpause: 'ポーズ', bpad: '十字キー', bedit: '配置', bset: '設定' });
+  const W = () => window.innerWidth, H = () => window.innerHeight;
+  const upright = () => H() > W();
+  /** The short side: what every control's size is a share of (the height when held sideways, as before). */
+  const U = () => Math.min(W(), H());
+  const layoutKey = () => (upright() ? 'ci_pad_layout_tate' : 'ci_pad_layout') + (settings.onehand ? '_one' : '');
+  let layoutUpright = upright(), layoutOne = !!settings.onehand;
+  let layout = Object.assign({}, store.get(layoutKey(), {}));
+  const DEFAULTS = new Proxy({}, { get: (t, id) => (settings.onehand && (upright() ? DEFAULTS_ONE_TATE : DEFAULTS_ONE)[id])
+    || (upright() ? DEFAULTS_TATE : DEFAULTS_YOKO)[id] });
+  const place = (id) => Object.assign({}, DEFAULTS[id], (layout[id] || {}));
+
+  // The top bar always on one line: its buttons tighter on a narrow phone, the name smaller until it fits (never cut).
+  function fitTop() {
+    const top = $('top'), btns = [...top.querySelectorAll('.tbtn')].filter(b => b.offsetParent !== null), name = $('whotext');
+    const room = () => { let used = 0; for (const b of btns) used += b.getBoundingClientRect().width + 6;
+      const cs = getComputedStyle(top); return top.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - used; };
+    let fs = 14, pad = 14;
+    const setB = () => { for (const b of btns) { b.style.fontSize = fs + 'px'; b.style.padding = '7px ' + pad + 'px'; } };
+    setB(); name.style.fontSize = '16px';
+    const whoWidth = () => $('who').scrollWidth + 12;
+    while (room() < Math.min(whoWidth(), 200) && fs > 11) { fs -= 1; pad = Math.max(7, pad - 2); setB(); }
+    let ns = 16;
+    while (whoWidth() > room() && ns > 9) { ns -= 1; name.style.fontSize = ns + 'px'; }
+  }
+
+  function applyLayout() {
+    if (layoutUpright !== upright() || layoutOne !== !!settings.onehand) {
+      layoutUpright = upright(); layoutOne = !!settings.onehand; layout = Object.assign({}, store.get(layoutKey(), {}));
+    }
+    document.body.classList.toggle('tate', upright());
+    document.body.classList.toggle('yoko', !upright());
+    try { fitCardNames(); } catch (e) {}
+    document.body.classList.toggle('onehand', !!settings.onehand);
+    try { sendMapWanted(); } catch (e) {}
+    const h = H(), w = W(), u = U();
+    for (const id of ['throw', 'dash', 'jump', 'tackle', 'swap', 'fuse', 'drop', 'cancel']) {
+      const p = place(id), el = $(id), r = p.r * u * (p.s || 1);
+      el.style.left = (p.x * w) + 'px'; el.style.top = (p.y * h) + 'px'; el.style.width = el.style.height = (r * 2) + 'px'; el.style.setProperty('--r', r + 'px');
+      el.style.opacity = settings.alpha / 100;
+      el.dataset.hiddenByUser = p.hide ? '1' : '';
+      if (id !== 'cancel') el.classList.toggle('hidden', !!p.hide && !document.body.classList.contains('edit'));
+    }
+    { const p = place('aim'), el = $('aimstick'), r = p.r * u * (p.s || 1);
+      el.style.left = (p.x * w) + 'px'; el.style.top = (p.y * h) + 'px'; el.style.width = el.style.height = (r * 2) + 'px'; el.style.opacity = settings.alpha / 100;
+      el.classList.toggle('hidden', !!p.hide && !document.body.classList.contains('edit')); }
+    { const p = place('stick'), el = $('stickhome'), r = p.r * u * (p.s || 1);
+      el.style.left = (p.x * w) + 'px'; el.style.top = (p.y * h) + 'px'; el.style.width = el.style.height = (r * 2) + 'px'; }
+    { const p = place('map'), el = $('map'), r = p.r * u * (p.s || 1), size = Math.round(r * 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      el.style.width = el.style.height = size + 'px'; el.width = el.height = Math.round(size * dpr);
+      el.style.left = (p.x * w) + 'px'; el.style.top = (p.y * h) + 'px'; el.style.transform = 'translate(-50%,-50%)';
+      el.classList.toggle('hidden', (!settings.map || !!p.hide) && !document.body.classList.contains('edit')); }
+    // The menu's controls (fixed places).
+    const m = (id, x, y, r) => { const el = $(id), rr = r * u; el.style.left = (x * w) + 'px'; el.style.top = (y * h) + 'px';
+      el.style.width = el.style.height = (rr * 2) + 'px'; el.style.setProperty('--r', rr + 'px'); };
+    // (In play, smaller and up at the left, out of the move stick's way.)
+    const tate = upright();
+    { const inPlay = !document.body.classList.contains('menu'), el = $('dpad'), r = (inPlay ? .13 : (tate ? .24 : .2)) * u;
+      el.style.left = ((inPlay ? (tate ? .14 : .30) : (tate ? .27 : .18)) * w) + 'px';
+      el.style.top = ((inPlay ? (tate ? .47 : .36) : (tate ? .74 : .64)) * h) + 'px'; el.style.setProperty('--r', r + 'px');
+      for (const c of el.children) c.style.setProperty('--r', (r * .34) + 'px'); }
+    // The four face buttons as a pad's (A 決定 below, B もどる right, X left, Y above), L / R over them as shoulders.
+    if (tate) { m('ok', .74, .86, .12); m('back', .885, .74, .095); m('x', .595, .74, .095); m('y', .74, .62, .095); }
+    else { m('ok', .835, .82, .1); m('back', .935, .62, .09); m('x', .735, .62, .085); m('y', .835, .43, .085); }
+    const sh = (id, x, y) => { const el = $(id), hh = .13 * u; el.style.left = (x * w) + 'px'; el.style.top = (y * h) + 'px';
+      el.style.width = (hh * 2.4) + 'px'; el.style.height = hh + 'px'; el.style.setProperty('--r', (hh * .9) + 'px'); };
+    if (tate) { sh('lb', .2, .5); sh('rb', .8, .5); } else { sh('lb', .18, .27); sh('rb', .835, .25); }
+    for (const id of TOP_BUTTONS) {
+      const el = $(id), l = layout[id];
+      if (l && l.x !== undefined) {
+        el.style.position = 'fixed'; el.style.left = (l.x * w) + 'px'; el.style.top = (l.y * h) + 'px';
+        el.style.transform = 'translate(-50%,-50%) skewX(-12deg) scale(' + (l.s || 1) + ')'; el.style.zIndex = 45;
+      } else {
+        el.style.position = ''; el.style.left = ''; el.style.top = ''; el.style.transform = ''; el.style.zIndex = '';
+      }
+      el.classList.toggle('hidden', !!(l && l.hide) && !document.body.classList.contains('edit'));
+      el.classList.toggle('ghost', !!(l && l.hide) && document.body.classList.contains('edit'));
+    }
+    fitTop();
+  }
+
+  // ---- What is sent: the buttons (bits) and the two sticks.
+  let buttons = 0, lx = 0, ly = 0, rx = 0, ry = 0;
+  let lastSent = '', lastSendAt = 0, sendTimer = 0;
+  const pressedAt = {};
+  function send() {
+    const msg = 'i,' + buttons + ',' + Math.round(lx * 1000) + ',' + Math.round(ly * 1000) + ',' + Math.round(rx * 1000) + ',' + Math.round(ry * 1000);
+    if (msg === lastSent) return;
+    if (ws && ws.readyState === 1) { ws.send(msg); lastSent = msg; lastSendAt = performance.now(); }
+  }
+  // (At once when the last went a moment ago; otherwise with the screen's next frame, so a stick's stream stays even.)
+  function queueSend() { if (performance.now() - lastSendAt > 8) { send(); return; } if (!sendTimer) sendTimer = requestAnimationFrame(() => { sendTimer = 0; send(); }); }
+  function setBit(bit, on) {
+    const mask = 1 << bit;
+    if (on) {
+      if (!(buttons & mask)) { buttons |= mask; pressedAt[bit] = performance.now(); if (settings.btn) tick(isIOS ? 1 : 12); }
+      // (A press goes out this instant, not on the next frame.)
+      send();
+      return;
+    }
+    if (!(buttons & mask)) return;
+    // A tap held for at least a few frames (the game sees every press).
+    const held = performance.now() - (pressedAt[bit] || 0);
+    const release = () => { buttons &= ~mask; send(); };
+    if (held < 60) setTimeout(release, 60 - held); else release();
+  }
+
+  // ---- 投げる held: its gauge fills (about as the game's charge does).
+  let chargeFrom = 0;
+  function chargeLoop() {
+    const el = $('throw');
+    if (!el.classList.contains('down')) { el.style.setProperty('--charge', 0); return; }
+    el.style.setProperty('--charge', Math.min(1, (performance.now() - chargeFrom) / 1200));
+    requestAnimationFrame(chargeLoop);
+  }
+
+  // ---- Touches: each finger owns what it started on.
+  const owners = new Map();
+  const stick = { id: null, ox: 0, oy: 0 };
+  const hitButton = (x, y) => {
+    const els = document.elementsFromPoint(x, y);
+    for (const el of els) {
+      const c = el.closest && el.closest('[data-bit],#aimstick,#drop');
+      if (c && !c.classList.contains('hidden') && c.offsetParent !== null) return c;
+    }
+    return null;
+  };
+  // The plates and the start screen take their own taps (buttons, switches, text boxes): a touch there is never held back,
+  // or a phone (iPhone above all) loses the tap itself.
+  const OWN_TOUCH = '#top,#settings,#editbar,#entry,#join,#start,#paint,#chara';
+  const ownTouch = (e) => !!(e.target && e.target.closest && e.target.closest(OWN_TOUCH)) && ![...e.changedTouches].some(t => owners.has(t.identifier));
+  function stickRadius() { const p = place('stick'); return p.r * U() * (p.s || 1); }
+  function onStart(e) {
+    if (document.body.classList.contains('edit')) return editStart(e);
+    if (ownTouch(e)) return;
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      const el = hitButton(t.clientX, t.clientY);
+      if (el && el.id === 'aimstick') { owners.set(t.identifier, { kind: 'aim', el }); moveAim(el, t); continue; }
+      if (el && el.id === 'drop') { owners.set(t.identifier, { kind: 'drop', el }); el.classList.add('down'); if (ws && ws.readyState === 1) ws.send('dr'); tick(isIOS ? 1 : 12); continue; }
+      if (el) {
+        const bit = +el.dataset.bit;
+        owners.set(t.identifier, { kind: 'btn', el, bit, x0: t.clientX, y0: t.clientY });
+        el.classList.add('down'); setBit(bit, true);
+        if (bit === 7) { $('cancel').classList.toggle('hidden', false); chargeFrom = performance.now(); chargeLoop(); }
+        continue;
+      }
+      // Anywhere on the left half (片手モード: anywhere at all): the move stick, from where the thumb went down.
+      if ((oneHand() || t.clientX < W() * .55) && stick.id === null) {
+        stick.id = t.identifier; stick.ox = t.clientX; stick.oy = t.clientY;
+        const now = performance.now();
+        owners.set(t.identifier, { kind: 'stick', t0: now, far: 0, trail: [[now, t.clientX, t.clientY]], one: oneHand() });
+        if (oneHand() && ws && ws.readyState === 1) ws.send('od,1');
+        const r = stickRadius();
+        const b = $('stickbase'), k = $('stickknob');
+        b.style.width = b.style.height = (r * 2) + 'px'; b.style.left = t.clientX + 'px'; b.style.top = t.clientY + 'px';
+        k.style.width = k.style.height = (r * .8) + 'px'; k.style.left = t.clientX + 'px'; k.style.top = t.clientY + 'px';
+        b.classList.remove('hidden'); k.classList.remove('hidden'); $('stickhome').classList.add('hidden');
+      }
+    }
+  }
+  function moveAim(el, t) {
+    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, R = r.width / 2;
+    let dx = (t.clientX - cx) / R, dy = (t.clientY - cy) / R; const d = Math.hypot(dx, dy);
+    if (d > 1) { dx /= d; dy /= d; }
+    rx = dx; ry = -dy;
+    $('aimknob').style.left = (50 + dx * 40) + '%'; $('aimknob').style.top = (50 + dy * 40) + '%';
+    queueSend();
+  }
+  function onMove(e) {
+    if (document.body.classList.contains('edit')) return editMove(e);
+    if (ownTouch(e)) return;
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      const o = owners.get(t.identifier);
+      if (!o) continue;
+      if (o.kind === 'stick') {
+        const r = stickRadius();
+        if (o.trail) {
+          const now = performance.now();
+          o.trail.push([now, t.clientX, t.clientY]);
+          while (o.trail.length > 2 && now - o.trail[1][0] > 90) o.trail.shift();
+          o.far = Math.max(o.far, Math.hypot(t.clientX - stick.ox, t.clientY - stick.oy));
+        }
+        let dx = (t.clientX - stick.ox) / r, dy = (t.clientY - stick.oy) / r; const d = Math.hypot(dx, dy);
+        if (d > 1) { dx /= d; dy /= d; }
+        lx = dx; ly = -dy;
+        const k = $('stickknob'); k.style.left = (stick.ox + dx * r) + 'px'; k.style.top = (stick.oy + dy * r) + 'px';
+        queueSend();
+      } else if (o.kind === 'aim') {
+        moveAim(o.el, t);
+      } else if (o.kind === 'btn' && o.bit === 7) {
+        // 投げる held: dragging from it aims (the right stick), and letting go over やめる puts the charge away.
+        const r = place('throw').r * U() * .35;
+        let dx = (t.clientX - o.x0) / r, dy = (t.clientY - o.y0) / r; const d = Math.hypot(dx, dy);
+        if (d > .35) { if (d > 1) { dx /= d; dy /= d; } rx = dx; ry = -dy; } else { rx = 0; ry = 0; }
+        const c = $('cancel').getBoundingClientRect();
+        o.overCancel = t.clientX >= c.left && t.clientX <= c.right && t.clientY >= c.top && t.clientY <= c.bottom;
+        $('cancel').classList.toggle('down', o.overCancel);
+        queueSend();
+      }
+    }
+  }
+  function onEnd(e) {
+    if (document.body.classList.contains('edit')) return editEnd(e);
+    if (ownTouch(e)) return;
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      const o = owners.get(t.identifier);
+      owners.delete(t.identifier);
+      if (!o) continue;
+      if (o.kind === 'stick') {
+        stick.id = null; lx = 0; ly = 0;
+        $('stickbase').classList.add('hidden'); $('stickknob').classList.add('hidden'); $('stickhome').classList.remove('hidden');
+        queueSend();
+        if (o.one && ws && ws.readyState === 1) {
+          // 片手モード: what the lift was.
+          const now = performance.now(), held = (now - o.t0) / 1000, first = o.trail[0], span = (now - first[0]) / 1000;
+          const vx = span > .02 ? (t.clientX - first[1]) / span : 0, vy = span > .02 ? (t.clientY - first[2]) / span : 0;
+          const speed = Math.hypot(vx, vy), u = U() / 720;
+          if (o.far > 24 * u && speed > 1300 * u) {
+            // A flick: a dash that way.
+            ws.send('od,0');
+            lx = vx / speed; ly = -vy / speed; send();
+            setBit(1, true);
+            setTimeout(() => { setBit(1, false); if (stick.id === null) { lx = 0; ly = 0; send(); } }, 90);
+          } else {
+            // (The thumb on the field only walks: throws are 投げる's.)
+            ws.send('od,0');
+          }
+        }
+      } else if (o.kind === 'aim') {
+        rx = 0; ry = 0; $('aimknob').style.left = '50%'; $('aimknob').style.top = '50%'; queueSend();
+      } else if (o.kind === 'drop') {
+        o.el.classList.remove('down');
+      } else if (o.kind === 'btn') {
+        o.el.classList.remove('down');
+        if (o.bit === 7) {
+          if (o.overCancel) { setBit(6, true); setTimeout(() => setBit(6, false), 70); }
+          rx = 0; ry = 0; $('cancel').classList.add('hidden'); $('cancel').classList.remove('down');
+        }
+        setBit(o.bit, false);
+      }
+    }
+  }
+  const stage = $('stage');
+  stage.addEventListener('touchstart', onStart, { passive: false });
+  stage.addEventListener('touchmove', onMove, { passive: false });
+  stage.addEventListener('touchend', onEnd, { passive: false });
+  stage.addEventListener('touchcancel', onEnd, { passive: false });
+  // (A mouse too, for trying the page on a computer.)
+  let mouseDown = false;
+  const fake = (e) => ({ preventDefault() {}, target: e.target, changedTouches: [{ identifier: 'm', clientX: e.clientX, clientY: e.clientY }] });
+  stage.addEventListener('mousedown', (e) => { if (e.target.closest('#top,#settings,#editbar,#start,#entry,#join,#paint,#chara')) return; mouseDown = true; onStart(fake(e)); });
+  window.addEventListener('mousemove', (e) => { if (mouseDown) onMove(fake(e)); });
+  window.addEventListener('mouseup', (e) => { if (mouseDown) { mouseDown = false; onEnd(fake(e)); } });
+
+  // The top bar's buttons that are pad buttons (全体マップ, メニュー, ポーズ).
+  for (const id of ['bmap', 'bmenu', 'bpause']) {
+    const el = $(id), bit = +el.dataset.bit;
+    const down = (e) => { e.preventDefault(); e.stopPropagation(); el.classList.add('down'); setBit(bit, true); };
+    const up = (e) => { e.preventDefault(); e.stopPropagation(); el.classList.remove('down'); setBit(bit, false); };
+    el.addEventListener('touchstart', down, { passive: false }); el.addEventListener('touchend', up, { passive: false });
+    el.addEventListener('mousedown', down); el.addEventListener('mouseup', up);
+  }
+
+  // ---- The placing editor: drag to move, the slider to size, かくす for those that may go.
+  let selected = null, drag = null;
+  const editTargets = () => ['throw', 'dash', 'jump', 'tackle', 'swap', 'fuse', 'drop', 'aim', 'cancel', 'map', 'stick'].concat(TOP_BUTTONS);
+  const elFor = (id) => id === 'aim' ? $('aimstick') : id === 'stick' ? $('stickhome') : id === 'map' ? $('map') : $(id);
+  function select(id) {
+    selected = id;
+    for (const t of editTargets()) { const el = elFor(t); if (el) el.classList.toggle('sel', t === id); }
+    const cur = !id ? null : TOP_BUTTONS.includes(id) ? (layout[id] || {}) : place(id);
+    $('edname').textContent = !id ? 'ボタンを選ぶ' : NAMES[id];
+    $('edsize').value = cur ? Math.round((cur.s || 1) * 100) : 100;
+    $('edhide').classList.toggle('hidden', !id || !CAN_HIDE[id]);
+    $('edhide').firstChild.textContent = cur && cur.hide ? 'だす' : 'かくす';
+  }
+  // (Every piece under the finger: a tap on the same place again takes the next of them, so one under another is reachable.)
+  let lastPick = { x: -1e9, y: -1e9, list: [] };
+  function editStart(e) {
+    if (e.target.closest && e.target.closest('#editbar,#settings')) return;
+    e.preventDefault();
+    const t = e.changedTouches[0];
+    const under = [];
+    for (const id of editTargets()) {
+      const el = elFor(id); if (!el || el.offsetParent === null && el.style.position !== 'fixed') continue;
+      const r = el.getBoundingClientRect(); if (!r.width) continue;
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const inside = t.clientX >= r.left - 10 && t.clientX <= r.right + 10 && t.clientY >= r.top - 10 && t.clientY <= r.bottom + 10;
+      const d = Math.hypot(t.clientX - cx, t.clientY - cy);
+      if (inside || d < Math.max(r.width, 60) / 2 + 10) under.push([d, id]);
+    }
+    under.sort((a, b) => a[0] - b[0]);
+    const ids = under.map(u => u[1]);
+    let found = ids[0] || null;
+    if (ids.length > 1 && Math.hypot(t.clientX - lastPick.x, t.clientY - lastPick.y) < 24 && ids.includes(selected)) {
+      found = ids[(ids.indexOf(selected) + 1) % ids.length];
+    }
+    lastPick = { x: t.clientX, y: t.clientY, list: ids };
+    select(found);
+    if (!found) return;
+    if (TOP_BUTTONS.includes(found)) {
+      const r = elFor(found).getBoundingClientRect(), l = layout[found] || {};
+      drag = { id: found, x0: t.clientX, y0: t.clientY, px: l.x !== undefined ? l.x : (r.left + r.width / 2) / W(), py: l.y !== undefined ? l.y : (r.top + r.height / 2) / H() };
+      return;
+    }
+    const p = place(found); drag = { id: found, x0: t.clientX, y0: t.clientY, px: p.x, py: p.y };
+  }
+  function editMove(e) {
+    if (!drag) return; e.preventDefault();
+    const t = e.changedTouches[0];
+    const l = layout[drag.id] = Object.assign({}, layout[drag.id] || {});
+    const top = TOP_BUTTONS.includes(drag.id);
+    l.x = Math.min(.97, Math.max(.03, drag.px + (t.clientX - drag.x0) / W()));
+    l.y = Math.min(.97, Math.max(top ? .03 : .12, drag.py + (t.clientY - drag.y0) / H()));
+    applyLayout();
+  }
+  function editEnd() {
+    if (!drag) return;
+    store.set(layoutKey(), layout);
+    drag = null;
+  }
+  $('edsize').addEventListener('input', () => { if (!selected) return;
+    layout[selected] = Object.assign({}, layout[selected] || {}, { s: +$('edsize').value / 100 });
+    store.set(layoutKey(), layout); applyLayout(); });
+  $('edhide').addEventListener('click', () => { if (!selected) return;
+    const l = layout[selected] = Object.assign({}, layout[selected] || {});
+    l.hide = !l.hide; store.set(layoutKey(), layout); select(selected); applyLayout(); });
+  $('edreset').addEventListener('click', () => { layout = {}; store.set(layoutKey(), layout);
+    select(null); applyLayout(); });
+  // The editor's own bar: dragged by its grip anywhere, or flipped to the other side, so it never sits on what is to be moved.
+  {
+    const bar = $('editbar'), grip = $('edgrip');
+    const placeBar = () => { const p = store.get('ci_pad_editbar', null); if (p) { bar.style.left = Math.min(Math.max(0, p.x), W() - 60) + 'px'; bar.style.top = Math.min(Math.max(0, p.y), H() - 40) + 'px'; bar.style.right = 'auto'; } };
+    let g = null;
+    grip.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); const t = e.changedTouches[0], r = bar.getBoundingClientRect(); g = { x: t.clientX - r.left, y: t.clientY - r.top }; }, { passive: false });
+    grip.addEventListener('touchmove', (e) => { if (!g) return; e.preventDefault(); e.stopPropagation(); const t = e.changedTouches[0];
+      const p = { x: t.clientX - g.x, y: t.clientY - g.y }; store.set('ci_pad_editbar', p); placeBar(); }, { passive: false });
+    grip.addEventListener('touchend', (e) => { e.stopPropagation(); g = null; });
+    $('edflip').addEventListener('click', () => { const r = bar.getBoundingClientRect();
+      const p = { x: r.left + r.width / 2 < W() / 2 ? W() - r.width - 12 : 12, y: r.top + r.height / 2 < H() / 2 ? H() - r.height - 12 : 62 };
+      store.set('ci_pad_editbar', p); placeBar(); });
+    window.addEventListener('resize', placeBar);
+    placeBar();
+  }
+  $('bedit').addEventListener('click', () => { const on = !document.body.classList.contains('edit'); document.body.classList.toggle('edit', on);
+    if (on) { document.body.classList.remove('menu'); $('cancel').classList.remove('hidden'); } else { $('cancel').classList.add('hidden'); setMode(mode, true); }
+    select(null); applyLayout(); });
+  $('eddone').addEventListener('click', () => $('bedit').click());
+  $('bset').addEventListener('click', () => $('settings').classList.toggle('open'));
+  $('sclose').addEventListener('click', () => $('settings').classList.remove('open'));
+
+  // ---- The map: as the PC's 全体マップ: the picture of the field from above (map.png), the circles, the goals, the balls,
+  // everyone in their side's colour with their name, this player an arrow in a breathing ring.
+  let mapData = null, mapVersion = 0, mapImage = null;
+  const FIRE = '#ff3d55', GOLD = '#ffd23f', INK = '#060a18', PAPER = '#f2f5ff', ICE = '#19c8ff';
+  function loadPicture(v) {
+    if (!v || v === mapVersion) return;
+    mapVersion = v;
+    const img = new Image();
+    img.onload = () => { if (mapVersion === v) { mapImage = img; drawMap(); } };
+    img.src = 'map.png?v=' + v + '&t=' + Date.now();
+  }
+  // Between two messages: positions and turns eased from the one before to the latest (a message's time behind, so never
+  // guessing ahead). Players and balls matched by their order when the counts agree.
+  let mapPrev = null, mapSpan = 1080;
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const lerpAngle = (a, b, t) => { let d = ((b - a + 540) % 360) - 180; return a + d * t; };
+  function smoothMap() {
+    const cur = mapData, prev = mapPrev;
+    if (!cur || !prev) return cur;
+    const span = Math.max(16, Math.min(200, cur.at - prev.at));
+    const t = Math.max(0, Math.min(1, (performance.now() - cur.at) / span));
+    if (t >= 1) return cur;
+    const out = Object.assign({}, cur, { yaw: lerpAngle(prev.yaw, cur.yaw, t) });
+    if (prev.players.length === cur.players.length)
+      out.players = cur.players.map((p, i) => { const q = prev.players[i]; return q.c === p.c && (q.f & 1) === (p.f & 1)
+        ? Object.assign({}, p, { x: lerp(q.x, p.x, t), y: lerp(q.y, p.y, t), yaw: lerpAngle(q.yaw, p.yaw, t) }) : p; });
+    if (prev.balls.length === cur.balls.length)
+      out.balls = cur.balls.map((b, i) => { const q = prev.balls[i]; return Math.hypot(q.x - b.x, q.y - b.y) < 400 ? Object.assign({}, b, { x: lerp(q.x, b.x, t), y: lerp(q.y, b.y, t) }) : b; });
+    if (prev.giant.length === cur.giant.length) out.giant = cur.giant.map((g, i) => ({ x: lerp(prev.giant[i].x, g.x, t), y: lerp(prev.giant[i].y, g.y, t) }));
+    return out;
+  }
+  function drawMap() {
+    const mapData = smoothMap();
+    const c = $('map'); if (c.classList.contains('hidden') || document.body.classList.contains('menu')) return;
+    // Drawn as the PC's 全体マップ, in its own sizes: its square is about 800 of its units across; on a small phone map the
+    // marks keep a size a finger's view can read.
+    const g = c.getContext('2d'), s = c.width, half = s / 2, dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const u = Math.max(s / 800, dpr * .55);
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, s, s);
+    const yaw = mapData && settings.turn ? mapData.yaw * Math.PI / 180 : 0;
+    // (2026-11-24, the user: the whole of it, as the PC's 全体マップ) The stage's square (±1000, the world's own axes) always
+    // all inside, however the view has turned it: the square shrinks to fit its turned corners (with the PC's 8 % margin).
+    const turned = 1000 * (Math.abs(Math.cos(yaw)) + Math.abs(Math.sin(yaw)));
+    const scale = half / Math.max(1080, turned * 1.08);
+    const f = [Math.cos(yaw), Math.sin(yaw)], r = [-Math.sin(yaw), Math.cos(yaw)];
+    // World X forward, Y right: on the map, the camera's forward up.
+    const P = (x, y) => [half + (x * r[0] + y * r[1]) * scale, half - (x * f[0] + y * f[1]) * scale];
+    // Under it, the dark the PC's veil makes of the play behind; the picture as the PC draws it (86 %).
+    g.fillStyle = '#0a1222'; g.fillRect(0, 0, s, s);
+    if (mapImage) {
+      const k = 2 * (mapSpan || 1080) / mapImage.width;
+      const a = k * scale * r[1], b = -k * scale * f[1], cc = -k * scale * r[0], d = k * scale * f[0];
+      const w2 = mapImage.width / 2, h2 = mapImage.height / 2;
+      g.save(); g.globalAlpha = .86;
+      g.setTransform(a, b, cc, d, half - (a * w2 + cc * h2), half - (b * w2 + d * h2));
+      g.drawImage(mapImage, 0, 0); g.restore(); g.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    // Its frame: ice, as the PC's.
+    g.strokeStyle = 'rgba(25,200,255,.85)'; g.lineWidth = Math.max(2.5 * u, 2); g.strokeRect(g.lineWidth / 2, g.lineWidth / 2, s - g.lineWidth, s - g.lineWidth);
+    if (!mapData) return;
+    const disc = (p, rad, col) => { g.fillStyle = col; g.beginPath(); g.arc(p[0], p[1], rad, 0, Math.PI * 2); g.fill(); };
+    const ring = (p, rad, col, w) => { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); g.arc(p[0], p[1], rad, 0, Math.PI * 2); g.stroke(); };
+    // Words with a dark edge, as the PC's (Bold names, BlackItalic YOU), made smaller to fit.
+    const label = (text, x, y, size, col, maxW, weight) => {
+      if (!text) return;
+      const font = (px) => (weight === 'blackitalic' ? 'italic 900 ' : weight === 'black' ? '900 ' : '700 ') + px + 'px Roboto,"Noto Sans JP",sans-serif';
+      let px = size; g.font = font(px);
+      while (px > size * .5 && g.measureText(text).width > maxW) { px *= .92; g.font = font(px); }
+      g.textAlign = 'center'; g.textBaseline = 'top'; g.lineJoin = 'round';
+      g.lineWidth = 2 * u * 2; g.strokeStyle = INK; g.strokeText(text, x, y); g.fillStyle = col; g.fillText(text, x, y);
+    };
+    const rgba = (hex, al) => { const n = parseInt(hex, 16); return 'rgba(' + (n >> 16 & 255) + ',' + (n >> 8 & 255) + ',' + (n & 255) + ',' + al + ')'; };
+    // The balls lying about (a dark rim, their kind's colour) and those in the air (small and white).
+    for (const b of mapData.balls) {
+      const p = P(b.x, b.y);
+      if (b.pickup) { disc(p, 6.5 * u, 'rgba(6,10,24,.9)'); disc(p, 4.8 * u, '#' + b.c); } else disc(p, 3.5 * u, 'rgba(242,245,255,.9)');
+    }
+    // クラッシュボール: the goals and the giant ball.
+    for (const o of mapData.goals) {
+      const p = P(o.x, o.y); g.fillStyle = 'rgba(6,10,24,.9)'; g.fillRect(p[0] - 16 * u, p[1] - 16 * u, 32 * u, 32 * u);
+      g.fillStyle = '#' + o.c; g.fillRect(p[0] - 13 * u, p[1] - 13 * u, 26 * u, 26 * u); label('ゴール', p[0], p[1] - 36 * u, 13 * u, '#' + o.c, 120 * u, 'black');
+    }
+    for (const o of mapData.giant) { const p = P(o.x, o.y); disc(p, 17 * u, 'rgba(6,10,24,.95)'); disc(p, 14 * u, GOLD); label('巨大球', p[0], p[1] - 40 * u, 13 * u, GOLD, 120 * u, 'black'); }
+    // バトルロイヤル: the next area (white), the area now (red).
+    for (const z of mapData.next) ring(P(z.x, z.y), z.r * scale, 'rgba(242,245,255,.85)', 2 * u);
+    for (const z of mapData.zones) ring(P(z.x, z.y), z.r * scale, 'rgba(255,61,85,.95)', 3.5 * u);
+    // Everyone else: a disc of their side's colour with their name over it.
+    const now = performance.now() / 1000;
+    let me = null;
+    for (const p0 of mapData.players) {
+      if (p0.f & 1) { me = p0; continue; }
+      const p = P(p0.x, p0.y); disc(p, 10 * u, 'rgba(6,10,24,.95)'); disc(p, 7.5 * u, '#' + p0.c);
+      label(p0.name, p[0], p[1] - 30 * u, 13 * u, '#' + p0.c, 120 * u, 'bold');
+    }
+    if (me) {
+      // This player: a ring that breathes, the arrow the way they face (long, notched at the back), YOU over them.
+      const p = P(me.x, me.y), col = '#' + me.c, breath = .5 + .5 * Math.sin(now * 5);
+      ring(p, (16 + 4 * breath) * u, rgba(me.c, .5 + .3 * breath), 2.5 * u);
+      const a = (me.yaw * Math.PI / 180) - yaw, dx = Math.sin(a), dy = -Math.cos(a), K = .75 * u;
+      const tip = [p[0] + dx * 14 * u, p[1] + dy * 14 * u], sx = -dy, sy = dx;
+      const base = [tip[0] - dx * 28 * K, tip[1] - dy * 28 * K];
+      const left = [base[0] + sx * 11 * K, base[1] + sy * 11 * K], right = [base[0] - sx * 11 * K, base[1] - sy * 11 * K];
+      const notch = [tip[0] - dx * 20 * K, tip[1] - dy * 20 * K];
+      g.beginPath(); g.moveTo(tip[0], tip[1]); g.lineTo(left[0], left[1]); g.lineTo(notch[0], notch[1]); g.lineTo(right[0], right[1]); g.closePath();
+      g.lineJoin = 'round'; g.lineWidth = 5 * K; g.strokeStyle = INK; g.stroke(); g.fillStyle = col; g.fill();
+      label('YOU', p[0], p[1] - 40 * u, 13 * u, col, 120 * u, 'blackitalic');
+    }
+  }
+  // (Kept moving between the game's messages: the ring breathes.)
+  // (Every screen frame: everyone glides between the game's sixty messages a second.)
+  const mapLoop = () => { if (mode === 'play' && mapData) drawMap(); requestAnimationFrame(mapLoop); };
+  setTimeout(mapLoop, 0);
+  function parseMap(text) {
+    const parts = text.split(';'), head = parts[0].split(',');
+    const data = { yaw: +head[1] || 0, zones: [], next: [], goals: [], giant: [], players: [], balls: [] };
+    for (let i = 1; i < parts.length; i++) {
+      const v = parts[i].split(',');
+      if (v[0] === 'Z') data.zones.push({ x: +v[1], y: +v[2], r: +v[3] });
+      else if (v[0] === 'N') data.next.push({ x: +v[1], y: +v[2], r: +v[3] });
+      else if (v[0] === 'G') data.goals.push({ x: +v[1], y: +v[2], c: v[3] });
+      else if (v[0] === 'C') data.giant.push({ x: +v[1], y: +v[2] });
+      else if (v[0] === 'P') data.players.push({ x: +v[1], y: +v[2], yaw: +v[3], c: v[4], f: +v[5], name: dec(v[6] || '') });
+      else if (v[0] === 'B') data.balls.push({ x: +v[1], y: +v[2], c: v[3], pickup: v[4] === '1' });
+    }
+    loadPicture(+head[2] || 0);
+    mapSpan = +head[3] || 1080;
+    data.at = performance.now();
+    mapPrev = mapData; mapData = data;
+  }
+
+  // ---- Menu or play.
+  let mode = 'menu', player = 0;
+  function setMode(m, force) {
+    if (m === mode && !force) return;
+    mode = m;
+    if (!document.body.classList.contains('edit')) document.body.classList.toggle('menu', m !== 'play');
+    document.body.classList.toggle('paint', m === 'paint');
+    document.body.classList.toggle('chara', m === 'chara');
+    if (m === 'paint') layoutPaint(); else closePaintSheets();
+    // Out of play: every pressed button let go.
+    if (m !== 'play') { for (const [id, o] of owners) if (o.kind === 'btn') { o.el.classList.remove('down'); setBit(o.bit, false); } owners.clear(); rx = ry = 0; queueSend(); }
+    applyLayout();
+  }
+
+  // ---- The line to the game.
+  let ws = null, pingAt = 0, retry = 0, alive = false;
+  function message(text) {
+    const parts = text.split(',');
+    if (parts[0] === 's') {
+      setMode(parts[1]);
+      player = +parts[2] || 0;
+      document.documentElement.style.setProperty('--accent', '#' + (parts[3] || '5ad1ff'));
+      $('pnum').textContent = player ? ('P' + player) : '';
+      const whoText = player ? (parts.slice(4).join(',') || '') : 'まだ参加していません';
+      if ($('whotext').textContent !== whoText) { $('whotext').textContent = whoText; fitTop(); }
+      const m = $('msg');
+      if (!player) { m.innerHTML = 'PCの「人数選択」の画面で<br>どれかボタンを押すと参加できます<small>同じWi-Fiにつながっています</small>'; m.classList.remove('hidden'); }
+      else m.classList.add('hidden');
+    } else if (parts[0] === 'm') {
+      parseMap(text);
+    } else if (parts[0] === 'v') {
+      if (settings.hit) { const ms = +parts[1] || 120; if (navigator.vibrate) tick(parts[2] === 'ko' ? [ms, 80, ms] : ms); else { tick(1); if (parts[2] === 'ko') setTimeout(() => tick(1), 140); } }
+      flash();
+    } else if (parts[0] === 'pq') {
+      paintState(parts);
+    } else if (parts[0] === 'pp') {
+      paintPalette(+parts[1] || 13, (parts[2] || '').split('|'));
+    } else if (parts[0] === 'pf') {
+      paintFrame(+parts[1] || 0, +parts[2] || 0, +parts[3] || 0);
+    } else if (parts[0] === 'a') {
+      playSound(parts[1] || '', +parts[2] || 100);
+    } else if (parts[0] === 'cl') {
+      charaRoster(text);
+    } else if (parts[0] === 'cn') {
+      charaNames(parts);
+    } else if (parts[0] === 'c') {
+      charaState(parts);
+    } else if (parts[0] === 'k') {
+      openEntry(parts[1] === '1', dec(parts[2] || ''), dec(parts[3] || ''), +parts[4] || 8);
+    } else if (parts[0] === 'p') {
+      $('net').textContent = Math.round(performance.now() - pingAt) + 'ms';
+    } else if (parts[0] === 'x') {
+      const m = $('msg'); m.innerHTML = 'つなげるスマホは3台までです<small>ほかのスマホをはずしてから、もう一度読み取ってください</small>'; m.classList.remove('hidden');
+      retry = 99;
+    }
+  }
+  function connect() {
+    const key = new URLSearchParams(location.search).get('k') || '';
+    try { ws = new WebSocket('ws://' + location.host + '/ws?k=' + encodeURIComponent(key)); } catch (e) { setTimeout(connect, 1500); return; }
+    $('whotext').textContent = '接続中…';
+    ws.onopen = () => { alive = true; retry = 0; document.body.classList.remove('lost'); ws.send('h,' + clientId); sendSound(); sendOneHand(); lastMapWanted = null; sendMapWanted(); lastSent = ''; send(); };
+    ws.onmessage = (e) => message(typeof e.data === 'string' ? e.data : '');
+    ws.onclose = () => {
+      alive = false;
+      buttons = 0; lx = ly = rx = ry = 0;
+      if (retry >= 99) return;
+      $('whotext').textContent = '再接続中…'; $('net').textContent = '';
+      if (retry > 1) document.body.classList.add('lost');
+      setTimeout(connect, Math.min(1500, 250 + retry++ * 250));
+    };
+    ws.onerror = () => {};
+  }
+  setInterval(() => { if (ws && ws.readyState === 1) { pingAt = performance.now(); ws.send('p'); } }, 1000);
+  // (Every 100 ms the sticks again even unchanged: nothing lost if a message was.)
+  setInterval(() => { if (ws && ws.readyState === 1 && performance.now() - lastSendAt > 100 && (lx || ly || rx || ry || buttons)) { lastSent = ''; send(); } }, 100);
+
+  // ---- Start: a tap first (full screen, landscape, and what vibrates needs a touch to begin).
+  let started = false;
+  const begin = () => {
+    if (started) return;
+    started = true;
+    tick(isIOS ? 1 : 20);
+    startAudio();
+    // (Not waited for: some browsers never answer, and the controls must come at once.)
+    const el = document.documentElement;
+    if (!standalone) try { const full = el.requestFullscreen ? el.requestFullscreen({ navigationUI: 'hide' }) : null;
+      if (full && full.catch) full.catch(() => {}); } catch (e) {}
+    // (2026-11-24: upright too, the way the phone is held: no landscape lock, no "turn it" screen.)
+    $('start').classList.add('hidden');
+    applyLayout();
+  };
+  $('go').addEventListener('click', begin);
+  $('go').addEventListener('touchend', (e) => { e.preventDefault(); begin(); }, { passive: false });
+  window.addEventListener('resize', () => { applyLayout(); drawMap(); });
+  // (A touch anywhere wakes the sounds again: iOS stops them when the page was in the background.)
+  document.addEventListener('touchend', () => { if (audio && audio.state !== 'running') audio.resume().catch(() => {}); }, { passive: true });
+
+  // ---- ペイント: the model as the PC shows it (paint.jpg), drawn on with a finger.
+  const pq = (...v) => { if (ws && ws.readyState === 1) ws.send('q,' + v.join(',')); };
+  let pState = null, pAspect = 1100 / 895, pVersion = 0, pLoading = false, pWanted = 0, pUrl = null, pPenUpAt = 0, pInkColour = '#fff';
+  function layoutPaint() {
+    const w = W(), h = H(), m = 8;
+    if (upright()) {
+      // (Upright: the picture across the top, the tools filling the rest below it.)
+      let vw = w - m * 2, vh = vw / pAspect;
+      if (vh > h * 0.55) { vh = h * 0.55; vw = vh * pAspect; }
+      const v = $('pview'), side = $('pside');
+      v.style.width = vw + 'px'; v.style.height = vh + 'px'; v.style.left = ((w - vw) / 2) + 'px'; v.style.top = m + 'px';
+      side.style.width = 'auto'; side.style.left = '0'; side.style.top = (vh + m * 2) + 'px';
+      const c = $('pink'), dpr = Math.min(window.devicePixelRatio || 1, 2);
+      c.width = Math.round(vw * dpr); c.height = Math.round(vh * dpr);
+      return;
+    }
+    const side = Math.max(210, Math.min(300, w * 0.34));
+    $('pside').style.width = side + 'px';
+    $('pside').style.left = ''; $('pside').style.top = '0';
+    const roomW = w - side - m * 3, roomH = h - m * 2;
+    let vw = roomW, vh = vw / pAspect;
+    if (vh > roomH) { vh = roomH; vw = vh * pAspect; }
+    const v = $('pview');
+    v.style.width = vw + 'px'; v.style.height = vh + 'px';
+    v.style.left = Math.max(m, (w - side - vw) / 2) + 'px'; v.style.top = ((h - vh) / 2) + 'px';
+    const c = $('pink'), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    c.width = Math.round(vw * dpr); c.height = Math.round(vh * dpr);
+  }
+  function paintFrame(v, w, h) {
+    if (w > 0 && h > 0 && Math.abs(w / h - pAspect) > 0.01) { pAspect = w / h; layoutPaint(); }
+    pWanted = Math.max(pWanted, v);
+    if (pLoading || pWanted <= pVersion) return;
+    pLoading = true;
+    const want = pWanted;
+    fetch('paint.jpg?v=' + want).then(r => r.ok ? r.blob() : null).then(blob => {
+      if (!blob) { pLoading = false; return; }
+      const url = URL.createObjectURL(blob), img = $('pimg');
+      img.onload = () => {
+        if (pUrl) URL.revokeObjectURL(pUrl);
+        pUrl = url; pVersion = want; pLoading = false; $('pwait').style.display = 'none';
+        // The finger's own line kept until the PC's picture shows the stroke.
+        if (pPenUpAt && performance.now() - pPenUpAt > 220 && !pPen) { clearInk(); pPenUpAt = 0; }
+        if (pWanted > pVersion) paintFrame(pWanted, 0, 0);
+      };
+      img.onerror = () => { pLoading = false; };
+      img.src = url;
+    }).catch(() => { pLoading = false; });
+  }
+  function paintPalette(columns, colours) {
+    const el = $('ppalette'); el.innerHTML = '';
+    el.style.gridTemplateColumns = 'repeat(' + columns + ', 1fr)';
+    for (const c of colours) { if (!c) continue; const i = document.createElement('i'); i.style.background = '#' + c; i.dataset.c = c; el.appendChild(i); }
+  }
+  let pDragging = -1;
+  function paintState(p) {
+    if (p[1] !== '1') return;
+    pState = { tool: +p[2], colour: p[3], size: +p[4], hard: +p[5], opacity: +p[6], mirror: p[7] === '1', shape: +p[8], angle: +p[9],
+      aspect: +p[10] / 1000, undo: p[11] === '1', redo: p[12] === '1', stamp: p[13] === '1', recent: (p[14] || '').split('|').filter(Boolean) };
+    for (const b of document.querySelectorAll('#ptools .pbtn')) b.classList.toggle('on', +b.dataset.tool === pState.tool);
+    $('pmirror').classList.toggle('on', pState.mirror);
+    $('pswatch').style.background = '#' + pState.colour;
+    $('phex').textContent = '#' + pState.colour.toUpperCase();
+    pInkColour = pState.tool === 1 ? 'rgba(255,255,255,.45)' : '#' + pState.colour;
+    for (const i of $('ppalette').children) i.classList.toggle('on', i.dataset.c.toLowerCase() === pState.colour.toLowerCase());
+    const rec = $('precent'); rec.innerHTML = ''; rec.style.gridTemplateColumns = 'repeat(13, 1fr)';
+    for (const c of pState.recent) { const i = document.createElement('i'); i.style.background = '#' + c; i.dataset.c = c; rec.appendChild(i); }
+    const values = [pState.size, pState.hard, pState.opacity];
+    for (let k = 0; k < 3; k++) {
+      if (pDragging !== k) $('ps' + k).value = values[k];
+      $('pv' + k).textContent = k === 0 ? Math.max(1, Math.round(values[k] / 10)) : Math.round(values[k] / 10) + '%';
+    }
+    $('pundo').disabled = !pState.undo; $('predo').disabled = !pState.redo;
+    $('pshapeicon').innerHTML = document.querySelector('#pshapes [data-shape="' + pState.shape + '"] svg').outerHTML;
+    for (const b of document.querySelectorAll('#pshapes [data-shape]')) {
+      b.classList.toggle('on', +b.dataset.shape === pState.shape);
+      if (+b.dataset.shape === 6) b.disabled = !pState.stamp;
+    }
+    if (pDragging !== 10) $('pang').value = pState.angle;
+    $('pangv').textContent = pState.angle + '°';
+    if (pDragging !== 11) $('pasp').value = Math.round((Math.log2(Math.max(.25, Math.min(4, pState.aspect))) + 2) / 4 * 1000);
+    $('paspv').textContent = Math.abs(pState.aspect - 1) < .01 ? 'おなじ' : pState.aspect > 1 ? 'よこ長 ' + pState.aspect.toFixed(1) + '倍' : 'たて長 ' + (1 / pState.aspect).toFixed(1) + '倍';
+  }
+  // Buttons and sliders.
+  const tapOn = (el, fn) => el.addEventListener('click', (e) => { e.preventDefault(); if (settings.btn) tick(isIOS ? 1 : 10); fn(e); });
+  for (const b of document.querySelectorAll('#ptools .pbtn')) tapOn(b, () => pq('tool', b.dataset.tool));
+  tapOn($('pmirror'), () => pq('mirror'));
+  tapOn($('pundo'), () => { pq('undo'); clearInk(); });
+  tapOn($('predo'), () => pq('redo'));
+  tapOn($('preset'), () => pq('reset'));
+  tapOn($('pdone'), () => pq('done'));
+  tapOn($('pquit'), () => $('pask').classList.add('open'));
+  tapOn($('pasknot'), () => $('pask').classList.remove('open'));
+  tapOn($('paskyes'), () => { $('pask').classList.remove('open'); pq('quit'); });
+  tapOn($('pshapebtn'), () => $('pshapes').classList.add('open'));
+  tapOn($('pshapeclose'), () => $('pshapes').classList.remove('open'));
+  for (const b of document.querySelectorAll('#pshapes [data-shape]')) tapOn(b, () => pq('shape', b.dataset.shape));
+  const pickColour = (e) => { const i = e.target.closest('i'); if (i && i.dataset.c) { if (settings.btn) tick(isIOS ? 1 : 10); pq('colour', i.dataset.c); } };
+  $('ppalette').addEventListener('click', pickColour);
+  $('precent').addEventListener('click', pickColour);
+  for (let k = 0; k < 3; k++) {
+    const el = $('ps' + k);
+    el.addEventListener('input', () => { pDragging = k; pq('slider', k, el.value); });
+    el.addEventListener('change', () => { pDragging = -1; });
+  }
+  $('pang').addEventListener('input', () => { pDragging = 10; pq('angle', $('pang').value); });
+  $('pang').addEventListener('change', () => { pDragging = -1; });
+  $('pasp').addEventListener('input', () => {
+    pDragging = 11; const d = $('pasp').value / 1000 * 4 - 2;
+    pq('aspect', Math.round((Math.abs(d) < .06 ? 1 : Math.pow(2, d)) * 1000));
+  });
+  $('pasp').addEventListener('change', () => { pDragging = -1; });
+  function closePaintSheets() { $('pshapes').classList.remove('open'); $('pask').classList.remove('open'); }
+
+  // The view: one finger draws (its line shown here at once), two turn the model and bring it closer.
+  const pFingers = new Map();
+  let pPen = false, pGesture = null, pLast = null;
+  function clearInk() { const c = $('pink'); c.getContext('2d').clearRect(0, 0, c.width, c.height); }
+  const viewXY = (t) => { const r = $('pview').getBoundingClientRect(); return [(t.clientX - r.left) / r.width, (t.clientY - r.top) / r.height]; };
+  function ink(from, to) {
+    if (!pState || pState.tool > 1) return;
+    const c = $('pink'), g = c.getContext('2d');
+    g.strokeStyle = pInkColour; g.lineCap = g.lineJoin = 'round';
+    g.globalAlpha = Math.max(.25, pState.opacity / 1000);
+    g.lineWidth = Math.max(3, c.height * (0.012 + 0.09 * pState.size / 1000));
+    g.beginPath(); g.moveTo(from[0] * c.width, from[1] * c.height); g.lineTo(to[0] * c.width, to[1] * c.height); g.stroke(); g.globalAlpha = 1;
+  }
+  const pv = $('pview');
+  pv.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) pFingers.set(t.identifier, viewXY(t));
+    if (pFingers.size === 1 && !pGesture) {
+      const [x, y] = viewXY(e.changedTouches[0]);
+      pPen = true; pLast = [x, y]; pPenUpAt = 0;
+      pq('pen', 0, Math.round(x * 1000), Math.round(y * 1000));
+      ink(pLast, pLast);
+    } else if (pFingers.size >= 2) {
+      // A second finger: the stroke taken back, the view moved instead.
+      if (pPen) { pPen = false; pq('pen', 3, 0, 0); clearInk(); }
+      const pts = [...pFingers.values()];
+      pGesture = { cx: (pts[0][0] + pts[1][0]) / 2, cy: (pts[0][1] + pts[1][1]) / 2, d: Math.hypot(pts[0][0] - pts[1][0], (pts[0][1] - pts[1][1]) / pAspect) };
+    }
+  }, { passive: false });
+  pv.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) if (pFingers.has(t.identifier)) pFingers.set(t.identifier, viewXY(t));
+    if (pPen && pFingers.size === 1) {
+      const [x, y] = viewXY(e.changedTouches[0]);
+      ink(pLast, [x, y]); pLast = [x, y];
+      pq('pen', 1, Math.round(x * 1000), Math.round(y * 1000));
+    } else if (pGesture && pFingers.size >= 2) {
+      const pts = [...pFingers.values()];
+      const cx = (pts[0][0] + pts[1][0]) / 2, cy = (pts[0][1] + pts[1][1]) / 2;
+      const d = Math.hypot(pts[0][0] - pts[1][0], (pts[0][1] - pts[1][1]) / pAspect);
+      // As the PC's right drag turns it (its view 880 wide), the spread as its wheel.
+      const turnYaw = (cx - pGesture.cx) * 880 * 0.4, turnPitch = (cy - pGesture.cy) * 716 * 0.3;
+      const zoom = pGesture.d > 0.01 ? d / pGesture.d : 1;
+      pq('view', turnYaw.toFixed(2), turnPitch.toFixed(2), Math.round(zoom * 1000), 0, 0);
+      pGesture = { cx, cy, d };
+    }
+  }, { passive: false });
+  const pEnd = (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) pFingers.delete(t.identifier);
+    if (pPen) { pPen = false; pq('pen', 2, Math.round(pLast[0] * 1000), Math.round(pLast[1] * 1000)); pPenUpAt = performance.now(); }
+    if (pFingers.size === 0) pGesture = null;
+  };
+  pv.addEventListener('touchend', pEnd, { passive: false });
+  pv.addEventListener('touchcancel', pEnd, { passive: false });
+  // (A mouse too, for trying it on a computer.)
+  let pMouse = false;
+  pv.addEventListener('mousedown', (e) => { const r = pv.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    pMouse = true; pPen = true; pLast = [x, y]; pq('pen', 0, Math.round(x * 1000), Math.round(y * 1000)); ink(pLast, pLast); });
+  window.addEventListener('mousemove', (e) => { if (!pMouse) return; const r = pv.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    ink(pLast, [x, y]); pLast = [x, y]; pq('pen', 1, Math.round(x * 1000), Math.round(y * 1000)); });
+  window.addEventListener('mouseup', () => { if (!pMouse) return; pMouse = false; pPen = false; pq('pen', 2, Math.round(pLast[0] * 1000), Math.round(pLast[1] * 1000)); pPenUpAt = performance.now(); });
+  window.addEventListener('resize', () => { if (mode === 'paint') layoutPaint(); });
+
+  // ---- Text through the messages' commas.
+  function dec(t) { try { return decodeURIComponent(t); } catch (e) { return t; } }
+  // ---- キャラ選択 (2026-11-24): the roster as cards; a tap picks; then its colour (◀ ▶, 決定) and 準備OK; the nickname.
+  const cq = (...v) => { if (ws && ws.readyState === 1) ws.send(v.join(',')); tick(isIOS ? 1 : 10); };
+  let cRoster = [], cNames = [], cMax = 12, cState = null, cFaceV = -1, cPicV = -1;
+  function charaRoster(text) {
+    const head = text.split(',');
+    const items = (head.slice(2).join(',') || '').split('|').filter(Boolean);
+    cRoster = items.map(it => { const [n, l] = it.split('~'); return { name: dec(n || ''), locked: l === '1' }; });
+    const g = $('cgrid'); g.innerHTML = '';
+    cRoster.forEach((c, i) => {
+      const card = document.createElement('div');
+      card.className = 'ccard' + (c.locked ? ' lock' : '');
+      card.dataset.i = i;
+      const img = document.createElement('img'); img.alt = ''; img.style.visibility = 'hidden';
+      img.onload = () => { img.style.visibility = 'visible'; }; img.onerror = () => { img.style.visibility = 'hidden'; };
+      const num = document.createElement('div'); num.className = 'cn'; num.textContent = String(i + 1).padStart(2, '0');
+      const plate = document.createElement('div'); plate.className = 'cp'; plate.textContent = c.name;
+      card.append(img, num, plate); g.appendChild(card);
+    });
+    cFaceV = -1;
+    fitCardNames();
+    if (cState) charaState(cState.raw);
+  }
+  // (Each name on one line, smaller until it fits its plate.)
+  function fitCardNames() {
+    requestAnimationFrame(() => { for (const p of document.querySelectorAll('.ccard .cp')) {
+      let fs = Math.max(11, Math.min(18, p.clientWidth / 6)); p.style.fontSize = fs + 'px'; p.style.whiteSpace = 'nowrap';
+      while (p.scrollWidth > p.clientWidth && fs > 8) { fs -= 1; p.style.fontSize = fs + 'px'; } } });
+  }
+  function charaNames(parts) {
+    cMax = +parts[1] || 12;
+    cNames = (parts.slice(2).join(',') || '').split('|').map(dec);
+    drawNames();
+  }
+  function drawNames() {
+    const list = $('cnlist'); list.innerHTML = '';
+    const mine = cState ? cState.profile : 0;
+    cNames.forEach((n, i) => { const b = document.createElement('button'); b.textContent = n; b.className = i === mine ? 'on' : '';
+      b.addEventListener('click', () => { cq('cnp', i); $('cnames').classList.remove('open'); }); list.appendChild(b); });
+    $('cnnew').style.display = cNames.length < cMax ? 'flex' : 'none';
+    $('cnicktext').textContent = cNames[mine] || 'ゲスト';
+  }
+  function charaState(parts) {
+    const st = { raw: parts, player: +parts[1], step: +parts[2], cursor: +parts[3], character: +parts[4], colour: +parts[5], preset: +parts[6],
+      ready: parts[7] === '1', allReady: parts[8] === '1', starting: parts[9] === '1', profile: +parts[10], faceV: +parts[11], picV: +parts[12],
+      swatch: parts[13] || 'ffffff' };
+    cState = st;
+    $('cpn').textContent = st.player ? 'P' + st.player : '';
+    // The faces as they are made (a new number: fetch the ones still missing).
+    if (st.faceV !== cFaceV) {
+      cFaceV = st.faceV;
+      document.querySelectorAll('.ccard').forEach(card => { const img = card.firstChild;
+        if (!card.classList.contains('lock') && img.style.visibility !== 'visible') img.src = 'chara' + card.dataset.i + '.jpg?v=' + st.faceV; });
+    }
+    document.querySelectorAll('.ccard').forEach(card => card.classList.toggle('on', +card.dataset.i === (st.step === 0 ? st.cursor : st.character)));
+    // After the pick: the sheet with its colour, then 準備OK.
+    const sheet = $('csheet');
+    sheet.classList.toggle('open', st.step > 0);
+    sheet.classList.toggle('done', st.step === 2);
+    if (st.step > 0) {
+      const c = cRoster[st.character]; $('cname').textContent = c ? c.name : '';
+      $('cswatch').style.background = '#' + st.swatch;
+      if (st.picV !== cPicV) { cPicV = st.picV; $('cpic').src = 'charap' + (st.player - 1) + '.jpg?v=' + st.picV; }
+      $('csok').classList.toggle('hidden', st.step === 2 && !st.allReady);
+      $('csok').firstChild.textContent = st.step === 2 ? 'スタート' : '決定';
+    }
+    $('chint').textContent = st.starting ? 'まもなく始まります' : st.step === 0 ? 'カードをタップしてえらぶ' : st.step === 1 ? '色をえらんで「決定」'
+      : st.allReady ? 'みんな準備OK！' : 'ほかの人を待っています';
+    $('cstart').classList.add('hidden');
+    $('cback').classList.toggle('hidden', st.step > 0 || st.player !== 1);
+    drawNames();
+  }
+  $('cgrid').addEventListener('click', (e) => {
+    const card = e.target.closest('.ccard'); if (!card || card.classList.contains('lock')) return;
+    cq('cs', card.dataset.i);
+  });
+  $('cback').addEventListener('click', () => cq('cb'));
+  $('csback').addEventListener('click', () => cq('cb'));
+  $('csok').addEventListener('click', () => cq('cc'));
+  $('cprev').addEventListener('click', () => cq('cm', -1));
+  $('cnext').addEventListener('click', () => cq('cm', 1));
+  $('cnick').addEventListener('click', () => { drawNames(); $('cnames').classList.add('open'); });
+  $('cnclose').addEventListener('click', () => $('cnames').classList.remove('open'));
+  $('cnadd').addEventListener('click', () => { const v = $('cnin').value.trim(); if (!v) return; cq('cnn', encodeURIComponent(v)); $('cnin').value = ''; $('cnin').blur(); $('cnames').classList.remove('open'); });
+
+
+  // ---- A name to write on the PC: written here on the phone's own keyboard.
+  let entryOpen = false, entryMax = 8;
+  const chars = (t) => Array.from(t).length;
+  function updateCount() { $('encount').textContent = chars($('entext').value) + ' / ' + entryMax + ' 文字'; }
+  function openEntry(open, title, text, max) {
+    entryOpen = open; entryMax = max;
+    $('entry').classList.toggle('open', open);
+    if (!open) { $('entext').blur(); return; }
+    $('entitle').textContent = title || '名前を入力';
+    $('entext').value = text; updateCount();
+    // (A phone shows its keyboard only for a tap: tried, and the box is there to tap.)
+    try { $('entext').focus(); } catch (e) {}
+  }
+  $('entext').addEventListener('input', () => {
+    const t = Array.from($('entext').value); if (t.length > entryMax) $('entext').value = t.slice(0, entryMax).join(''); updateCount(); });
+  const finishEntry = () => { if (!entryOpen) return; if (ws && ws.readyState === 1) ws.send('t,' + encodeURIComponent($('entext').value)); $('entext').blur(); $('entry').classList.remove('open'); entryOpen = false; };
+  $('enok').addEventListener('click', finishEntry);
+  $('entext').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); finishEntry(); } });
+  $('encancel').addEventListener('click', () => { if (ws && ws.readyState === 1) ws.send('tc'); $('entext').blur(); $('entry').classList.remove('open'); entryOpen = false; });
+
+  // ---- 別のPCにつなげる: that PC's code (its address's last part and key), on this same Wi-Fi.
+  const prefix = location.hostname.split('.').slice(0, 3).join('.');
+  { const key = new URLSearchParams(location.search).get('k') || '', last = location.hostname.split('.').pop(), port = location.port || '80';
+    $('mycode').textContent = last + (port !== '18080' ? ':' + port : '') + '-' + key; }
+  const openJoin = () => { $('settings').classList.remove('open'); $('jerr').textContent = ''; $('join').classList.add('open'); };
+  $('gother').addEventListener('click', openJoin);
+  $('sother').addEventListener('click', openJoin);
+  $('jcancel').addEventListener('click', () => { $('jcode').blur(); $('join').classList.remove('open'); });
+  const goJoin = () => {
+    const m = $('jcode').value.trim().toLowerCase().replace(/\s+/g, '').match(/^(\d{1,3})(?::(\d{2,5}))?-([0-9a-f]{8})$/);
+    if (!m || +m[1] > 255) { $('jerr').textContent = 'コードの形がちがいます（数字-英数字8けた）'; return; }
+    location.href = 'http://' + prefix + '.' + m[1] + ':' + (m[2] || '18080') + '/?k=' + m[3];
+  };
+  $('jgo').addEventListener('click', goJoin);
+  // A photo of the other PC's QR code (taken now or from the album): read here with jsQR, then off to that PC.
+  let jsqrLoading = null;
+  const loadJsQR = () => jsqrLoading || (jsqrLoading = new Promise((ok, fail) => {
+    if (window.jsQR) { ok(); return; }
+    const tag = document.createElement('script'); tag.src = 'jsQR.js'; tag.onload = () => ok(); tag.onerror = () => { jsqrLoading = null; fail(); };
+    document.head.appendChild(tag);
+  }));
+  $('jphoto').addEventListener('click', () => { loadJsQR().catch(() => {}); $('jfile').value = ''; $('jfile').click(); });
+  $('jfile').addEventListener('change', async () => {
+    const file = $('jfile').files && $('jfile').files[0];
+    if (!file) return;
+    $('jerr').textContent = '読みとり中…';
+    try {
+      await loadJsQR();
+      const url = URL.createObjectURL(file);
+      const img = await new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = fail; i.src = url; });
+      // (Large photos made smaller first: quicker, and the code still reads.)
+      const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      const found = window.jsQR(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+      const m = found && found.data.trim().match(/^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})\/\?k=([0-9a-f]{8})$/i);
+      if (!found) { $('jerr').textContent = 'QRコードが見つかりませんでした。QRコードが大きく写るように撮ってください'; return; }
+      if (!m) { $('jerr').textContent = 'カオスインパクトのQRコードではありません'; return; }
+      $('jerr').textContent = 'つなぎます…';
+      location.href = 'http://' + m[1] + ':' + m[2] + '/?k=' + m[3].toLowerCase();
+    } catch (e) { $('jerr').textContent = '画像を読みこめませんでした'; }
+  });
+  $('jcode').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); goJoin(); } });
+
+  // ---- The D-pad in play too (asked for from the top bar).
+  const applyPad = () => { document.body.classList.toggle('playpad', !!settings.pad); $('bpad').classList.toggle('gold', !!settings.pad); };
+  $('bpad').addEventListener('click', () => { settings.pad = !settings.pad; store.set('ci_pad_settings', settings); applyPad(); applyLayout(); });
+  applyPad();
+
+  // ---- The home screen: how to put it there (once there, it opens full screen as an app).
+  $('hometip').textContent = standalone ? '' : isIOS ? '共有ボタン →「ホーム画面に追加」で、次から全画面のアプリとして開けます'
+    : 'メニュー →「ホーム画面に追加」で、次から全画面のアプリとして開けます';
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { buttons = 0; lx = ly = rx = ry = 0; send(); } });
+  applyLayout();
+  connect();
+})();
+</script>
+</body>
+</html>

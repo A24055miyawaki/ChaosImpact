@@ -3,6 +3,7 @@
 #include "ChaosImpactCharacter.h"
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactSoloRoom.h"
+#include "ChaosImpactSoloGimmick.h"
 #include "Camera/CameraActor.h"
 #include "Components/ArrowComponent.h"
 #include "Components/BoxComponent.h"
@@ -41,7 +42,7 @@ namespace
 			}
 			AChaosImpactPlayerController* PC = World ? Cast<AChaosImpactPlayerController>(World->GetFirstPlayerController()) : nullptr;
 			AChaosImpactCharacter* Player = PC ? Cast<AChaosImpactCharacter>(PC->GetPawn()) : nullptr;
-			if (Now - StartedAt > 180.0)
+			if (Now - StartedAt > 300.0)
 			{
 				Test->AddError(FString::Printf(TEXT("Stuck at step %d."), Step));
 				return true;
@@ -52,9 +53,11 @@ namespace
 			}
 			AChaosImpactSoloRoom* Room = RoomPtr.Get();
 			const FString Folder = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SoloStageQA"), World->GetMapName().Replace(TEXT("UEDPIE_0_"), TEXT("")));
-			const auto Shot = [&Folder](const TCHAR* Name)
+			const auto Shot = [&Folder, this](const TCHAR* Name)
 			{
-				FScreenshotRequest::RequestScreenshot(FPaths::Combine(Folder, Name), true, false);
+				// (Each room's own pictures after the first, R2_..., R3_...)
+				const FString File = Step >= 11 && RoomIndex > 0 ? FString::Printf(TEXT("R%d_%s"), RoomIndex + 1, Name) : FString(Name);
+				FScreenshotRequest::RequestScreenshot(FPaths::Combine(Folder, File), true, false);
 			};
 			const auto Place = [Player](const FVector& Where)
 			{
@@ -96,17 +99,23 @@ namespace
 				{
 					return false;
 				}
+				Start = Player->GetActorLocation();
+				// Its rooms, in the order they are come to (the nearest the start first).
 				for (TActorIterator<AChaosImpactSoloRoom> It(World); It; ++It)
 				{
-					Room = *It;
+					AllRooms.Add(*It);
 				}
+				AllRooms.Sort([this](const TWeakObjectPtr<AChaosImpactSoloRoom>& A, const TWeakObjectPtr<AChaosImpactSoloRoom>& B)
+				{
+					return FVector::DistSquared(A->GetActorLocation(), Start) < FVector::DistSquared(B->GetActorLocation(), Start);
+				});
+				Room = AllRooms.Num() ? AllRooms[0].Get() : nullptr;
 				Test->TestNotNull(TEXT("The stage has its room"), Room);
 				if (!Room)
 				{
 					return true;
 				}
 				RoomPtr = Room;
-				Start = Player->GetActorLocation();
 				Door = Room->RespawnPoint->GetComponentLocation();
 				UE_LOG(LogTemp, Display, TEXT("SOLOSTAGE %s: start %s, door %s, room %s"), *World->GetMapName(), *Start.ToCompactString(),
 					*Door.ToCompactString(), *Room->RoomArea->GetComponentLocation().ToCompactString());
@@ -189,6 +198,11 @@ namespace
 				// (A boss waiting there from the start counts among them.)
 				Test->TestEqual(TEXT("Its minions"), Room->GetAliveEnemyCount(), Room->GetFirstWaveCount() + (Room->bBossWaitsFromStart ? 1 : 0));
 				Enemies(false);
+				// The stage's gimmicks set off now, so the pictures show them coming.
+				for (TActorIterator<AChaosImpactSoloGimmick> It(World); It; ++It)
+				{
+					It->TriggerNow();
+				}
 				// A few steps in, to see them.
 				Place(FMath::Lerp(Room->EntryTrigger->GetComponentLocation(), Room->RoomArea->GetComponentLocation(), 0.55f));
 				Step = 12;
@@ -244,7 +258,45 @@ namespace
 				return false;
 			case 18:
 				Shot(TEXT("8_Cleared.png"));
+				if (AllRooms.IsValidIndex(RoomIndex + 1))
+				{
+					// On to the next room: its door, then the same again.
+					++RoomIndex;
+					RoomPtr = AllRooms[RoomIndex];
+					Door = RoomPtr->RespawnPoint->GetComponentLocation();
+					Place(Door);
+					Step = 10;
+					NextAt = Now + 1.5;
+					return false;
+				}
+				Test->TestTrue(TEXT("Every room cleared: the stage is"), PC->GetSoloClearedAt() >= 0.0 || AllRooms.Num() == 0);
 				Step = 19;
+				NextAt = Now + 0.5;
+				return false;
+			case 19:
+			{
+				// The stage's gimmicks going off (a train racing through, a geyser, the beam...), seen wide over the last room.
+				bool bAny = false;
+				for (TActorIterator<AChaosImpactSoloGimmick> It(World); It; ++It)
+				{
+					It->TriggerNow();
+					bAny = true;
+				}
+				if (!bAny)
+				{
+					Step = 21;
+					return false;
+				}
+				const FVector Centre = Room->RoomArea->GetComponentLocation();
+				const FVector Back = (Door - Centre).GetSafeNormal2D();
+				LookAt(Centre, Door + Back * 600.0f + FVector(0.0f, 0.0f, 2200.0f));
+				Step = 20;
+				NextAt = Now + 2.9;
+				return false;
+			}
+			case 20:
+				Shot(TEXT("9_Gimmick.png"));
+				Step = 21;
 				NextAt = Now + 0.5;
 				return false;
 			default:
@@ -260,6 +312,8 @@ namespace
 		FVector Start = FVector::ZeroVector;
 		FVector Door = FVector::ZeroVector;
 		TWeakObjectPtr<AChaosImpactSoloRoom> RoomPtr;
+		TArray<TWeakObjectPtr<AChaosImpactSoloRoom>> AllRooms;
+		int32 RoomIndex = 0;
 		TWeakObjectPtr<ACameraActor> Camera;
 	};
 }

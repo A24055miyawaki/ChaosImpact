@@ -31,6 +31,13 @@ public:
 	UTextureRenderTarget2D* GetPicture() const { return Picture; }
 	/** 0 until filming has run a moment, then up to 1 over a second: the title fades the picture in. */
 	float GetFadeIn() const;
+	/** The title's arrival skipped: the camera straight to where it ends (no pull back), the picture in. */
+	void SkipIntro();
+	/**
+	 * The title's arrival, in seconds from the ball's landing (below 0: still in the dark). The camera pulls back from the
+	 * landing, and (2026-11-26, the user) the match itself holds still until then and starts as the dark parts.
+	 */
+	void SetIntroTime(float Seconds);
 
 protected:
 	virtual void BeginPlay() override;
@@ -59,4 +66,8 @@ private:
 	float OrbitDegrees = 0.0f;
 	double FilmingSince = 0.0;
 	bool bFilming = false;
+	float IntroTime = 100.0f;
+	/** The title world held still (its time slowed to nearly nothing) while the arrival is in the dark. */
+	bool bHeld = false;
+	void Hold(bool bOn);
 };

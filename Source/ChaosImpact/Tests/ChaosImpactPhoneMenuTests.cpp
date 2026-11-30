@@ -71,9 +71,13 @@ namespace
 				{[](PCRef, MRef Menu) { Menu.SetModePickerForTests(true); }, S::MatchRules, TEXT("rules_kinds")},
 				{[](PCRef, MRef Menu) { Menu.SetModePickerForTests(false); Menu.SetBallSwitchForTests(true); }, S::MatchRules, TEXT("rules_balls")},
 				{[](PCRef PC, MRef Menu) { Menu.SetBallSwitchForTests(false); PC.OpenStageSelect(); }, S::StageSelect, TEXT("stages")},
-				// Training: straight to the characters too; 戻る back to the mode select.
+				// Training: straight to the characters too; 戻る back to 練習 (2026-11-25: トレーニング and 訓練場 live there).
 				{[](PCRef PC, MRef) { PC.ShowMenuScreen(S::ModeSelect); PC.BeginTrainingSetup(); }, S::CharacterSelect, nullptr},
-				{[](PCRef PC, MRef) { PC.CancelCharacterSelection(); }, S::ModeSelect, nullptr},
+				{[](PCRef PC, MRef) { PC.CancelCharacterSelection(); }, S::PracticeSelect, TEXT("practice")},
+				// マイルーム and its コレクション (the page laid across the upright screen).
+				{[](PCRef PC, MRef) { PC.ShowMenuScreen(S::MyRoom); }, S::MyRoom, TEXT("myroom")},
+				{[](PCRef PC, MRef Menu) { Menu.SetCollectionTab(1); PC.ShowMenuScreen(S::Collection); }, S::Collection, TEXT("collection")},
+				{[](PCRef PC, MRef) { PC.ShowMenuScreen(S::ModeSelect); }, S::ModeSelect, nullptr},
 				{[](PCRef PC, MRef) { PC.OpenSettings(); }, S::Settings, TEXT("settings")},
 				// Every tab; 操作 into the touch settings (and a step back); a change, then もどる asks whether to save.
 				{[](PCRef, MRef Menu) { Menu.GetSettingsScreen()->SetTab(UChaosImpactSettingsScreen::ETab::Picture); }, S::Settings, TEXT("set_picture")},

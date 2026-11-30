@@ -91,23 +91,27 @@ FChaosImpactTouchLayout FChaosImpactTouchGestures::MakeLayout(const FVector2D& V
 	Layout.Radius[FChaosImpactTouchCustom::Aim] = 58.0f * S;
 	if (Layout.bOneHand)
 	{
-		// 片手モード: a row along the bottom edge, ジャンプ nearest the thumb's side (the right; 左利き: the left), then
-		// タックル, 入れ替え, 合体; the stick's resting place in the middle above them (the thumb may go down anywhere).
-		const float Low = 64.0f * S;
-		const float W = static_cast<float>(ViewSize.X);
-		Layout.SmallRadius = 40.0f * S;
-		Layout.Jump = Place(W * 0.13f, Low);
-		Layout.Tackle = Place(W * 0.37f, Low);
-		Layout.Swap = Place(W * 0.63f, Low);
-		Layout.Fuse = Place(W * 0.87f, Low);
+		// 片手モード (2026-11-24, the user: the row along the bottom was out of the thumb's reach, ジャンプ hard): a fan round
+		// the bottom corner of the thumb's side (the right; 左利き: the left), over the ball holder: ジャンプ the biggest, in
+		// the middle of the thumb's arc; タックル low and in, 入れ替え high by the edge, 合体 in from ジャンプ. The stick's
+		// resting place in the middle (the thumb may go down anywhere).
+		// (2026-11-24, again: walking and throwing must not share the thumb, and the throw must go where it is aimed) The
+		// big 投げる in the middle of the fan, as the ボタン方式's: hold to charge, drag from it to aim, let go to throw.
+		Layout.SmallRadius = 42.0f * S;
+		Layout.ThrowRadius = 74.0f * S;
+		Layout.Throw = Place(250.0f * S, 268.0f * S);
+		Layout.Jump = Place(96.0f * S, 420.0f * S);
+		Layout.Tackle = Place(410.0f * S, 92.0f * S);
+		Layout.Swap = Place(420.0f * S, 280.0f * S);
+		Layout.Fuse = Place(250.0f * S, 450.0f * S);
 		Layout.StickHome = FVector2D(ViewSize.X * 0.5, ViewSize.Y - 290.0f * S);
-		for (const int32 Small : {FChaosImpactTouchCustom::Jump, FChaosImpactTouchCustom::Tackle, FChaosImpactTouchCustom::Swap,
-			FChaosImpactTouchCustom::Fuse})
+		for (const int32 Small : {FChaosImpactTouchCustom::Tackle, FChaosImpactTouchCustom::Swap, FChaosImpactTouchCustom::Fuse})
 		{
 			Layout.Radius[Small] = Layout.SmallRadius;
 		}
-		// (No 投げる, ダッシュ, 向き or やめる.)
-		Layout.Radius[FChaosImpactTouchCustom::Throw] = 0.0f;
+		Layout.Radius[FChaosImpactTouchCustom::Jump] = 54.0f * S;
+		// (No ダッシュ, 向き or やめる: a flick dashes, the drag from 投げる aims.)
+		Layout.Radius[FChaosImpactTouchCustom::Throw] = Layout.ThrowRadius;
 		Layout.Radius[FChaosImpactTouchCustom::Dash] = 0.0f;
 		Layout.Radius[FChaosImpactTouchCustom::Aim] = 0.0f;
 		Layout.Radius[FChaosImpactTouchCustom::Cancel] = 0.0f;
@@ -370,31 +374,9 @@ void FChaosImpactTouchGestures::Update(const bool (&bDown)[MaxFingers], const FV
 			{
 				if (bOneThumb)
 				{
-					// 片手モード: held still a moment, the ball charges and the thumb aims it (a drag from where it went
-					// down); moved first, it walks.
-					const FVector2D Drag = Here - Finger.Start;
-					if (Finger.Phase == EBallPhase::Pending && Finger.Farthest < TapSlop * 2.0f * S && Now - Finger.StartAt > OneHandHoldSeconds)
-					{
-						Out.bChargeStart = true;
-						Finger.Phase = EBallPhase::Charging;
-					}
-					else if (Finger.Phase == EBallPhase::Pending && Finger.Farthest >= TapSlop * 2.0f * S)
-					{
-						Finger.Phase = EBallPhase::Done;
-					}
-					if (Finger.Phase == EBallPhase::Charging)
-					{
-						Out.bCharging = true;
-						Out.ButtonsHeld |= ButtonThrow;
-						Out.ThrowThumb = Here;
-						Out.bThumbDown = true;
-						if (Drag.Size() > AimDrag * S)
-						{
-							Out.bAimByDrag = true;
-							Out.AimWay = Upward(Drag).GetSafeNormal();
-						}
-						break;
-					}
+					// 片手モード (2026-11-24): the thumb only ever walks; the throw charges by itself as it does (the
+					// character's side), so how long it has been down is all that is told.
+					Out.ThumbHeldSeconds = Now - Finger.StartAt;
 				}
 				// A stick wherever the thumb went down, following it when it goes past its edge.
 				FVector2D Delta = Here - Finger.Anchor;
@@ -422,14 +404,14 @@ void FChaosImpactTouchGestures::Update(const bool (&bDown)[MaxFingers], const FV
 				Out.ThrowThumb = Here;
 				if (Finger.Phase == EBallPhase::Pending)
 				{
-					if (!bButtons && Drag.Size() > TackleTravel * S * FlickScale && Now - Finger.StartAt <= TackleSeconds)
+					if (!bButtons && !bOneThumb && Drag.Size() > TackleTravel * S * FlickScale && Now - Finger.StartAt <= TackleSeconds)
 					{
 						// ジェスチャー方式: a long fast swipe before it charges: a tackle that way.
 						Out.bTackle = true;
 						Out.TackleWay = Upward(Drag).GetSafeNormal();
 						Finger.Phase = EBallPhase::Done;
 					}
-					else if (Now - Finger.StartAt > HoldSeconds || (bButtons && Drag.Size() > AimDrag * S))
+					else if (Now - Finger.StartAt > HoldSeconds || ((bButtons || bOneThumb) && Drag.Size() > AimDrag * S))
 					{
 						Out.bChargeStart = true;
 						Finger.Phase = EBallPhase::Charging;
@@ -498,21 +480,20 @@ void FChaosImpactTouchGestures::Update(const bool (&bDown)[MaxFingers], const FV
 			switch (Finger.Role)
 			{
 			case ERole::Body:
-				if (bOneThumb && Finger.Phase == EBallPhase::Charging)
+				if (bOneThumb)
 				{
-					// 片手モード: let go after charging: thrown, along the drag (else at whoever is near).
-					Out.bRelease = true;
-					const FVector2D Drag = Finger.Last - Finger.Start;
-					if (Drag.Size() > AimDrag * S)
+					// 片手モード: the thumb on the field only walks; a flick as it lifts: a dash the way it went. (Throws are
+					// 投げる's alone.)
+					const TPair<double, FVector2D>& Oldest = Finger.Trail[0];
+					const double Span = Now - Oldest.Key;
+					const FVector2D Velocity = Span > 0.02 ? (Finger.Last - Oldest.Value) / Span : FVector2D::ZeroVector;
+					if (Finger.Farthest >= TapSlop * 2.0f * S && Now - DashedAt > DashAgainAfter && Velocity.Size() > FlickSpeed * S * FlickScale)
 					{
-						Out.bAimByDrag = true;
-						Out.AimWay = Upward(Drag).GetSafeNormal();
+						Out.bDash = true;
+						Out.DashWay = Upward(Velocity).GetSafeNormal();
+						DashedAt = Now;
 					}
-				}
-				else if (bOneThumb && Held < TapSeconds + 0.1 && Finger.Farthest < TapSlop * 2.0f * S)
-				{
-					// 片手モード: a tap: a quick throw at whoever is near.
-					Out.bQuickThrow = true;
+					(void)Held;
 				}
 				else if (!bButtons && Now - DashedAt > DashAgainAfter && Finger.Trail.Num() >= 2)
 				{

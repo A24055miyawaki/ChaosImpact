@@ -1,4 +1,5 @@
 ﻿#include "ChaosImpactLoadingScreen.h"
+#include "ChaosImpactSoloStages.h"
 #include "ChaosImpactMenuWidget.h"
 
 #include "ChaosImpact.h"
@@ -47,7 +48,7 @@ namespace
 		{EChaosImpactBallType::Swap, TEXT("スワップボールを当てると、1ダメージを与えて相手と自分の場所が入れ替わる！")},
 		{EChaosImpactBallType::Barrier, TEXT("バリアは光の壁。自分は通れて自分の球も貫通、相手の球は止めて砕ける。相手が通ろうとするとダメージではじかれ、壁も砕ける。")},
 		{EChaosImpactBallType::Mine, TEXT("マインは床に置かれる。相手が近づくと赤く光って爆発！ダッシュで逃げられる。")},
-		{EChaosImpactBallType::Heal, TEXT("ソロモードのヒールボールは、投げた所に回復スポットを作る。乗るとすぐ1回復、しばらく乗っているともう1回復！")},
+		{EChaosImpactBallType::Heal, TEXT("アドベンチャーとバトルロイヤルのヒールボールは、投げた所に回復スポットを作る。乗るとすぐ1回復、しばらく乗っているともう1回復！")},
 		{EChaosImpactBallType::Normal, TEXT("ダッシュ中は無敵。飛んでくるボールもすり抜けられる。")},
 		{EChaosImpactBallType::Normal, TEXT("ボールは2つまで持てる。入れ替えで投げる順番を変えられる。")},
 		{EChaosImpactBallType::Normal, TEXT("長押しでためると、速くて強い球になる。")},
@@ -86,7 +87,7 @@ namespace
 		case EChaosImpactLoadingKind::RoomMatch: return TEXT("対戦ステージへ移動しています");
 		case EChaosImpactLoadingKind::RoomLobby: return TEXT("ロビーへもどっています");
 		case EChaosImpactLoadingKind::Arcade: return TEXT("ミニゲーム");
-		case EChaosImpactLoadingKind::SoloTitle: return TEXT("ソロモードを準備しています");
+		case EChaosImpactLoadingKind::SoloTitle: return TEXT("アドベンチャーを準備しています");
 		case EChaosImpactLoadingKind::SoloMap: return TEXT("ワールドマップへ移動しています");
 		case EChaosImpactLoadingKind::SoloStage: return TEXT("ステージを準備しています");
 		default: return TEXT("タイトルにもどります");
@@ -1450,6 +1451,11 @@ int32 SChaosImpactLoadingScreen::OnPaint(const FPaintArgs& Args, const FGeometry
 	const FGeometry Design = AllottedGeometry.MakeChild(FVector2f(1600.0f, 900.0f),
 		FSlateLayoutTransform(Fit, FVector2f((Size.X - 1600.0f * Fit) * 0.5f, (Size.Y - 900.0f * Fit) * 0.5f)));
 
+	// ソロ: a stage picked on the world map has its own screen (no little game).
+	if (S.Kind == EChaosImpactLoadingKind::SoloStage && S.SoloStage > 0)
+	{
+		return PaintSoloStage(AllottedGeometry, Design, OutDrawElements, LayerId, S, Fade, T);
+	}
 	// Background: dark, with slanted coloured sides (each game its own colours).
 	const LoadingPaint::FPainter Full{AllottedGeometry, OutDrawElements, LayerId, Fade};
 	Full.Box(0.0f, 0.0f, Size.X, Size.Y, LoadingPaint::Ink);
@@ -2108,6 +2114,31 @@ void UChaosImpactLoadingSubsystem::Remove()
 	bWorldLoaded = false;
 	bReady = false;
 	StartupLoadedAt = 0.0;
+}
+
+void UChaosImpactLoadingSubsystem::SetSoloStage(const int32 Stage)
+{
+	if (!State.IsValid())
+	{
+		return;
+	}
+	const FChaosImpactSoloStageInfo* Info = ChaosImpactSolo::FindStage(Stage);
+	const UChaosImpactSoloProgress* Progress = UChaosImpactSoloProgress::Load();
+	FScopeLock Guard(&State->Lock);
+	State->SoloStage = Info ? Stage : 0;
+	if (Info)
+	{
+		State->SoloKind = static_cast<int32>(Info->Kind);
+		State->SoloName = Info->Name;
+		State->SoloBlurb = Info->Blurb;
+		State->SoloLives = Progress ? FMath::Clamp(Progress->Lives, 1, ChaosImpactSolo::MaxLives) : ChaosImpactSolo::StartLives;
+		State->SoloCleared.Reset();
+		const int32 First = (ChaosImpactSolo::GetWorld(Stage) - 1) * ChaosImpactSolo::StagesPerWorld + 1;
+		for (int32 Number = First; Number < First + ChaosImpactSolo::StagesPerWorld; ++Number)
+		{
+			State->SoloCleared.Add(Progress && Progress->IsCleared(Number));
+		}
+	}
 }
 
 void UChaosImpactLoadingSubsystem::BeginTravel(const EChaosImpactLoadingKind Kind)

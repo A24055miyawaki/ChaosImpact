@@ -1,4 +1,6 @@
 #include "ChaosImpactCharacterPreview.h"
+#include "ChaosImpactBall.h"
+#include "ChaosImpactBallTypes.h"
 #include "ChaosImpactVictoryMotion.h"
 
 #include "ChaosImpactBallTypes.h"
@@ -7,6 +9,7 @@
 #include "ChaosImpactPuppetComponent.h"
 #include "ChaosImpactCustomColour.h"
 #include "ChaosImpactPaintCache.h"
+#include "ChaosImpactMyChara.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
@@ -330,7 +333,8 @@ void AChaosImpactCharacterPreview::KeepTexturesSharp()
 
 void AChaosImpactCharacterPreview::ShowCustomColours(const TArray<uint8>& Parts)
 {
-	if (Model)
+	// (マイキャラ: its colours come with its look, ShowMyChara.)
+	if (Model && !ChaosImpactRoster::IsMyChara(ModelCharacter))
 	{
 		Model->SetCustomColours(ChaosImpactCustomColour::ToPartColours(ModelCharacter, Parts));
 	}
@@ -351,8 +355,42 @@ void AChaosImpactCharacterPreview::ShowPaint(const TArray<UTexture*>& Pictures)
 
 void AChaosImpactCharacterPreview::ShowPresetPaint(const int32 Character, const int32 Preset)
 {
+	if (ChaosImpactRoster::IsMyChara(Character))
+	{
+		// マイキャラ: the preset is which of this machine's ten (its look and its paint).
+		ShowMyChara(ChaosImpactMyChara::GetSavedLook(Preset));
+		return;
+	}
 	UChaosImpactPaintCache* Cache = UChaosImpactPaintCache::Get(this);
 	ShowPaint(Cache && Preset >= 0 ? Cache->GetPresetTextures(Character, Preset) : TArray<UTexture*>());
+}
+
+void AChaosImpactCharacterPreview::ShowMyChara(const FChaosImpactMyCharaLook& Look, const bool bWithPaint)
+{
+	if (!Model || !ChaosImpactRoster::IsMyChara(Model->GetCharacterIndex()))
+	{
+		return;
+	}
+	Model->SetMyCharaLook(Look);
+	if (bWithPaint)
+	{
+		UChaosImpactPaintCache* Cache = UChaosImpactPaintCache::Get(this);
+		TArray<UTexture*> Pictures;
+		if (Cache)
+		{
+			Cache->GetTextures(Cache->Register(Look.Paint), Pictures);
+		}
+		ShowPaint(Pictures);
+	}
+}
+
+void AChaosImpactCharacterPreview::ShowMyCharaData(const TArray<uint8>& Data)
+{
+	FChaosImpactMyCharaLook Look;
+	if (ChaosImpactMyChara::Decode(Data, Look))
+	{
+		ShowMyChara(Look, false);
+	}
 }
 
 void AChaosImpactCharacterPreview::ShowPaintKey(const int32 Key)
@@ -417,7 +455,18 @@ void AChaosImpactCharacterPreview::BeginPaintView(const int32 Width, const int32
 			}
 		}
 	}
-	if (Box.IsValid)
+	// マイキャラ: from its feet to the top of its head (its mesh's bounds, and its parts', are far larger than it is: 2026-11-23,
+	// the user: in ペイント it stood far off, and the zoom went toward nothing).
+	const UChaosImpactMyCharaParts* MyParts = Model ? Model->GetMyCharaParts() : nullptr;
+	const USkinnedMeshComponent* MyBody = MyParts ? MyParts->GetBody() : nullptr;
+	FVector HeadTop;
+	if (MyBody && MyParts->GetSlotWorld(EChaosImpactMyCharaSlot::Hair, HeadTop))
+	{
+		const FVector Feet = MyBody->GetComponentLocation();
+		const float Height = FMath::Max(static_cast<float>(HeadTop.Z - Feet.Z), 20.0f);
+		SetPaintFocus(FVector(HeadTop.X, HeadTop.Y, Feet.Z + Height * 0.5f), Height * 0.56f);
+	}
+	else if (Box.IsValid)
 	{
 		SetPaintFocus(Box.GetCenter(), static_cast<float>(Box.GetExtent().Size()) * 0.82f);
 	}
@@ -455,6 +504,75 @@ void AChaosImpactCharacterPreview::EndPaintView()
 	FacingYaw = SavedFacing;
 }
 
+void AChaosImpactCharacterPreview::ShowBall(const EChaosImpactBallType Type, const EChaosImpactBallType Fused)
+{
+	HideBall();
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const FTransform Where(FRotator::ZeroRotator, GetActorLocation() + FVector(0.0f, 0.0f, 100.0f));
+	AChaosImpactBall* Ball = World->SpawnActorDeferred<AChaosImpactBall>(AChaosImpactBall::StaticClass(), Where, nullptr, nullptr,
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!Ball)
+	{
+		return;
+	}
+	Ball->SetBallType(Type);
+	// (合体ボール: the second kind riding along, its fused look built as it begins.)
+	if (Fused != EChaosImpactBallType::Normal)
+	{
+		Ball->SetFusedType(Fused);
+	}
+	Ball->FinishSpawning(Where);
+	Ball->MakeShowcase();
+	ShownBall = Ball;
+	// Only the ball (and the backdrop behind it) in the picture: the character stays out of it.
+	Camera->ShowOnlyActors.Remove(this);
+	Camera->ShowOnlyActors.Add(Ball);
+	Camera->ShowOnlyComponent(Backdrop);
+}
+
+void AChaosImpactCharacterPreview::HideBall()
+{
+	if (AChaosImpactBall* Ball = ShownBall.Get())
+	{
+		Camera->ShowOnlyActors.Remove(Ball);
+		Ball->Destroy();
+	}
+	ShownBall = nullptr;
+	Camera->ShowOnlyComponents.Reset();
+	Camera->ShowOnlyActors.AddUnique(this);
+}
+
+void AChaosImpactCharacterPreview::FocusOnBall()
+{
+	if (const AChaosImpactBall* Ball = ShownBall.Get())
+	{
+		const float Radius = FMath::Clamp(Ball->GetSimpleCollisionRadius(), 20.0f, 90.0f);
+		SetPaintFocus(Ball->GetActorLocation(), Radius * 2.2f);
+	}
+}
+
+void AChaosImpactCharacterPreview::ResizePaintView(const int32 Width, const int32 Height)
+{
+	if (Picture && (Picture->SizeX != Width || Picture->SizeY != Height))
+	{
+		Picture->ResizeTarget(Width, Height);
+	}
+}
+
+void AChaosImpactCharacterPreview::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (AChaosImpactBall* Ball = ShownBall.Get())
+	{
+		Ball->Destroy();
+	}
+	ShownBall = nullptr;
+	Super::EndPlay(Reason);
+}
+
 void AChaosImpactCharacterPreview::SetPaintFocus(const FVector& Centre, const float Radius)
 {
 	PaintFocus = Centre;
@@ -486,11 +604,13 @@ void AChaosImpactCharacterPreview::SetPaintView(const float Yaw, const float Pit
 	Backdrop->SetWorldLocation(PaintFocus - Out * Behind);
 	Backdrop->SetWorldRotation(FRotationMatrix::MakeFromYZ(Out, FVector::UpVector).Rotator());
 	Backdrop->SetRelativeScale3D(FVector(FMath::Max(Seen, 4.0f), 0.05f, FMath::Max(Seen, 4.0f)));
-	// The lights go round with the camera (the side being painted is always lit).
-	const FRotator Turn(0.0f, Yaw - 90.0f, 0.0f);
-	KeyLight->SetRelativeLocation(Turn.RotateVector(SavedLights[0]));
-	FillLight->SetRelativeLocation(Turn.RotateVector(SavedLights[1]));
-	RimLight->SetRelativeLocation(Turn.RotateVector(SavedLights[2]));
+	// The lights go round with the camera, up and down as well as round (2026-11-25, the user: seen from below it went
+	// black): as they stood about the first view (yaw 90, pitch 8), so about this one.
+	const FQuat FirstLook = (-FRotator(8.0f, 90.0f, 0.0f).Vector()).Rotation().Quaternion();
+	const FQuat Follow = Look.Quaternion() * FirstLook.Inverse();
+	KeyLight->SetRelativeLocation(Follow.RotateVector(SavedLights[0]));
+	FillLight->SetRelativeLocation(Follow.RotateVector(SavedLights[1]));
+	RimLight->SetRelativeLocation(Follow.RotateVector(SavedLights[2]));
 }
 
 void AChaosImpactCharacterPreview::GetPictureRay(const FVector2D& PictureUV, FVector& OutOrigin, FVector& OutDirection) const

@@ -1,5 +1,7 @@
 #include "ChaosImpactTitleDemo.h"
 
+#include "Kismet/GameplayStatics.h"
+#include "ChaosImpactEase.h"
 #include "ChaosImpactBallSpawner.h"
 #include "ChaosImpactCPUController.h"
 #include "ChaosImpactCharacter.h"
@@ -55,6 +57,7 @@ void AChaosImpactTitleDemo::BeginPlay()
 
 void AChaosImpactTitleDemo::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	Hold(false);
 	for (AActor* Actor : Spawned)
 	{
 		if (IsValid(Actor))
@@ -151,12 +154,40 @@ void AChaosImpactTitleDemo::SetUpMatch()
 
 void AChaosImpactTitleDemo::SetFilming(const bool bFilm)
 {
+	if (!bFilm)
+	{
+		Hold(false);
+	}
 	if (bFilm && !bFilming)
 	{
 		FilmingSince = FPlatformTime::Seconds();
 	}
 	bFilming = bFilm;
 	Camera->bCaptureEveryFrame = bFilm;
+}
+
+void AChaosImpactTitleDemo::SkipIntro()
+{
+	FilmingSince = FMath::Min(FilmingSince, FPlatformTime::Seconds() - 5.0);
+	IntroTime = 100.0f;
+	Hold(false);
+}
+
+void AChaosImpactTitleDemo::SetIntroTime(const float Seconds)
+{
+	IntroTime = Seconds;
+	Hold(bFilming && Seconds < 0.0f);
+}
+
+void AChaosImpactTitleDemo::Hold(const bool bOn)
+{
+	if (bOn == bHeld)
+	{
+		return;
+	}
+	bHeld = bOn;
+	// (The title world is only the demo and the title: its whole time held, the balls in flight with it.)
+	UGameplayStatics::SetGlobalTimeDilation(this, bOn ? 0.0001f : 1.0f);
 }
 
 float AChaosImpactTitleDemo::GetFadeIn() const
@@ -196,8 +227,11 @@ void AChaosImpactTitleDemo::PlaceCamera(const float DeltaSeconds)
 {
 	Focus = FMath::VInterpTo(Focus, GetActionFocus(), DeltaSeconds, 0.8f);
 	OrbitDegrees = FMath::Fmod(OrbitDegrees + OrbitSpeed * DeltaSeconds, 360.0f);
-	const FVector Back = FRotator(0.0f, OrbitDegrees, 0.0f).Vector() * -CameraBack;
-	const FVector Eye = Focus + Back + FVector(0.0f, 0.0f, CameraUp);
+	// (2026-11-26) The title's arrival: close in at first, pulling back to where it always films as the dark opens.
+	const float Pull = ChaosImpactEase::Out(FMath::Clamp((IntroTime - 0.15f) / 1.6f, 0.0f, 1.0f));
+	const float Reach = FMath::Lerp(0.45f, 1.0f, Pull);
+	const FVector Back = FRotator(0.0f, OrbitDegrees, 0.0f).Vector() * -CameraBack * Reach;
+	const FVector Eye = Focus + Back + FVector(0.0f, 0.0f, CameraUp * Reach);
 	SetActorLocationAndRotation(Eye, (Focus - Back.GetSafeNormal() * AimPast - Eye).Rotation());
 }
 

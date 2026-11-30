@@ -31,6 +31,7 @@ public:
 	void SelectEntry(const int32 Index) { SelectedIndex = FMath::Clamp(Index, 0, FMath::Max(0, Entries.Num() - 1)); }
 	bool IsEntryDisabled(const int32 Index) const { return Entries.IsValidIndex(Index) && Entries[Index].bDisabled; }
 	FString GetEntryTitle(const int32 Index) const { return Entries.IsValidIndex(Index) ? Entries[Index].Title : FString(); }
+	FString GetEntryNumber(const int32 Index) const { return Entries.IsValidIndex(Index) ? Entries[Index].Number : FString(); }
 	bool HasLogo() const { return LogoTexture != nullptr; }
 	EChaosImpactScreen GetScreen() const { return Screen; }
 	/**
@@ -61,9 +62,14 @@ public:
 	bool HandleAnyUserAnalog(const FAnalogInputEvent& InAnalogEvent);
 	UChaosImpactCharacterSelect* GetCharacterSelect() const { return CharacterSelect; }
 	UChaosImpactColourEdit* GetColourEdit() const { return ColourEdit; }
+	class UChaosImpactMyCharaMaker* GetMyCharaMaker() const { return MyCharaMaker; }
 	class UChaosImpactTourneyEntry* GetTourneyEntry() const { return TourneyEntry; }
 	UChaosImpactGallery* GetGallery() const { return Gallery; }
 	UChaosImpactRecordBoards* GetRecordBoards() const { return RecordBoards; }
+	/** マイルーム's コレクション (実績・図鑑・熟練度・プロフィールカード). */
+	class UChaosImpactCollectionBoard* GetCollectionBoard() const { return CollectionBoard; }
+	/** The tab the コレクション opens on next (set before showing EChaosImpactScreen::Collection). */
+	void SetCollectionTab(int32 Tab) { PendingCollectionTab = Tab; }
 	bool IsBoardScreen() const { return Screen == EChaosImpactScreen::OnlineHistory || Screen == EChaosImpactScreen::OnlineRanking; }
 	UChaosImpactSettingsScreen* GetSettingsScreen() const { return SettingsScreen; }
 	void OpenTrainingBallPicker();
@@ -108,6 +114,17 @@ private:
 	/** Per-slot join tracking so a newly connected device plays its entry animation once. */
 	bool bSlotJoined[4] = {};
 	double SlotJoinedAt[4] = {};
+	/** 人数選択: the スマホをつなぐ panel (the QR code a phone reads to become a controller) is open. */
+	bool bPhonePanel = false;
+	double PhonePanelAt = 0.0;
+	void SetPhonePanel(bool bOpen);
+	void PaintPhonePanel(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer) const;
+public:
+	bool IsPhonePanelOpen() const { return bPhonePanel; }
+	/** The ペイント open now (カラーエディット's or キャラクリエイト's), if any. */
+	class UChaosImpactPaintStudio* GetActiveStudio() const;
+	void SetPhonePanelForTests(const bool bOpen) { SetPhonePanel(bOpen); }
+private:
 	EChaosImpactScreen Screen = EChaosImpactScreen::Title;
 	int32 SelectedIndex = 0;
 	/** This menu turned the level's drawing off (the select screen); it turns it back on. */
@@ -174,7 +191,7 @@ private:
 	/** Ball tiles in a row on the ボールスイッチ. */
 	static constexpr int32 BallSwitchColumns = 9;
 	/** The list of kinds, upright: where each kind's heading stands (set as its tiles are laid out). */
-	float ModePickerHeadY[4] = {};
+	float ModePickerHeadY[5] = {};
 	/** The training overlay's ball list: this many a row. */
 	static constexpr int32 TrainingBallColumns = 4;
 	void OpenBallSwitch(bool bOpen);
@@ -246,6 +263,11 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UChaosImpactColourEdit> ColourEdit;
+	UPROPERTY(Transient)
+	TObjectPtr<class UChaosImpactMyCharaMaker> MyCharaMaker;
+	/** The ペイント open now (カラーエディット's or キャラクリエイト's), for a phone's fingers. */
+	/** スマホ版 キャラクリエイト (not painting): the fingers go to the maker itself. */
+	bool IsMyCharaMakerTouch() const;
 
 	/** みんなのカラー (online). */
 	UPROPERTY(Transient)
@@ -254,6 +276,26 @@ private:
 	/** 対戦履歴 and ランキング (online). */
 	UPROPERTY(Transient)
 	TObjectPtr<UChaosImpactRecordBoards> RecordBoards;
+
+	/** マイルーム's コレクション. */
+	UPROPERTY(Transient)
+	TObjectPtr<class UChaosImpactCollectionBoard> CollectionBoard;
+	int32 PendingCollectionTab = 0;
+	/** The tile of モード選択 / マイルーム to come back to from the screens they open. */
+	int32 MyRoomReturnTile = 0;
+	/** Where the コレクション goes back to (マイルーム, or the online menu's プロフィール). */
+	EChaosImpactScreen CollectionReturnScreen = EChaosImpactScreen::MyRoom;
+	/** (2026-11-25) Tiles laid out freely (モード選択, 練習, マイルーム): the next one in the way pressed. */
+	int32 SpatialMove(int32 From, bool bLeft, bool bRight, bool bUp, bool bDown) const;
+	/** (2026-11-26) The room members' cards: which one is shown, the members (people) in join order, and its keys / picture. */
+	int32 MemberCardIndex = 0;
+	double MemberCardAt = 0.0;
+	TArray<class AChaosImpactPlayerState*> GetCardMembers() const;
+	bool HandleMemberCardsKey(const FKeyEvent& InKeyEvent);
+	void StepMemberCard(int32 Step);
+	int32 PaintMemberCards(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float T) const;
+	/** (2026-11-26) ムービー: the アドベンチャー's scenes as cards (seen ones open), to play again. */
+	int32 PaintMovieRoom(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float T) const;
 
 	/** 訓練場's lesson list. */
 	UPROPERTY(Transient)
@@ -303,6 +345,14 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> LogoTexture;
 	FSlateBrush LogoBrush;
+	/** The title's arrival (ChaosImpactTitleIntro): the logo's shape in white and its glow; the last moment its sounds were played to. */
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> LogoWhiteTexture;
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> LogoGlowTexture;
+	FSlateBrush LogoWhiteBrush;
+	FSlateBrush LogoGlowBrush;
+	float TitleSoundsAt = -1.0f;
 	/** The title demo's picture (see AChaosImpactTitleDemo). */
 	mutable FSlateBrush DemoBrush;
 

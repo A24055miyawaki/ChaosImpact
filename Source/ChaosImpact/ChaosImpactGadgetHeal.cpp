@@ -1,7 +1,7 @@
-// 回復スポット (2026-11-19): what the heal ball (solo mode only) leaves where it lands. A small pink circle on the floor
-// with a white heart in it and sparkles rising. Its thrower (or their team) stepping in, hurt, gets 1 back at once; standing
-// on, a white arc fills round its edge, and when it closes, 1 more and the spot is gone (two heals each). Someone at full
-// health is not healed and does not use it up; nobody coming, it fades after HealSeconds.
+// 回復スポット (2026-11-19): what the heal ball (solo mode and バトルロイヤル) leaves where it lands. A small pink circle on the floor
+// with a white heart in it and sparkles rising. Its thrower (or their team; in a バトルロイヤル anyone) standing in it, hurt: a white arc fills round
+// its edge, and when it closes, 1 back and the spot is gone (one heal each, 2026-11-20). Stepping off before then starts the
+// arc again. Someone at full health is not healed and does not use it up; nobody coming, it fades after HealSeconds.
 #include "ChaosImpactGadget.h"
 
 #include "ChaosImpact.h"
@@ -38,6 +38,12 @@ bool AChaosImpactGadget::CanHeal(const AChaosImpactCharacter* Who) const
 	{
 		return false;
 	}
+	// バトルロイヤル (2026-11-25, the user): anyone can be healed by any spot, an opponent's too (first come, first healed).
+	const AChaosImpactGameState* Match = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr;
+	if (Match && Match->IsBattleRoyale())
+	{
+		return true;
+	}
 	return Who == Source || AChaosImpactGameState::AreTeammates(GetWorld(), Source, Who);
 }
 
@@ -65,15 +71,16 @@ void AChaosImpactGadget::ServerTickHeal(const double Now, const float DeltaSecon
 	}
 	if (!Hurting)
 	{
+		// (Stepped off before it filled: the arc starts again from nothing.)
+		if (HealStay > 0.0f || State.StayPercent != 0)
+		{
+			HealStay = 0.0f;
+			State.StayPercent = 0;
+			ForceNetUpdate();
+		}
 		return;
 	}
-	if (State.Heals == 0)
-	{
-		// Stepping in: 1 at once.
-		GiveHeal(Hurting, Now);
-		return;
-	}
-	// Staying on: the arc fills; closed, 1 more and it is used up.
+	// Staying on (2026-11-20: no heal at once any more): the arc fills; closed, 1 back and the spot is used up.
 	HealStay += DeltaSeconds;
 	const uint8 Percent = static_cast<uint8>(FMath::Clamp(FMath::FloorToInt(HealStay / HealStaySeconds * 100.0f), 0, 100));
 	if (Percent / 5 != State.StayPercent / 5)
@@ -224,7 +231,7 @@ void AChaosImpactGadget::UpdateHealLook(const double Now, const float DeltaSecon
 		const int32 Stay = HealStayPart + Index;
 		if (Parts.IsValidIndex(Stay) && Parts[Stay])
 		{
-			Parts[Stay]->SetVisibility(bShown && State.Heals > 0 && Index < FMath::RoundToInt(State.StayPercent / 100.0f * HealRingSegments));
+			Parts[Stay]->SetVisibility(bShown && Index < FMath::RoundToInt(State.StayPercent / 100.0f * HealRingSegments));
 		}
 	}
 	if (HealPivot)

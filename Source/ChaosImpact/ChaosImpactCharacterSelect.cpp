@@ -1,4 +1,8 @@
 ﻿#include "ChaosImpactCharacterSelect.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactCollectionPaint.h"
+#include "ChaosImpactPhonePad.h"
+#include "ChaosImpactSoloStages.h"
 #include "ChaosImpactMenuWidget.h"
 #include "ChaosImpactSfx.h"
 
@@ -8,6 +12,7 @@
 #include "ChaosImpactCustomColour.h"
 #include "ChaosImpactHints.h"
 #include "ChaosImpactLoadoutSubsystem.h"
+#include "ChaosImpactMyChara.h"
 #include "ChaosImpactPaint.h"
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactSettings.h"
@@ -171,6 +176,11 @@ namespace
 
 bool UChaosImpactCharacterSelect::IsTileUnlocked(const int32 Tile)
 {
+	// (2026-11-22) 元ドッチ・ボール大統領: once solo mode has been cleared (a silhouette, ？？？, till then).
+	if (Tile == ChaosImpactRoster::PresidentIndex && !ChaosImpactSolo::IsGameCleared())
+	{
+		return false;
+	}
 	return Tile >= 0 && Tile < ChaosImpactRoster::Num();
 }
 
@@ -384,7 +394,10 @@ void UChaosImpactCharacterSelect::Open(AChaosImpactPlayerController* InControlle
 		// Keep the last colour unless an earlier player already wears it on the same character.
 		Slot.Colour = FindFreeColour(Player, Slot.Character,
 			Saved.Colour >= 0 ? Saved.Colour : Player % ChaosImpactRoster::ColourCount, 1);
-		Slot.Preset = Saved.ColourPreset >= 0 && Saved.ColourPreset < PresetCount(Slot.Character) ? Saved.ColourPreset : INDEX_NONE;
+		Slot.Preset = ChaosImpactRoster::IsMyChara(Slot.Character)
+			// (マイキャラ: the loadout keeps which of the ten; the row offers the made ones in order.)
+			? ChaosImpactMyChara::GetMadeSlots().IndexOfByKey(Saved.ColourPreset)
+			: Saved.ColourPreset >= 0 && Saved.ColourPreset < PresetCount(Slot.Character) ? Saved.ColourPreset : INDEX_NONE;
 		Slot.bKeyboard = InController->IsKeyboardMouseAssignedToPlayer(Player);
 		Slot.Profile = FMath::Max(ChaosImpactSettings::FindProfile(Saved.Nickname), 0);
 		AChaosImpactCharacterPreview* Stage = SpawnStage(FVector(Player * 1600.0f, -90000.0f, 40000.0f));
@@ -487,6 +500,11 @@ int32 UChaosImpactCharacterSelect::FindFreeColour(const int32 Player, const int3
 
 int32 UChaosImpactCharacterSelect::PresetCount(const int32 Character) const
 {
+	if (ChaosImpactRoster::IsMyChara(Character))
+	{
+		// マイキャラ: the ones made in キャラクリエイト are its "presets".
+		return ChaosImpactMyChara::GetMadeSlots().Num();
+	}
 	const UChaosImpactColourSubsystem* Colours = UChaosImpactColourSubsystem::Get(Controller.Get());
 	return Colours ? Colours->GetPresets(Character).Num() : 0;
 }
@@ -504,8 +522,18 @@ void UChaosImpactCharacterSelect::RefreshPreview(const int32 Player)
 		Previews[Player]->ShowLoadout(Slot.Character, Slot.Colour, SlotAccent(Player));
 		const UChaosImpactColourSubsystem* Colours = UChaosImpactColourSubsystem::Get(Controller.Get());
 		Previews[Player]->ShowCustomColours(Colours ? Colours->GetPresetParts(Slot.Character, Slot.Preset) : TArray<uint8>());
-		Previews[Player]->ShowPresetPaint(Slot.Character, Slot.Preset);
+		Previews[Player]->ShowPresetPaint(Slot.Character, PresetToKeep(Slot.Character, Slot.Preset));
 	}
+}
+
+int32 UChaosImpactCharacterSelect::PresetToKeep(const int32 Character, const int32 Preset)
+{
+	if (!ChaosImpactRoster::IsMyChara(Character))
+	{
+		return Preset;
+	}
+	const TArray<int32> Made = ChaosImpactMyChara::GetMadeSlots();
+	return Made.IsValidIndex(Preset) ? Made[Preset] : INDEX_NONE;
 }
 
 void UChaosImpactCharacterSelect::Commit(const int32 Player)
@@ -520,7 +548,7 @@ void UChaosImpactCharacterSelect::Commit(const int32 Player)
 		FChaosImpactLoadout Loadout;
 		Loadout.Character = Slot.Character;
 		Loadout.Colour = Slot.Colour;
-		Loadout.ColourPreset = Slot.Preset;
+		Loadout.ColourPreset = PresetToKeep(Slot.Character, Slot.Preset);
 		Loadouts->SetLoadout(Player, Loadout);
 	}
 }
@@ -760,8 +788,50 @@ void UChaosImpactCharacterSelect::PressBack(const int32 Player)
 	}
 }
 
+UTextureRenderTarget2D* UChaosImpactCharacterSelect::GetPortraitPicture(const int32 Character, double& OutBornAt) const
+{
+	const double* Born = PortraitBornAt.Find(Character);
+	OutBornAt = Born ? *Born : -1.0;
+	const AChaosImpactCharacterPreview* Portrait = Portraits.IsValidIndex(Character) ? Portraits[Character].Get() : nullptr;
+	return IsValid(Portrait) ? Portrait->GetPicture() : nullptr;
+}
+
+UTextureRenderTarget2D* UChaosImpactCharacterSelect::GetPlayerPicture(const int32 Player) const
+{
+	const AChaosImpactCharacterPreview* Stage = Previews.IsValidIndex(Player) ? Previews[Player].Get() : nullptr;
+	return IsValid(Stage) ? Stage->GetPicture() : nullptr;
+}
+
+void UChaosImpactCharacterSelect::SetProfileFromPhone(const int32 Player, const int32 Profile)
+{
+	if (bOpen && Slots.IsValidIndex(Player) && Profile >= 0 && Profile < ChaosImpactSettings::GetProfileCount())
+	{
+		SetProfile(Player, Profile);
+	}
+}
+
+void UChaosImpactCharacterSelect::SetNewNameFromPhone(const int32 Player, const FString& Name)
+{
+	const FString Clean = Name.TrimStartAndEnd().Left(ChaosImpactSettings::MaxNameLength);
+	if (!bOpen || !Slots.IsValidIndex(Player) || Clean.IsEmpty())
+	{
+		return;
+	}
+	// (A name already made is simply picked.)
+	const int32 Profile = ChaosImpactSettings::AddProfile(Clean);
+	if (Profile != INDEX_NONE)
+	{
+		SetProfile(Player, Profile);
+	}
+}
+
 void UChaosImpactCharacterSelect::Tick(const float DeltaSeconds)
 {
+	// A name written on a phone's own keyboard closes the entry from there: its result is taken here (2026-11-24).
+	if (bOpen && !NameEntry.IsOpen())
+	{
+		FinishNameEntry();
+	}
 	if (bOpen && IsPhoneGrid() && !bGridPress && !FMath::IsNearlyZero(GridVelocity, 1.0f))
 	{
 		// スマホ版: let go moving, the list glides on and slows (stopping at its ends).
@@ -1312,6 +1382,15 @@ int32 UChaosImpactCharacterSelect::Paint(const FGeometry& Design, FSlateWindowEl
 				Face.SetUVRegion(Region);
 				PaintPicture(IFace, Face, 10.0f, 4.0f, FaceW, FaceH);
 			}
+			// (2026-11-25) 熟練度: the stars at the top of a character played on this PC.
+			if (const FChaosImpactCharacterRecord* Played = ChaosImpactRoster::IsMyChara(Tile) ? nullptr : ChaosImpactRecords::Get().FindCharacter(Tile);
+				Played && Played->Xp > 0)
+			{
+				const float Star = FMath::Clamp(TW * 0.075f, 7.0f, 15.0f);
+				RoundBox(ILabel, 8.0f, 6.0f, Star * 5.0f + 8.0f, Star + 6.0f, (Star + 6.0f) * 0.5f, FLinearColor(0.0f, 0.0f, 0.03f, 0.55f));
+				ChaosImpactCollectionPaint::PaintMasteryStars(ChaosImpactPaint::HudAbove(ILabel, 1), FVector2D(12.0f + Star * 0.5f, 9.0f + Star * 0.5f), Star,
+					ChaosImpactRecords::GetLevel(Played->Xp), Shimmer * 3.0f);
+			}
 			if (*ChaosImpactRoster::Get(Tile).Name)
 			{
 				const float PlateY = TH - PlateH - 6.0f;
@@ -1326,6 +1405,19 @@ int32 UChaosImpactCharacterSelect::Paint(const FGeometry& Design, FSlateWindowEl
 					FontSize, Here.IsEmpty() ? Paper : FMath::Lerp(Paper, ActiveAccent, 0.2f),
 					ETextAlign::Center, TEXT("Black"), 1.5f, Ink);
 			}
+		}
+		else if (Tile == ChaosImpactRoster::PresidentIndex && PortraitBrushes.IsValidIndex(Tile) && PortraitBrushes[Tile].GetResourceObject())
+		{
+			// Not yet his: his shape in black, ？？？ for a name (solo mode cleared opens him).
+			RoundBox(I, 0.0f, 0.0f, TW, TH, 22.0f, Here.IsEmpty() ? FLinearColor(0.05f, 0.06f, 0.1f, 1.0f) : FLinearColor(0.09f, 0.1f, 0.16f, 1.0f));
+			RoundFrame(I, 2.0f, 2.0f, TW - 4.0f, TH - 4.0f, 20.0f, FLinearColor(0.2f, 0.24f, 0.36f, 0.6f), 2.0f);
+			FSlateBrush& Face = PortraitBrushes[Tile];
+			Face.SetUVRegion(FBox2f(FVector2f(0.2f, 0.04f), FVector2f(0.8f, 0.5f)));
+			PaintPicture(IFace, Face, 10.0f, 4.0f, TW - 20.0f, TH - PlateH - 10.0f, FLinearColor(0.0f, 0.0f, 0.0f, 1.0f));
+			const float PlateY = TH - PlateH - 6.0f;
+			RoundBox(ILabel, 6.0f, PlateY, TW - 12.0f, PlateH, 10.0f, FLinearColor(0.005f, 0.01f, 0.025f, 0.92f));
+			ILabel.Text(TEXT("？？？"), TW * 0.5f, bPhoneGrid ? PlateY + PlateH * 0.5f - 17.0f : PlateY + 1.5f, bPhoneGrid ? 24.0f : 16.0f, Muted,
+				ETextAlign::Center, TEXT("Black"), 1.5f, Ink);
 		}
 		else
 		{
@@ -1585,8 +1677,10 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 		RoundBox(C, W - 148.0f, 15.0f, 132.0f, 32.0f, 10.0f, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
 		// (What this player is using now: alone, whatever was pressed last; several, their own.)
 		const bool bPadNow = ChaosImpactHints::IsPad(ChaosImpactHints::GetDevice(LocalPlayerController(Controller.Get(), Player)));
-		C.Text(bPadNow ? TEXT("コントローラー") : TEXT("キーボード"), W - 82.0f, 19.0f, 15.0f, Muted,
-			ETextAlign::Center, TEXT("Bold"));
+		// (A phone as a controller: スマートフォン.)
+		const TCHAR* DeviceName = UChaosImpactPhonePadSubsystem::IsPhonePlayer(Controller.Get(), Player) ? TEXT("スマートフォン")
+			: bPadNow ? TEXT("コントローラー") : TEXT("キーボード");
+		C.Text(DeviceName, W - 82.0f, 19.0f, HudFit(DeviceName, 15.0f, 124.0f, TEXT("Bold")), Muted, ETextAlign::Center, TEXT("Bold"));
 	}
 
 	// Picture: the character under the cursor idling in this player's colour. Wide windows put it on the left.
@@ -1797,9 +1891,42 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 		const float Changed = static_cast<float>(Now - Slot.ChangedAt);
 		const FPainter Row{Space, Elements, Layer + 3, In * (bDone ? 1.0f : EaseOut(StepAge / 0.2f))};
 		const FPainter RowTop{Space, Elements, Layer + 4, In * (bDone ? 1.0f : EaseOut(StepAge / 0.2f))};
-		const UChaosImpactColourSubsystem* Colours = UChaosImpactColourSubsystem::Get(Controller.Get());
-		const TArray<FChaosImpactColourPreset>& Presets = Colours->GetPresets(Slot.Character);
-		const bool bWorn = Presets.IsValidIndex(Slot.Preset);
+		// The choices' names and colour stripes: カラーエディット's presets, or (マイキャラ) the ones made in キャラクリエイト.
+		const bool bMine = ChaosImpactRoster::IsMyChara(Slot.Character);
+		TArray<FString> ChoiceNames;
+		TArray<TArray<FLinearColor>> ChoiceStripes;
+		if (bMine)
+		{
+			const FLinearColor AsMade[] = {FLinearColor(FColor(0xff, 0x9a, 0x00)), FLinearColor(FColor(0x8a, 0x8a, 0x8a)),
+				FLinearColor(FColor(0xfc, 0xe2, 0xc4)), FLinearColor(FColor(0x10, 0x10, 0x10))};
+			for (const int32 Made : ChaosImpactMyChara::GetMadeSlots())
+			{
+				const FChaosImpactMyCharaLook Look = ChaosImpactMyChara::GetSavedLook(Made);
+				ChoiceNames.Add(Look.Name);
+				TArray<FLinearColor>& Stripes = ChoiceStripes.AddDefaulted_GetRef();
+				for (int32 Part = 0; Part < 4; ++Part)
+				{
+					const FLinearColor Colour = Look.BodyColors.IsValidIndex(Part) ? Look.BodyColors[Part] : FLinearColor::Transparent;
+					Stripes.Add(Colour.A > 0.0f ? FLinearColor(Colour.R, Colour.G, Colour.B, 1.0f) : AsMade[Part]);
+				}
+			}
+		}
+		else if (const UChaosImpactColourSubsystem* Colours = UChaosImpactColourSubsystem::Get(Controller.Get()))
+		{
+			const int32 StripeCount = FMath::Clamp(ChaosImpactCustomColour::GetPartCount(Slot.Character), 1, 4);
+			for (const FChaosImpactColourPreset& Preset : Colours->GetPresets(Slot.Character))
+			{
+				ChoiceNames.Add(Preset.Name);
+				TArray<FLinearColor>& Stripes = ChoiceStripes.AddDefaulted_GetRef();
+				for (int32 Stripe = 0; Stripe < StripeCount; ++Stripe)
+				{
+					FColor Colour;
+					const bool bOn = ChaosImpactCustomColour::GetPart(Preset.Parts, Stripe, Colour);
+					Stripes.Add(bOn ? FLinearColor(Colour) : FLinearColor(0.25f, 0.27f, 0.33f, 1.0f));
+				}
+			}
+		}
+		const bool bWorn = ChoiceNames.IsValidIndex(Slot.Preset);
 		// (No hover marks from a cursor put away while this player is on a controller.)
 		const bool bMouseHere = GetMousePlayer() == Player && !bStarting && NamePickerOwner == INDEX_NONE && !NameEntry.IsOpen()
 			&& !ChaosImpactHints::IsPad(ChaosImpactHints::GetDevice(LocalPlayerController(Controller.Get(), Player)));
@@ -1807,7 +1934,8 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 		const bool bCompact = RowH < 90.0f;
 		RoundBox(Row, RowX, RowY, RowW, RowH, bCompact ? 14.0f : 22.0f, FLinearColor(0.005f, 0.01f, 0.025f, 0.96f));
 		RoundFrame(Row, RowX, RowY, RowW, RowH, bCompact ? 14.0f : 22.0f, WithAlpha(bWorn ? Gold : Paper, bWorn ? 0.7f : 0.3f), 2.0f);
-		const FString Title = bWorn ? FString::Printf(TEXT("カスタム：%s"), *Presets[Slot.Preset].Name) : FString(TEXT("いつもの色"));
+		const FString Title = bMine ? (bWorn ? FString::Printf(TEXT("マイキャラ：%s"), *ChoiceNames[Slot.Preset]) : FString(TEXT("前回のマイキャラ")))
+			: bWorn ? FString::Printf(TEXT("カスタム：%s"), *ChoiceNames[Slot.Preset]) : FString(TEXT("いつもの色"));
 		const float TitleSize = bCompact ? 15.0f : 18.0f;
 		Row.Text(Title, RowX + 14.0f, RowY + (bCompact ? 5.0f : 8.0f), HudFit(Title, TitleSize, RowW - (bDone ? 32.0f : 70.0f), TEXT("Black")), bWorn ? Gold : Paper,
 			ETextAlign::Left, TEXT("Black"), 2.0f, Ink);
@@ -1815,7 +1943,7 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 		{
 			Row.Text(TEXT("← →"), RowX + RowW - 14.0f, RowY + (bCompact ? 6.0f : 10.0f), 14.0f, WithAlpha(Paper, 0.6f), ETextAlign::Right, TEXT("Black"));
 		}
-		for (int32 Choice = 0; Choice <= Presets.Num(); ++Choice)
+		for (int32 Choice = 0; Choice <= ChoiceNames.Num(); ++Choice)
 		{
 			const FBox2D ChipBox = GetChipRect(Player, Choice);
 			if (!ChipBox.bIsValid)
@@ -1834,19 +1962,17 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 				bHover ? FLinearColor(0.14f, 0.25f, 0.5f, 1.0f) : FLinearColor(0.035f, 0.05f, 0.1f, 1.0f));
 			if (Choice == 0)
 			{
-				ChipTop.Text(TEXT("いつも"), CX + CW * 0.5f, CY + 10.0f, HudFit(TEXT("いつも"), 14.0f, CW - 8.0f, TEXT("Black")), Paper,
+				const TCHAR* Usual = bMine ? TEXT("前回") : TEXT("いつも");
+				ChipTop.Text(Usual, CX + CW * 0.5f, CY + 10.0f, HudFit(Usual, 14.0f, CW - 8.0f, TEXT("Black")), Paper,
 					ETextAlign::Center, TEXT("Black"));
 			}
 			else
 			{
-				const int32 Stripes = FMath::Clamp(ChaosImpactCustomColour::GetPartCount(Slot.Character), 1, 4);
-				const float StripeW = (CW - 12.0f) / Stripes;
-				for (int32 Stripe = 0; Stripe < Stripes; ++Stripe)
+				const TArray<FLinearColor>& Stripes = ChoiceStripes[Choice - 1];
+				const float StripeW = (CW - 12.0f) / FMath::Max(Stripes.Num(), 1);
+				for (int32 Stripe = 0; Stripe < Stripes.Num(); ++Stripe)
 				{
-					FColor Colour;
-					const bool bOn = ChaosImpactCustomColour::GetPart(Presets[Choice - 1].Parts, Stripe, Colour);
-					ChipTop.Box(CX + 6.0f + Stripe * StripeW, CY + 7.0f, StripeW - 1.0f, CH - 14.0f,
-						bOn ? FLinearColor(Colour) : FLinearColor(0.25f, 0.27f, 0.33f, 1.0f));
+					ChipTop.Box(CX + 6.0f + Stripe * StripeW, CY + 7.0f, StripeW - 1.0f, CH - 14.0f, Stripes[Stripe]);
 				}
 			}
 			const FPainter Ring{Space, Elements, Layer + 5, Row.Alpha * Dim};

@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
+#include "ChaosImpactProfileCard.h"
 
 /** This player's preseason rank, as the relay keeps it (Tools/OnlineRelay/ci_relay.py, RankBook). */
 struct FChaosImpactRankInfo
@@ -91,6 +92,8 @@ struct FChaosImpactDuelOffer
 	FString Device = TEXT("pad");
 	bool bPhone = false;
 	FChaosImpactDuelRecord Record;
+	/** Their プロフィールカード (bValid false when the relay or their game had none). */
+	FChaosImpactProfileCard Card;
 	/** Round trip through the relay, the most it takes (a direct line, found once they connect, is quicker). */
 	int32 PingMs = 0;
 	/** FPlatformTime seconds the offer runs out. */

@@ -1,4 +1,5 @@
 #include "ChaosImpactPuppetComponent.h"
+#include "ChaosImpactMyChara.h"
 #include "Animation/AnimSequenceBase.h"
 
 #include "ChaosImpact.h"
@@ -12,6 +13,7 @@
 #include "AnimationRuntime.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/Material.h"
 
 namespace
 {
@@ -363,6 +365,16 @@ bool UChaosImpactPuppetComponent::InitializeSkinned(USkeletalMesh* Mesh)
 	AddTickPrerequisiteComponent(Source);
 	SetColourIndex(0);
 	bReady = true;
+	if (ChaosImpactRoster::IsMyChara(CharacterIndex))
+	{
+		// (A マイキャラ: its parts on, its own look or, till one comes, the first made here.)
+		if (MyCharaShown.IsEmpty())
+		{
+			const UChaosImpactMyCharaSave* Made = UChaosImpactMyCharaSave::Load();
+			MyCharaShown = ChaosImpactMyChara::Encode(Made->GetLook(Made->LastSlot));
+		}
+		ApplyMyChara();
+	}
 	UE_LOG(LogChaosImpact, Log, TEXT("Character model ready: skinned %s, arm ratio %.2f, height ratio %.2f"),
 		*GetNameSafe(Mesh), ChainArmR.LengthRatio, HeightRatio);
 	return true;
@@ -379,6 +391,11 @@ void UChaosImpactPuppetComponent::OnComponentDestroyed(const bool bDestroyingHie
 			Part->DestroyComponent();
 		}
 	}
+	if (IsValid(MyCharaParts) && !MyCharaParts->IsBeingDestroyed())
+	{
+		MyCharaParts->DestroyComponent();
+	}
+	MyCharaParts = nullptr;
 	Skin = nullptr;
 	SkinnedAppealMesh = nullptr;
 	SkinnedAppealRemaining = 0.0f;
@@ -435,8 +452,48 @@ void UChaosImpactPuppetComponent::SetColourIndex(const int32 Index)
 		*GetNameSafe(ColourTextures[Look]), *GetNameSafe(GetOwner()));
 }
 
+void UChaosImpactPuppetComponent::SetMyCharaLook(const FChaosImpactMyCharaLook& Look)
+{
+	const TArray<uint8> Wanted = ChaosImpactMyChara::Encode(Look);
+	if (Wanted == MyCharaShown && !bMyCharaPending && MyCharaParts)
+	{
+		return;
+	}
+	MyCharaShown = Wanted;
+	if (bReady && ChaosImpactRoster::IsMyChara(CharacterIndex))
+	{
+		ApplyMyChara();
+	}
+	else
+	{
+		bMyCharaPending = true;
+	}
+}
+
+void UChaosImpactPuppetComponent::ApplyMyChara()
+{
+	bMyCharaPending = false;
+	FChaosImpactMyCharaLook Look;
+	if (!Skin || !ChaosImpactMyChara::Decode(MyCharaShown, Look))
+	{
+		return;
+	}
+	if (!MyCharaParts)
+	{
+		MyCharaParts = NewObject<UChaosImpactMyCharaParts>(GetOwner());
+		MyCharaParts->SetupAttachment(this);
+		MyCharaParts->RegisterComponent();
+	}
+	MyCharaParts->Apply(Skin, Look);
+	SetCustomColours(ChaosImpactMyChara::GetPartColours(Look));
+}
+
 void UChaosImpactPuppetComponent::SetPartsVisible(const bool bShow)
 {
+	if (MyCharaParts)
+	{
+		MyCharaParts->SetPartsVisible(bShow);
+	}
 	// (A select-screen pose in progress ends with it: the model shown again is the one that follows the game.)
 	if (SkinnedAppealRemaining > 0.0f)
 	{
@@ -610,6 +667,11 @@ void UChaosImpactPuppetComponent::GetPaintPieces(TArray<FPaintPiece>& Out) const
 		for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot)
 		{
 			Piece.SlotLayers.Add(bOneLayer ? 0 : Slot);
+			// (2026-11-23, the user: painting マグ・カープ's coffee went wrong: its UVs run from -0.5 to 1.5.)
+			const UMaterialInterface* Material = Mesh->GetMaterial(Slot);
+			const UMaterial* BaseMaterial = Material ? Material->GetMaterial() : nullptr;
+			Piece.SlotUVTransforms.Add(BaseMaterial && BaseMaterial->GetName() == TEXT("M_CI_Cap_Coffee") ? FVector4f(0.5f, 0.5f, 0.25f, 0.25f)
+				: FVector4f(1.0f, 1.0f, 0.0f, 0.0f));
 		}
 	};
 	if (AuthoredMesh)
@@ -828,6 +890,10 @@ void UChaosImpactPuppetComponent::UpdatePose(const bool bPushNow, const float An
 		if (bPushNow)
 		{
 			Skin->RefreshBoneTransforms();
+			if (MyCharaParts)
+			{
+				MyCharaParts->Follow();
+			}
 		}
 		PlaceHeldBalls();
 		return;

@@ -1,4 +1,8 @@
 ﻿#include "ChaosImpactResults.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactCollectionPaint.h"
+#include "ChaosImpactProfileCard.h"
+#include "ChaosImpactPartyTag.h"
 #include "ChaosImpactMenuWidget.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -205,8 +209,13 @@ FChaosImpactResultsData FChaosImpactResultsData::Capture(const AChaosImpactGameS
 	Data.bTeams = Match->IsTeamBattle();
 	Data.bCrashBall = Match->Rules.bCrashBall;
 	Data.bDuel = Match->IsDuel();
-	Data.bBattleRoyale = Match->IsBattleRoyale();
+	Data.bBattleRoyale = Match->UsesSurvival();
 	Data.PartyRule = Match->Rules.IsParty() ? Match->Rules.PartyRule : 0;
+	Data.TagWinner = Match->IsZombieDodge() ? Match->PartyTagWinner : 0;
+	Data.bOnline = Match->bOnlineRoom;
+	Data.bMatchmade = Match->Matchmade != EChaosImpactMatchmade::None;
+	Data.StageId = Match->Rules.bDuel ? ChaosImpactMatch::StageCount + ChaosImpactMatch::SanitizeDuelStage(Match->Rules.StageIndex)
+		: ChaosImpactMatch::SanitizeStage(Match->Rules.StageIndex);
 	Data.bCrashKnockout = Match->Crash.bKnockout;
 	TArray<const APlayerState*, TInlineAllocator<4>> LocalStates;
 	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
@@ -233,6 +242,19 @@ FChaosImpactResultsData FChaosImpactResultsData::Capture(const AChaosImpactGameS
 		// ペイント as in the match: for the character it was drawn on, someone else's only when the settings show them.
 		Entry.PaintKey = !Member->IsABot() && Member->CharacterIndex == Entry.Character
 			&& (LocalStates.Contains(Member) || ChaosImpactSettings::IsOthersPaintShown()) ? Member->PaintKey : 0;
+		Entry.MyCharaData = Member->IsABot() ? TArray<uint8>() : Member->MyCharaData;
+		// プロフィールカード: as sent to the room, or this machine's own (a local match).
+		if (!Member->IsABot())
+		{
+			FChaosImpactProfileCard Card = Member->ProfileCard;
+			if (!Card.bValid && LocalStates.Contains(Member))
+			{
+				Card = ChaosImpactProfileCard::MakeOwn(Member->GetPlayerName());
+			}
+			Entry.bHasCard = Card.bValid;
+			Entry.Icon = Card.Icon;
+			Entry.Title = Card.Title;
+		}
 		Entry.Team = Member->TeamIndex;
 		Entry.bBot = Member->IsABot();
 		Entry.LocalIndex = LocalStates.IndexOfByKey(Member);
@@ -320,6 +342,14 @@ FChaosImpactResultsData FChaosImpactResultsData::Capture(const AChaosImpactGameS
 		Data.WinnerColor = Data.Entries.IsEmpty() ? FLinearColor::White : ChaosImpactRoster::GetColourSwatch(Data.Entries[0].Colour);
 		Data.WinnerName = Data.Entries.IsEmpty() ? FString() : Data.Entries[0].Name;
 		Data.Headline = Data.bTie ? FString(Data.bBattleRoyale ? TEXT("同率1位") : TEXT("DRAW")) : FString(TEXT("WINNER"));
+	}
+	// ゾンビドッジ: a side wins (the humans still standing, or the zombies).
+	if (Data.TagWinner != 0)
+	{
+		Data.bTie = false;
+		Data.Headline = TEXT("WINNER");
+		Data.WinnerName = Data.TagWinner == 1 ? TEXT("人間チーム") : TEXT("ゾンビチーム");
+		Data.WinnerColor = Data.TagWinner == 1 ? FLinearColor(0.35f, 0.75f, 1.0f, 1.0f) : ChaosImpactPartyTag::ZombieColor;
 	}
 	return Data;
 }
@@ -779,6 +809,7 @@ void AChaosImpactPodiumStage::BuildNextFigure()
 		{
 			Actor->ShowLoadout(Entry.Character, Entry.Colour, PlaceColors[0]);
 			Actor->ShowCustomColours(Entry.CustomColours);
+			Actor->ShowMyCharaData(Entry.MyCharaData);
 			if (Entry.PaintKey != 0)
 			{
 				TArray<UTexture*> Pictures;
@@ -1018,6 +1049,21 @@ void AChaosImpactPodiumStage::UpdateConfetti(const float Seconds)
 	}
 }
 
+void AChaosImpactPodiumStage::GetPaintLoading(TArray<FVector2D>& OutSpots) const
+{
+	OutSpots.Reset();
+	for (int32 Index = 0; Index < Figures.Num() && Index < FigureActors.Num(); ++Index)
+	{
+		const AChaosImpactCharacterPreview* Actor = FigureActors[Index];
+		FVector2D At;
+		if (Figures[Index].bPaintPending && Figures[Index].bShown && IsValid(Actor) && !Actor->IsHidden()
+			&& Project(Actor->GetActorLocation() + FVector(0.0f, 0.0f, 90.0f), At))
+		{
+			OutSpots.Add(At);
+		}
+	}
+}
+
 bool AChaosImpactPodiumStage::Project(const FVector& WorldPoint, FVector2D& OutPicture) const
 {
 	const FVector Eye = GetActorLocation() + CameraLocation;
@@ -1064,6 +1110,18 @@ void UChaosImpactResultsView::Start(const AChaosImpactGameState* Match, APlayerC
 	bRecaptured = false;
 	bRated = Match->bOnlineRoom && (Match->Matchmade == EChaosImpactMatchmade::Duel || Match->Matchmade == EChaosImpactMatchmade::Random);
 	RatedOwner = Owner;
+	Notices.Reset();
+	CoinsGained = 0;
+	NoticeSounded = INDEX_NONE;
+#if !UE_BUILD_SHIPPING
+	// Development: -CIDevResultsNotices shows made-up コレクション notices on a local match's results (screenshots).
+	if (FParse::Param(FCommandLine::Get(), TEXT("CIDevResultsNotices")))
+	{
+		Notices.Add({TEXT("adv_world6"), INDEX_NONE, 0});
+		Notices.Add({NAME_None, ChaosImpactRoster::SimaeIndex, 10});
+		NoticesFrom = FPlatformTime::Seconds() + 2.4;
+	}
+#endif
 	RatingShownAt = 0.0;
 	bRatingSoundPlayed = false;
 	RatingDigitTicks = 0;
@@ -1242,8 +1300,46 @@ namespace
 	}
 }
 
+namespace
+{
+	// The notices' timing: each card in, held, out; the next straight after.
+	constexpr double NoticeIn = 0.35;
+	constexpr double NoticeHold = 2.3;
+	constexpr double NoticeOut = 0.3;
+	constexpr double NoticeEach = NoticeIn + NoticeHold + NoticeOut;
+}
+
+void UChaosImpactResultsView::TakeNotices()
+{
+	for (const FName Id : ChaosImpactRecords::TakeNewlyEarned())
+	{
+		Notices.Add({Id, INDEX_NONE, 0});
+	}
+	for (const FIntPoint& Up : ChaosImpactRecords::TakeLevelUps())
+	{
+		Notices.Add({NAME_None, Up.X, Up.Y});
+	}
+	CoinsGained = ChaosImpactRecords::TakeCoinsGained();
+	if (!Notices.IsEmpty() || CoinsGained > 0)
+	{
+		// After the winner has landed and the words are in.
+		NoticesFrom = StartedAtReal + AChaosImpactPodiumStage::LandAt + 1.6;
+	}
+}
+
 void UChaosImpactResultsView::Tick(APlayerController* Owner, const float DeltaSeconds)
 {
+	if (bActive && !Notices.IsEmpty())
+	{
+		// Each card's own sound as it comes in.
+		const double Since = FPlatformTime::Seconds() - NoticesFrom;
+		const int32 Showing = Since >= 0.0 ? FMath::FloorToInt32(Since / NoticeEach) : INDEX_NONE;
+		if (Showing > NoticeSounded && Showing < Notices.Num())
+		{
+			NoticeSounded = Showing;
+			ChaosImpactSfx::Play2D(Owner, Notices[Showing].Achievement.IsNone() ? EChaosImpactSfx::RecMasteryUp : EChaosImpactSfx::RecAchievement);
+		}
+	}
 	if (bActive && bRated && !bRatingSoundPlayed)
 	{
 		const UChaosImpactSessionSubsystem* Sessions = UChaosImpactSessionSubsystem::Get(Owner);
@@ -1311,6 +1407,9 @@ void UChaosImpactResultsView::Tick(APlayerController* Owner, const float DeltaSe
 			bSameOrder = Fresh.Entries[Index].Name == Data.Entries[Index].Name && Fresh.Entries[Index].Team == Data.Entries[Index].Team;
 		}
 		Data = Fresh;
+		// コレクション: this machine's people in it counted (once, whichever screen's results get here first).
+		ChaosImpactRecords::NoteMatch(Data, Match->PhaseStartedAt);
+		TakeNotices();
 		if (!bSameOrder && Podium)
 		{
 			// Someone moved places at the whistle: a fresh podium for the right order.
@@ -1415,6 +1514,25 @@ int32 UChaosImpactResultsView::Paint(const FGeometry& Allotted, FSlateWindowElem
 		}
 		FSlateDrawElement::MakeBox(Elements, Layer + 1,
 			Allotted.ToPaintGeometry(Drawn, FSlateLayoutTransform(PictureAt)), &PictureBrush);
+		// A figure whose ペイント is still coming: a turning ring and 読み込み中 over it (that one only).
+		TArray<FVector2D> Waiting;
+		Podium->GetPaintLoading(Waiting);
+		const ResultsPaint::FPainter Mark{Allotted, Elements, Layer + 2};
+		const float Spin = static_cast<float>(FMath::Fmod(FPlatformTime::Seconds() * 1.6, 1.0));
+		for (const FVector2D& Spot : Waiting)
+		{
+			const FVector2D C = FVector2D(PictureAt) + Spot * FVector2D(Drawn);
+			const float Ring = 22.0f * Scale;
+			constexpr int32 Dots = 8;
+			for (int32 Dot = 0; Dot < Dots; ++Dot)
+			{
+				const float Angle = UE_TWO_PI * Dot / Dots - UE_HALF_PI;
+				const float Age = FMath::Frac(Spin - Dot / static_cast<float>(Dots));
+				Mark.Disc(C + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Ring, 4.5f * Scale, ResultsPaint::WithAlpha(ResultsPaint::Paper, 0.25f + 0.75f * (1.0f - Age)));
+			}
+			Mark.Text(TEXT("読み込み中"), static_cast<float>(C.X), static_cast<float>(C.Y) + Ring + 10.0f * Scale, 16.0f * Scale, ResultsPaint::Paper,
+				ResultsPaint::ETextAlign::Center, TEXT("Bold"), 2.0f * Scale, ResultsPaint::Ink);
+		}
 		if (bUpright)
 		{
 			const FLinearColor Dark = ResultsPaint::Ink;
@@ -1440,6 +1558,7 @@ int32 UChaosImpactResultsView::Paint(const FGeometry& Allotted, FSlateWindowElem
 	{
 		Top = PaintRating(Design, Elements, Top + 1);
 	}
+	Top = PaintNotices(Design, Elements, Top + 1);
 	if (const float Left = GetAutoReturnRemaining(); Left >= 0.f)
 	{
 		const ResultsPaint::FPainter Timer{Allotted, Elements, Top + 1};
@@ -1545,7 +1664,9 @@ int32 UChaosImpactResultsView::PaintPodiumPage(const FGeometry& Design, const FG
 		if (!Data.Entries.IsEmpty())
 		{
 			const int32 Points = Data.bTeams && !Data.TeamTotals.IsEmpty() ? Data.TeamTotals[0].Value : Data.Entries[0].Points;
-			const FString Line = Data.bBattleRoyale ? FString(TEXT("BATTLE ROYALE  ・  1位"))
+			const FString Line = Data.PartyRule == ChaosImpactMatch::PartyBomb ? FString(TEXT("BOMB DODGE  ・  最後まで残った！"))
+				: Data.PartyRule == ChaosImpactMatch::PartyZombie ? FString(Data.TagWinner == 2 ? TEXT("ZOMBIE DODGE  ・  ゾンビの勝ち！") : TEXT("ZOMBIE DODGE  ・  人間の勝ち！"))
+				: Data.bBattleRoyale ? FString(TEXT("BATTLE ROYALE  ・  1位"))
 				: Data.bDuel ? FString::Printf(TEXT("ROUND  %d - %d"), Data.Entries[0].RoundsWon, Data.Entries.Num() > 1 ? Data.Entries[1].RoundsWon : 0)
 				: Data.bCrashBall && Data.TeamTotals.Num() > 1 ? FString::Printf(TEXT("%s  %d : %d"), Data.bCrashKnockout ? TEXT("KNOCKOUT") : TEXT("カウント"),
 				100 - Data.TeamTotals[0].Value, 100 - Data.TeamTotals[1].Value) : Data.bTeams ? FString::Printf(TEXT("TEAM %d pt"), Points)
@@ -1597,6 +1718,111 @@ double UChaosImpactResultsView::GetRatingAnimStart() const
 	}
 	const FChaosImpactRateReport& Report = Sessions->GetRateReport();
 	return Report.State == EChaosImpactRankReportState::Done ? FMath::Max(Report.ChangedAt, RatingShownAt) : 0.0;
+}
+
+int32 UChaosImpactResultsView::PaintNotices(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer) const
+{
+	namespace RP = ResultsPaint;
+	if (Notices.IsEmpty() && CoinsGained <= 0)
+	{
+		return Layer;
+	}
+	const double Since = FPlatformTime::Seconds() - NoticesFrom;
+	if (Since < 0.0)
+	{
+		return Layer;
+	}
+	const float Time = static_cast<float>(FPlatformTime::Seconds() - StartedAtReal);
+	constexpr float W = 480.0f;
+	constexpr float H = 92.0f;
+	constexpr float X = 1600.0f - W - 26.0f;
+	constexpr float Y = 78.0f;
+	const int32 Showing = FMath::FloorToInt32(Since / NoticeEach);
+	if (Showing >= Notices.Num())
+	{
+		// All shown: a small chip stays, saying how many and where to see them.
+		const float In = RP::EaseOut(static_cast<float>(Since - Notices.Num() * NoticeEach) / 0.3f);
+		int32 Earned = 0;
+		for (const FNotice& Notice : Notices)
+		{
+			Earned += Notice.Achievement.IsNone() ? 0 : 1;
+		}
+		FString Line = Earned > 0 ? FString::Printf(TEXT("実績 +%d"), Earned) : !Notices.IsEmpty() ? FString(TEXT("熟練度アップ")) : FString();
+		if (CoinsGained > 0)
+		{
+			Line += FString::Printf(TEXT("%sコイン +%d"), Line.IsEmpty() ? TEXT("") : TEXT(" ・ "), CoinsGained);
+		}
+		Line += TEXT(" ・ マイルームで確認");
+		const float Size = 17.0f;
+		const float ChipW = RP::HudMeasure(Line, Size, TEXT("Bold")) + 68.0f;
+		const float ChipX = 1600.0f - 26.0f - ChipW;
+		const RP::FPainter Chip{Design, Elements, Layer, In};
+		RP::RoundedBox(Chip, ChipX, Y, ChipW, 40.0f, 20.0f, FLinearColor(0.02f, 0.025f, 0.05f, 0.86f));
+		RP::RoundedBox(RP::HudAbove(Chip, 1), ChipX, Y, 6.0f, 40.0f, 3.0f, RP::Gold);
+		ChaosImpactCollectionPaint::PaintStar(RP::HudAbove(Chip, 2), FVector2D(ChipX + 30.0f, Y + 20.0f), 11.0f, 2, Time, 0.0f);
+		RP::HudAbove(Chip, 3).Text(Line, ChipX + 50.0f, Y + 8.0f, Size, RP::Paper, RP::ETextAlign::Left, TEXT("Bold"));
+		return Layer + 6;
+	}
+	const FNotice& Notice = Notices[Showing];
+	const float Local = static_cast<float>(Since - Showing * NoticeEach);
+	const float In = RP::EaseOut(Local / static_cast<float>(NoticeIn));
+	const float Out = FMath::Clamp((Local - static_cast<float>(NoticeIn + NoticeHold)) / static_cast<float>(NoticeOut), 0.0f, 1.0f);
+	const float Alpha = In * (1.0f - Out);
+	const float Slide = (1.0f - In) * 80.0f + Out * 40.0f;
+	const FGeometry Space = Design.MakeChild(FVector2f(W, H), FSlateLayoutTransform(FVector2f(X + Slide, Y)));
+	const RP::FPainter Back{Space, Elements, Layer, Alpha};
+	const RP::FPainter Mid = RP::HudAbove(Back, 2);
+	const RP::FPainter Front = RP::HudAbove(Back, 8);
+	const bool bLevel = Notice.Achievement.IsNone();
+	const FChaosImpactAchievement* Achievement = bLevel ? nullptr : ChaosImpactRecords::FindAchievement(Notice.Achievement);
+	if (!bLevel && !Achievement)
+	{
+		return Layer;
+	}
+	const FLinearColor Tone = bLevel ? FLinearColor(1.0f, 0.42f, 0.72f, 1.0f) : RP::Gold;
+	// The card: a shadow, night, the colour down its left and a light running along its top as it comes in.
+	RP::RoundedBox(Back, 8.0f, 10.0f, W, H, 16.0f, RP::WithAlpha(FLinearColor::Black, 0.45f));
+	RP::RoundedBox(RP::HudAbove(Back, 1), 0.0f, 0.0f, W, H, 16.0f, FLinearColor(0.02f, 0.024f, 0.05f, 0.94f));
+	RP::RoundedBox(Mid, 0.0f, 0.0f, 8.0f, H, 4.0f, Tone);
+	const float Run = FMath::Clamp(Local / 0.6f, 0.0f, 1.0f);
+	Mid.Box(16.0f, 0.0f, (W - 32.0f) * RP::EaseOut(Run), 2.0f, RP::WithAlpha(Tone, 0.9f));
+	// Its picture: the 実績's medal, or the character's face with its stars under the words.
+	const FVector2D Pic(56.0f, H * 0.5f);
+	if (bLevel)
+	{
+		ChaosImpactCollectionPaint::FIcon Face;
+		Face.Index = Notice.Character;
+		Face.Frame = ChaosImpactCollectionPaint::GetUnlockedFrame(Face);
+		ChaosImpactCollectionPaint::PaintIcon(Mid, FBox2D(Pic - FVector2D(34.0f, 34.0f), Pic + FVector2D(34.0f, 34.0f)), Face, Time);
+	}
+	else
+	{
+		// The medal pops in a little after the card.
+		const float Pop = RP::EaseOut(FMath::Clamp((Local - 0.15f) / 0.3f, 0.0f, 1.0f));
+		ChaosImpactProfileCard::PaintMedal(Mid, Pic, 32.0f * (0.6f + 0.4f * Pop) + 4.0f * FMath::Sin(Pop * UE_PI), Achievement->Tier, true, Time);
+	}
+	const float TextX = 104.0f;
+	const float TextW = W - TextX - 20.0f;
+	Front.Text(bLevel ? TEXT("熟練度アップ！") : TEXT("実績達成！"), TextX, 10.0f, 15.0f, Tone, RP::ETextAlign::Left, TEXT("Black"));
+	if (bLevel)
+	{
+		const FString Name = FString::Printf(TEXT("%s  Lv%d"), ChaosImpactRoster::Get(Notice.Character).Name, Notice.Level);
+		Front.Text(Name, TextX, 30.0f, RP::HudFit(Name, 24.0f, TextW, TEXT("Black")), RP::Paper, RP::ETextAlign::Left, TEXT("Black"));
+		ChaosImpactCollectionPaint::PaintMasteryStars(Front, FVector2D(TextX + 8.0f, 74.0f), 15.0f, Notice.Level, Time);
+	}
+	else
+	{
+		Front.Text(Achievement->Title, TextX, 28.0f, RP::HudFit(Achievement->Title, 25.0f, TextW, TEXT("Black")), RP::Paper, RP::ETextAlign::Left, TEXT("Black"));
+		Front.Text(Achievement->Description, TextX, 62.0f, RP::HudFit(Achievement->Description, 15.0f, TextW, TEXT("Bold")), RP::WithAlpha(RP::Paper, 0.72f),
+			RP::ETextAlign::Left, TEXT("Bold"));
+	}
+	// How many in all, small in the corner (2 / 5).
+	if (Notices.Num() > 1)
+	{
+		const FString Count = FString::Printf(TEXT("%d / %d"), Showing + 1, Notices.Num());
+		Front.Text(Count, W - 16.0f, 10.0f, 13.0f, RP::WithAlpha(RP::Paper, 0.55f), RP::ETextAlign::Right, TEXT("Bold"));
+	}
+	return Layer + 12;
 }
 
 int32 UChaosImpactResultsView::PaintRating(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer) const
@@ -1916,9 +2142,28 @@ int32 UChaosImpactResultsView::PaintNumbersTab(const FGeometry& Design, const FG
 				ResultsPaint::PlayerAccents[Item.LocalIndex % 4], ResultsPaint::ETextAlign::Left, TEXT("BlackItalic"));
 			NameX += 34.0f;
 		}
-		// (Up to the first number column.)
-		RT.Text(Item.Name, NameX + Slide, TextY, ResultsPaint::HudFit(Item.Name, 20.0f, Columns[0].X - 44.0f - NameX), ResultsPaint::Paper,
-			ResultsPaint::ETextAlign::Left, TEXT("Black"));
+		// (2026-11-26) Their icon, and their 称号 under the name.
+		if (Item.bHasCard)
+		{
+			const float Side = FMath::Min(H - 8.0f, 44.0f);
+			ChaosImpactCollectionPaint::PaintIcon(ResultsPaint::HudAbove(RT, 1), FBox2D(FVector2D(NameX + Slide, Y + (H - Side) * 0.5f),
+				FVector2D(NameX + Slide + Side, Y + (H + Side) * 0.5f)), ChaosImpactCollectionPaint::FIcon::Unpack(Item.Icon), static_cast<float>(Now));
+			NameX += Side + 8.0f;
+		}
+		const FString ItemTitle = Item.bHasCard ? ChaosImpactRecords::GetTitleText(Item.Title) : FString();
+		const float NameRoom = Columns[0].X - 44.0f - NameX;
+		if (!ItemTitle.IsEmpty() && H >= 40.0f)
+		{
+			RT.Text(Item.Name, NameX + Slide, TextY - 8.0f, ResultsPaint::HudFit(Item.Name, 18.0f, NameRoom), ResultsPaint::Paper, ResultsPaint::ETextAlign::Left, TEXT("Black"));
+			RT.Text(ItemTitle, NameX + Slide, TextY + 16.0f, ResultsPaint::HudFit(ItemTitle, 12.0f, NameRoom, TEXT("Bold")), ResultsPaint::Gold,
+				ResultsPaint::ETextAlign::Left, TEXT("Bold"));
+		}
+		else
+		{
+			// (Up to the first number column.)
+			RT.Text(Item.Name, NameX + Slide, TextY, ResultsPaint::HudFit(Item.Name, 20.0f, NameRoom), ResultsPaint::Paper,
+				ResultsPaint::ETextAlign::Left, TEXT("Black"));
+		}
 		// Burns of a fire zone count as hits too, so a few throws can make many: shown up to 100%.
 		const int32 Accuracy = Item.Throws > 0 ? FMath::Min(100, FMath::RoundToInt(100.0f * Item.Hits / Item.Throws)) : 0;
 		const FString Values[] = {Data.bBattleRoyale ? FString() : FString::FromInt(Data.bDuel ? Item.RoundsWon : Item.Points), FString::FromInt(Item.Knockouts), FString::FromInt(Item.Throws),

@@ -142,6 +142,8 @@ protected:
 	FString ChanceSummary;
 
 	TWeakObjectPtr<AChaosImpactBall> ActiveBall;
+	/** ソロの残機: a 1UPボール put out here instead of a ball (the pad holds it until it is taken). */
+	TWeakObjectPtr<AActor> ActiveOneUp;
 	TWeakObjectPtr<AChaosImpactNovaPart> ActiveNovaPart;
 	FTimerHandle SpawnTimer;
 	bool bInPlay = false;

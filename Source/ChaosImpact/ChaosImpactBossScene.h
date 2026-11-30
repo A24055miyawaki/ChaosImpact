@@ -54,6 +54,8 @@ public:
 	/** Where it is. */
 	enum class EPart : uint8 { Arrival, TalkBefore, ToFight, Fight, Beaten, TalkAfter, Leave, Ending, Done };
 	EPart GetPart() const { return Part; }
+	/** The President's scenes (else a 四天王's). */
+	bool IsPresident() const { return bPresident; }
 	float GetPartTime() const { return PartTime; }
 	/** It has the screen (the pause button skips, the player is held). */
 	bool IsTakingInput() const { return Part != EPart::Fight && Part != EPart::Done; }
@@ -79,6 +81,8 @@ private:
 		int32 Emote = 0;
 		/** Who speaks when it is neither the hero nor the boss: 1 the soldiers, 2 the two together. */
 		uint8 Who = 0;
+		/** The last words: big, heavy and in the middle of the box. */
+		bool bShout = false;
 	};
 	const TArray<FLine>& Lines() const;
 	void SetPart(EPart NewPart);
@@ -133,6 +137,8 @@ private:
 	FVector LeapFrom = FVector::ZeroVector;
 	FVector LeapTo = FVector::ZeroVector;
 	float EndingSkipHold = 0.0f;
+	/** (2026-11-22) The ending over: the game saved as cleared and solo mode's title on its way (in the dark). */
+	bool bEndingToTitle = false;
 	float CreditsAge = -1.0f;
 	float FinAge = -1.0f;
 	FString GagLine;

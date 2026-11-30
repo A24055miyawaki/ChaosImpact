@@ -1,7 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 // シマエナガ戦の演出 (2026-11-19): the arena entered, the arrival film plays (frames along it), the talk before (each line
 // typed out), the fight; the boss beaten, the talk after, it flies off and the stage is cleared. Frames in
-// Saved/SoloQA/Scene_*.png. Run on stage 8: /Game/ChaosImpact/solo/Lvl_Solo_08_SnowForest?CISolo=1?CIStage=8
+// Saved/SoloQA/Scene_*.png. Run on stage 10 (2-5, its level still named 08): /Game/ChaosImpact/solo/Lvl_Solo_08_SnowForest?CISolo=1?CIStage=10
 #include "Misc/AutomationTest.h"
 #include "ChaosImpactBossScene.h"
 #include "ChaosImpactCharacter.h"
@@ -52,7 +52,7 @@ namespace
 				Step = 1;
 				return false;
 			case 1:
-				if (!Room || !Boss) { Test->AddError(TEXT("No arena or boss on stage 8")); return true; }
+				if (!Room || !Boss) { Test->AddError(TEXT("No arena or boss on stage 10")); return true; }
 				Test->TestTrue(TEXT("The boss waits asleep"), Boss->IsDormant());
 				// Into the arena (as walking through its doorway does).
 				Own->TeleportTo(Room->EntryTrigger->GetComponentLocation() + FVector(0.0f, 0.0f, 60.0f), Own->GetActorRotation());

@@ -241,6 +241,19 @@ TArray<int32> UChaosImpactTournamentWidget::GetLiveMatches() const
 TArray<int32> UChaosImpactTournamentWidget::GetPickableMatches() const
 {
 	TArray<int32> Out;
+	if (const AChaosImpactGameState* Match = GetMatch(); Match && Match->Tournament.IsLeague())
+	{
+		// リーグ戦: the listed 節's matches.
+		const int32 Shown = GetLeagueShownRound();
+		for (int32 Index = 0; Index < Match->Tournament.Matches.Num(); ++Index)
+		{
+			if (Match->Tournament.Matches[Index].Round == Shown)
+			{
+				Out.Add(Index);
+			}
+		}
+		return Out;
+	}
 	if (const AChaosImpactGameState* Match = GetMatch())
 	{
 		for (int32 Index = 0; Index < Match->Tournament.Matches.Num(); ++Index)
@@ -988,6 +1001,12 @@ FBox2D UChaosImpactTournamentWidget::MatchBox(const int32 MatchIndex) const
 	{
 		return FBox2D(FVector2D::ZeroVector, FVector2D::ZeroVector);
 	}
+	if (Match->Tournament.IsLeague())
+	{
+		const TArray<int32> Listed = GetPickableMatches();
+		const int32 Row = Listed.Find(MatchIndex);
+		return Row == INDEX_NONE ? FBox2D(FVector2D::ZeroVector, FVector2D::ZeroVector) : LeagueListRect(Row);
+	}
 	const FChaosImpactTournamentMatch& Each = Match->Tournament.Matches[MatchIndex];
 	const FVector2D A = CardAt(Each.Round, Each.Slot, 0);
 	const FVector2D B = CardAt(Each.Round, Each.Slot, 1);
@@ -1040,6 +1059,42 @@ FString UChaosImpactTournamentWidget::DescribeMyStatus() const
 	if (Who.Place == 1)
 	{
 		return TEXT("優勝！");
+	}
+	if (Tournament.IsLeague())
+	{
+		// リーグ戦: the place at the end; meanwhile the record so far and the next match.
+		if (Tournament.bFinished)
+		{
+			return Who.Place > 0 ? FString::Printf(TEXT("%d位"), Who.Place) : FString();
+		}
+		if (Who.bForfeited)
+		{
+			return TEXT("棄権");
+		}
+		FString Record;
+		for (const FChaosImpactLeagueRow& Row : ChaosImpactTournament::GetLeagueStandings(Tournament))
+		{
+			Record = Row.Entrant == Mine ? FString::Printf(TEXT("%d勝%d敗（暫定%d位）"), Row.Wins, Row.Losses, Row.Place) : Record;
+		}
+		const int32 Upcoming = Tournament.FindCurrentMatch(Mine);
+		if (!Tournament.Matches.IsValidIndex(Upcoming))
+		{
+			return FString::Printf(TEXT("%s  ・  全試合終了"), *Record);
+		}
+		const FChaosImpactTournamentMatch& Each = Tournament.Matches[Upcoming];
+		const int32 Opponent = Each.Entrants[1 - FMath::Max(Each.SideOf(Mine), 0)];
+		const FString Against = Tournament.Entrants.IsValidIndex(Opponent) ? Tournament.Entrants[Opponent].Name : FString(TEXT("？"));
+		if (Each.IsPlaying())
+		{
+			return FString::Printf(TEXT("%s  ・  試合中 vs %s"), *Record, *Against);
+		}
+		if (Each.Round > FMath::Max(Tournament.Round, 1))
+		{
+			const bool bRest = Tournament.Round > 0 && Tournament.FindMatch(Mine, Tournament.Round) == INDEX_NONE;
+			return FString::Printf(TEXT("%s  ・  %s次は%s vs %s"), *Record, bRest ? TEXT("この節はお休み・") : TEXT(""), *Tournament.GetRoundName(Each.Round),
+				*Against);
+		}
+		return FString::Printf(TEXT("%s  ・  %s vs %s"), *Record, *Tournament.GetRoundName(Each.Round), *Against);
 	}
 	if (Who.Place > 1)
 	{
@@ -1110,13 +1165,13 @@ int32 UChaosImpactTournamentWidget::NativePaint(const FPaintArgs& Args, const FG
 		const FPainter Hint{Design, OutDrawElements, Layer + 20};
 		if (bTouch)
 		{
-			PaintTouchButton(Design, OutDrawElements, Layer + 20, MenuButtonRect(), TEXT("トーナメントメニュー"), Gold);
+			PaintTouchButton(Design, OutDrawElements, Layer + 20, MenuButtonRect(), GetEventName() + TEXT("メニュー"), Gold);
 		}
 		else
 		{
 			// (Top left, clear of the player's own HP and name at the bottom.)
 			RoundedBox(Hint, 24.0f, 96.0f, 330.0f, 38.0f, 12.0f, FLinearColor(0.008f, 0.012f, 0.03f, 0.7f));
-			const FString MenuHint = ChaosImpactHints::Text(GetOwningPlayer(), TEXT("{Select|Tab}：トーナメントメニュー"));
+			const FString MenuHint = ChaosImpactHints::Text(GetOwningPlayer(), FString(TEXT("{Select|Tab}：")) + GetEventName() + TEXT("メニュー"));
 			Hint.Text(MenuHint, 40.0f, 104.0f, HudFit(MenuHint, 17.0f, 300.0f, TEXT("Bold")), WithAlpha(Paper, 0.8f), ETextAlign::Left, TEXT("Bold"));
 		}
 	}
@@ -1338,11 +1393,11 @@ void UChaosImpactTournamentWidget::PaintStatus(const FGeometry& Design, FSlateWi
 	// Bottom-left: how to open the menu (by touch, a button).
 	if (IsTouch())
 	{
-		PaintTouchButton(Design, Elements, Layer + 2, MenuButtonRect(), TEXT("トーナメントメニュー"), Gold);
+		PaintTouchButton(Design, Elements, Layer + 2, MenuButtonRect(), GetEventName() + TEXT("メニュー"), Gold);
 		return;
 	}
 	RoundedBox(P, 24.0f, DesignHeight - 62.0f, 330.0f, 38.0f, 12.0f, FLinearColor(0.008f, 0.012f, 0.03f, 0.7f));
-	const FString MenuHint = ChaosImpactHints::Text(GetOwningPlayer(), TEXT("{Select|Tab}：トーナメントメニュー"));
+	const FString MenuHint = ChaosImpactHints::Text(GetOwningPlayer(), FString(TEXT("{Select|Tab}：")) + GetEventName() + TEXT("メニュー"));
 	P.Text(MenuHint, 40.0f, DesignHeight - 54.0f, HudFit(MenuHint, 17.0f, 300.0f, TEXT("Bold")), WithAlpha(Paper, 0.8f), ETextAlign::Left, TEXT("Bold"));
 }
 
@@ -1467,6 +1522,11 @@ void UChaosImpactTournamentWidget::PaintBracket(const FGeometry& Design, FSlateW
 	const AChaosImpactGameState* Match = GetMatch();
 	if (!Match)
 	{
+		return;
+	}
+	if (Match->Tournament.IsLeague())
+	{
+		PaintLeague(Design, Elements, Layer, Alpha);
 		return;
 	}
 	const FChaosImpactTournamentState& Tournament = Match->Tournament;
@@ -1782,8 +1842,8 @@ void UChaosImpactTournamentWidget::PaintChampion(const FGeometry& Design, FSlate
 		*ChaosImpactHints::Text(GetOwningPlayer(), TEXT("{Confirm}")), bCanEnd ? TEXT("すぐ戻る") : TEXT("とじる"));
 	P.Text(Foot, (DesignWidth * 0.5f), 760.0f, HudFit(Foot, IsTouch() ? 26.0f : 20.0f, DesignWidth - 60.0f, TEXT("Bold")), WithAlpha(Paper, 0.75f),
 		ETextAlign::Center, TEXT("Bold"));
-	// 順位決定戦: everyone's place, down the right.
-	if (Tournament.Settings.bPlacementMatches)
+	// 順位決定戦 (and リーグ戦): everyone's place, down the right.
+	if (Tournament.Settings.bPlacementMatches || Tournament.IsLeague())
 	{
 		TArray<int32> Order;
 		for (int32 Index = 0; Index < Tournament.Entrants.Num(); ++Index)
@@ -1814,13 +1874,14 @@ void UChaosImpactTournamentWidget::PaintMenu(const FGeometry& Design, FSlateWind
 	const AChaosImpactPlayerState* Me = GetMe();
 	const float In = TwEase(static_cast<float>(FPlatformTime::Seconds() - PanelOpenedAt) / 0.3f);
 	const FPainter P{Design, Elements, Layer, In};
-	HudText3D(FPainter{Design, Elements, Layer + 2, In}, TEXT("トーナメント"), (DesignWidth * 0.5f), 170.0f, 54.0f, Paper, ETextAlign::Center);
+	HudText3D(FPainter{Design, Elements, Layer + 2, In}, GetEventName(), (DesignWidth * 0.5f), 170.0f, 54.0f, Paper, ETextAlign::Center);
+	const bool bLeagueMenu = GetMatch() && GetMatch()->Tournament.IsLeague();
 	P.Text(DescribeMyStatus(), (DesignWidth * 0.5f), 252.0f, 20.0f, WithAlpha(Paper, 0.8f), ETextAlign::Center, TEXT("Bold"));
 	struct FItem { const TCHAR* Title; const TCHAR* Detail; FLinearColor Accent; };
 	const FItem Items[] = {
 		{TEXT("練習する"), TEXT("自分の練習場で、出番まで体を動かす"), Ice},
 		{TEXT("試合を観る"), TEXT("いま行われている試合をえらんで観戦"), TwLive},
-		{TEXT("トーナメント表"), TEXT("勝ち上がりと、試合の進み具合"), Gold},
+		{bLeagueMenu ? TEXT("順位表") : TEXT("トーナメント表"), bLeagueMenu ? TEXT("星取表と順位、いまの節の試合") : TEXT("勝ち上がりと、試合の進み具合"), Gold},
 		{TEXT("とじる"), TEXT(""), Muted}};
 	for (int32 Index = 0; Index < 4; ++Index)
 	{
@@ -2148,4 +2209,337 @@ void UChaosImpactTournamentWidget::PaintAsk(const FGeometry& Design, FSlateWindo
 		FPainter{Design, Elements, Layer + 2}.Text(Choices[Index], static_cast<float>(R.GetCenter().X), static_cast<float>(R.GetCenter().Y) - ChoiceSize * 0.74f, ChoiceSize,
 			bOn ? Ink : Paper, ETextAlign::Center, TEXT("Black"));
 	}
+}
+
+// ---------------------------------------------------------------------------------------------------- リーグ戦
+
+FString UChaosImpactTournamentWidget::GetEventName() const
+{
+	const AChaosImpactGameState* Match = GetMatch();
+	return Match && Match->Tournament.IsLeague() ? FString(TEXT("リーグ戦")) : FString(TEXT("トーナメント"));
+}
+
+int32 UChaosImpactTournamentWidget::GetLeagueShownRound() const
+{
+	const AChaosImpactGameState* Match = GetMatch();
+	if (!Match)
+	{
+		return 1;
+	}
+	const FChaosImpactTournamentState& Tournament = Match->Tournament;
+	return Tournament.bFinished ? Tournament.Rounds : FMath::Clamp(Tournament.Round, 1, FMath::Max(Tournament.Rounds, 1));
+}
+
+FBox2D UChaosImpactTournamentWidget::LeagueTableRect() const
+{
+	// Wide: the table on the left, the 節's matches on the right. Upright: the table on top, the matches under it.
+	if (bTall)
+	{
+		return FBox2D(FVector2D(24.0, 236.0), FVector2D(DesignWidth - 24.0f, 236.0f + 620.0f));
+	}
+	const float ListW = FMath::Clamp(DesignWidth * 0.3f, 330.0f, 480.0f);
+	return FBox2D(FVector2D(TwSideMargin, TwBracketTop), FVector2D(DesignWidth - TwSideMargin - ListW - 26.0f, TwBracketBottom));
+}
+
+FBox2D UChaosImpactTournamentWidget::LeagueListRect(const int32 Row) const
+{
+	const float CardH = bTall ? 92.0f : 82.0f;
+	const float Gap = 10.0f;
+	if (bTall)
+	{
+		const float Top = 236.0f + 620.0f + 70.0f;
+		return FBox2D(FVector2D(24.0, Top + Row * (CardH + Gap)), FVector2D(DesignWidth - 24.0f, Top + Row * (CardH + Gap) + CardH));
+	}
+	const float ListW = FMath::Clamp(DesignWidth * 0.3f, 330.0f, 480.0f);
+	const float Left = DesignWidth - TwSideMargin - ListW;
+	const float Top = TwBracketTop + 54.0f;
+	return FBox2D(FVector2D(Left, Top + Row * (CardH + Gap)), FVector2D(Left + ListW, Top + Row * (CardH + Gap) + CardH));
+}
+
+void UChaosImpactTournamentWidget::PaintLeague(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer, const float Alpha) const
+{
+	const AChaosImpactGameState* Match = GetMatch();
+	if (!Match)
+	{
+		return;
+	}
+	const FChaosImpactTournamentState& Tournament = Match->Tournament;
+	const double Now = GetNow();
+	const float Since = static_cast<float>(Now - Tournament.StartedAt);
+	const FPainter P{Design, Elements, Layer, Alpha};
+	const int32 Mine = GetMyEntrant();
+	const float Pulse = 0.5f + 0.5f * FMath::Sin(LocalTime * 5.0f);
+	const FLinearColor Bronze(0.95f, 0.6f, 0.35f, 1.0f);
+	const auto LiveWins = [Match](const FChaosImpactTournamentMatch& Each, const int32 Side)
+	{
+		return Each.State == EChaosImpactTournamentMatchState::Live && Match->TournamentArenas.IsValidIndex(Each.Arena)
+			? Match->TournamentArenas[Each.Arena].Duel.Wins[Side] : Each.Wins[Side];
+	};
+
+	// ---- The title, the rules in a line, where the league stands.
+	P.Box(0.0f, bTall ? 178.0f : 132.0f, DesignWidth, 1.0f, WithAlpha(TwLineDim, 0.6f));
+	const float TitleIn = TwEase(Since / 0.6f);
+	HudText3D(FPainter{Design, Elements, Layer + 2, Alpha * TitleIn}, Tournament.Title, 40.0f - (1.0f - TitleIn) * 60.0f, 28.0f,
+		HudFit(Tournament.Title, 44.0f, bTall ? DesignWidth - 80.0f : DesignWidth - 520.0f, TEXT("BlackItalic")), Paper, ETextAlign::Left);
+	// (リーグ戦 in the line only when the title is the room's own name.)
+	const FString Sub = FString::Printf(TEXT("%s%d人の総当たり（全%d節）  ・  %s  ・  2本先取"), Tournament.Title == TEXT("リーグ戦") ? TEXT("") : TEXT("リーグ戦  ・  "),
+		Tournament.Entrants.Num(), Tournament.Rounds, Tournament.IsSimultaneous() ? TEXT("同時進行") : TEXT("1試合ずつ"));
+	{
+		const FString State = Tournament.bFinished ? FString(TEXT("リーグ終了")) : Tournament.Round <= 0 ? FString(TEXT("まもなく開始"))
+			: FString::Printf(TEXT("%s  進行中"), *Tournament.GetRoundName(Tournament.Round));
+		const float SW = HudMeasure(State, 22.0f, TEXT("BlackItalic")) + 44.0f;
+		const float SX = bTall ? 40.0f : DesignWidth - 40.0f - SW;
+		const float SY = bTall ? 124.0f : 34.0f;
+		P.Text(Sub, 44.0f, bTall ? 88.0f : 90.0f, HudFit(Sub, bTall ? 22.0f : 18.0f, DesignWidth - 88.0f, TEXT("Bold")), WithAlpha(Paper, 0.7f), ETextAlign::Left,
+			TEXT("Bold"));
+		RoundedBox(P, SX, SY, SW, 44.0f, 14.0f, Tournament.bFinished ? WithAlpha(Gold, 0.9f) : FLinearColor(0.05f, 0.08f, 0.18f, 0.95f));
+		FPainter{Design, Elements, Layer + 1, Alpha}.Text(State, SX + SW * 0.5f, SY + 8.0f, 22.0f, Tournament.bFinished ? Ink : Paper,
+			ETextAlign::Center, TEXT("BlackItalic"));
+	}
+
+	// ---- The 星取表: a row each, best first; the same order across (so the empty squares run down the middle).
+	const TArray<FChaosImpactLeagueRow> Table = ChaosImpactTournament::GetLeagueStandings(Tournament);
+	const int32 Count = Table.Num();
+	// (No places before a result is in: everyone would be first.)
+	bool bAnyResult = false;
+	for (const FChaosImpactTournamentMatch& Each : Tournament.Matches) { bAnyResult |= Each.IsOver(); }
+	const FBox2D Area = LeagueTableRect();
+	const float AreaX = static_cast<float>(Area.Min.X);
+	const float AreaY = static_cast<float>(Area.Min.Y);
+	const float AreaW = static_cast<float>(Area.GetSize().X);
+	const float HeadH = 38.0f;
+	const float RowH = FMath::Min(66.0f, (static_cast<float>(Area.GetSize().Y) - HeadH - 8.0f) / FMath::Max(Count, 1));
+	const float PlaceW = 54.0f;
+	const float StatW = FMath::Clamp(AreaW * 0.062f, 44.0f, 60.0f);
+	const float NameW = FMath::Clamp(AreaW * 0.25f, 150.0f, 250.0f);
+	const float CellW = FMath::Max((AreaW - PlaceW - NameW - StatW * 4.0f) / FMath::Max(Count, 1), 30.0f);
+	const float CellsX = AreaX + PlaceW + NameW;
+	const float StatsX = CellsX + CellW * Count;
+	const float TableH = HeadH + RowH * Count;
+	RoundedBox(P, AreaX - 8.0f, AreaY - 8.0f, AreaW + 16.0f, TableH + 16.0f, 16.0f, FLinearColor(0.008f, 0.012f, 0.03f, 0.86f));
+	// The heads: a face for each opponent; 勝 敗 得失 試合.
+	const FPainter Head{Design, Elements, Layer + 2, Alpha};
+	Head.Text(TEXT("順位"), AreaX + PlaceW * 0.5f, AreaY + 9.0f, 15.0f, WithAlpha(Paper, 0.6f), ETextAlign::Center, TEXT("Bold"));
+	Head.Text(TEXT("名前"), AreaX + PlaceW + 12.0f, AreaY + 9.0f, 15.0f, WithAlpha(Paper, 0.6f), ETextAlign::Left, TEXT("Bold"));
+	for (int32 Column = 0; Column < Count; ++Column)
+	{
+		const float Face = FMath::Min(CellW - 8.0f, HeadH - 6.0f);
+		const float FX = CellsX + Column * CellW + (CellW - Face) * 0.5f;
+		RoundedBox(FPainter{Design, Elements, Layer + 2, Alpha}, FX, AreaY + 2.0f, Face, Face, 6.0f, FLinearColor(0.08f, 0.1f, 0.18f, 1.0f));
+		PaintPortrait(Design, Elements, Layer + 3, Table[Column].Entrant, FBox2D(FVector2D(FX, AreaY + 2.0f), FVector2D(FX + Face, AreaY + 2.0f + Face)), Alpha);
+	}
+	const TCHAR* StatNames[] = {TEXT("勝"), TEXT("敗"), TEXT("得失"), TEXT("試合")};
+	for (int32 Stat = 0; Stat < 4; ++Stat)
+	{
+		Head.Text(StatNames[Stat], StatsX + (Stat + 0.5f) * StatW, AreaY + 9.0f, 15.0f, Stat == 0 ? Gold : WithAlpha(Paper, 0.6f), ETextAlign::Center,
+			TEXT("Bold"));
+	}
+	for (int32 Row = 0; Row < Count; ++Row)
+	{
+		const FChaosImpactLeagueRow& Line = Table[Row];
+		const FChaosImpactTournamentEntrant& Who = Tournament.Entrants[Line.Entrant];
+		const float Y = AreaY + HeadH + Row * RowH;
+		const float In = TwEase((Since - 0.15f - Row * 0.06f) / 0.4f);
+		const FPainter R{Design, Elements, Layer + 1, Alpha * In};
+		const FPainter RT{Design, Elements, Layer + 3, Alpha * In * (Who.bForfeited ? 0.5f : 1.0f)};
+		const bool bMe = Line.Entrant == Mine;
+		RoundedBox(R, AreaX, Y + 2.0f, AreaW, RowH - 4.0f, 8.0f, bMe ? FLinearColor(0.06f, 0.1f, 0.22f, 0.95f)
+			: Row % 2 == 0 ? FLinearColor(0.035f, 0.05f, 0.1f, 0.9f) : FLinearColor(0.025f, 0.035f, 0.075f, 0.9f));
+		R.Box(AreaX, Y + 6.0f, 4.0f, RowH - 12.0f, EntrantColor(Line.Entrant));
+		// The place (the top three in their colours; a shared place shows once more).
+		const FLinearColor PlaceColor = Line.Place == 1 ? Gold : Line.Place == 2 ? TwSilver : Line.Place == 3 ? Bronze : WithAlpha(Paper, 0.75f);
+		const float Big = FMath::Min(RowH * 0.5f, 28.0f);
+		HudText3D(RT, bAnyResult ? FString::FromInt(Line.Place) : FString(TEXT("－")), AreaX + PlaceW * 0.5f + 4.0f, Y + RowH * 0.5f - Big * 0.62f, Big,
+			bAnyResult ? PlaceColor : WithAlpha(Paper, 0.5f), ETextAlign::Center);
+		// The face and the name (the CPU mark after it).
+		const float Face = RowH - 12.0f;
+		const FBox2D FaceBox(FVector2D(AreaX + PlaceW, Y + 6.0f), FVector2D(AreaX + PlaceW + Face, Y + 6.0f + Face));
+		RoundedBox(FPainter{Design, Elements, Layer + 2, Alpha * In}, FaceBox.Min.X, FaceBox.Min.Y, Face, Face, 6.0f, FLinearColor(0.08f, 0.1f, 0.18f, 1.0f));
+		PaintPortrait(Design, Elements, Layer + 3, Line.Entrant, FaceBox, Alpha * In);
+		const float NameX = AreaX + PlaceW + Face + 10.0f;
+		const float NameRoom = NameW - Face - 18.0f - (Who.bCPU ? 36.0f : 0.0f);
+		const float NameSize = HudFit(Who.Name, FMath::Min(22.0f, RowH * 0.36f), NameRoom, TEXT("Bold"));
+		RT.Text(Who.Name, NameX, Y + RowH * 0.5f - NameSize * 0.7f, NameSize, Line.Place == 1 && Tournament.bFinished ? Gold : Paper, ETextAlign::Left, TEXT("Bold"));
+		if (Who.bCPU)
+		{
+			const float CpuX = NameX + HudMeasure(Who.Name, NameSize, TEXT("Bold")) + 6.0f;
+			RoundedBox(FPainter{Design, Elements, Layer + 2, Alpha * In}, CpuX, Y + RowH * 0.5f - 9.0f, 30.0f, 18.0f, 5.0f, WithAlpha(Muted, 0.35f));
+			RT.Text(TEXT("CPU"), CpuX + 15.0f, Y + RowH * 0.5f - 8.0f, 11.0f, WithAlpha(Paper, 0.8f), ETextAlign::Center, TEXT("Bold"));
+		}
+		if (Who.bForfeited)
+		{
+			RT.Line(FVector2D(NameX, Y + RowH * 0.5f), FVector2D(CellsX - 8.0f, Y + RowH * 0.5f), WithAlpha(Fire, 0.7f), 2.0f);
+		}
+		// Against each: ○ won (and the rounds), ● lost, LIVE, or the 節 they meet in.
+		for (int32 Column = 0; Column < Count; ++Column)
+		{
+			const FVector2D Centre(CellsX + (Column + 0.5f) * CellW, Y + RowH * 0.5f);
+			const int32 Other = Table[Column].Entrant;
+			if (Other == Line.Entrant)
+			{
+				R.Line(Centre + FVector2D(-CellW * 0.3f, -RowH * 0.3f), Centre + FVector2D(CellW * 0.3f, RowH * 0.3f), WithAlpha(TwLineDim, 0.7f), 2.0f);
+				continue;
+			}
+			const int32 Index = Tournament.FindLeagueMatch(Line.Entrant, Other);
+			if (!Tournament.Matches.IsValidIndex(Index))
+			{
+				continue;
+			}
+			const FChaosImpactTournamentMatch& Each = Tournament.Matches[Index];
+			const int32 Side = Each.SideOf(Line.Entrant);
+			const float Mark = FMath::Min(CellW, RowH) * 0.26f;
+			if (Each.IsOver() && (Each.Winner == 0 || Each.Winner == 1))
+			{
+				const bool bWon = Each.Winner == Side;
+				const float Pop = TwEase(static_cast<float>(Now - Each.EndedAt) / 0.4f);
+				const FPainter M{Design, Elements, Layer + 3, Alpha * In * Pop};
+				if (bWon)
+				{
+					M.Ring(Centre - FVector2D(0.0, RowH * 0.1f), Mark, bMe ? Ice : Gold, 3.0f);
+				}
+				else
+				{
+					M.Disc(Centre - FVector2D(0.0, RowH * 0.1f), Mark, WithAlpha(Paper, 0.55f));
+				}
+				const FString Score = Each.bForfeit ? FString(TEXT("不戦")) : FString::Printf(TEXT("%d-%d"), Each.Wins[Side], Each.Wins[1 - Side]);
+				M.Text(Score, Centre.X, Centre.Y + RowH * 0.16f, HudFit(Score, FMath::Min(13.0f, RowH * 0.22f), CellW - 4.0f, TEXT("Bold")),
+					WithAlpha(Paper, 0.7f), ETextAlign::Center, TEXT("Bold"));
+			}
+			else if (Each.IsOver())
+			{
+				RT.Text(TEXT("ー"), Centre.X, Centre.Y - 9.0f, 15.0f, WithAlpha(Muted, 0.6f), ETextAlign::Center, TEXT("Bold"));
+			}
+			else if (Each.IsPlaying())
+			{
+				const bool bLive = Each.State == EChaosImpactTournamentMatchState::Live;
+				FPainter{Design, Elements, Layer + 2, Alpha * In}.Disc(Centre, Mark * (0.8f + 0.2f * Pulse), WithAlpha(bLive ? TwLive : Gold, 0.35f + 0.3f * Pulse));
+				const FString Score = FString::Printf(TEXT("%d-%d"), LiveWins(Each, Side), LiveWins(Each, 1 - Side));
+				RT.Text(Score, Centre.X, Centre.Y - 8.0f, HudFit(Score, 14.0f, CellW - 4.0f, TEXT("Black")), Paper, ETextAlign::Center, TEXT("Black"));
+			}
+			else
+			{
+				// Still to come: the 節 it is in, faint.
+				const FString Round = FString::Printf(TEXT("%d"), Each.Round);
+				RT.Text(Round, Centre.X, Centre.Y - 8.0f, 14.0f, WithAlpha(Paper, Each.Round == Tournament.Round ? 0.75f : 0.3f), ETextAlign::Center, TEXT("Bold"));
+			}
+		}
+		// The record.
+		const FString Stats[] = {FString::FromInt(Line.Wins), FString::FromInt(Line.Losses),
+			Line.RoundDiff() > 0 ? FString::Printf(TEXT("+%d"), Line.RoundDiff()) : FString::FromInt(Line.RoundDiff()),
+			FString::Printf(TEXT("%d/%d"), Line.Played, FMath::Max(Count - 1, 0))};
+		for (int32 Stat = 0; Stat < 4; ++Stat)
+		{
+			const float Size = Stat == 0 ? FMath::Min(24.0f, RowH * 0.4f) : FMath::Min(18.0f, RowH * 0.32f);
+			RT.Text(Stats[Stat], StatsX + (Stat + 0.5f) * StatW, Y + RowH * 0.5f - Size * 0.68f, HudFit(Stats[Stat], Size, StatW - 4.0f, TEXT("BlackItalic")),
+				Stat == 0 ? Gold : WithAlpha(Paper, Stat == 3 ? 0.55f : 0.85f), ETextAlign::Center, Stat == 0 ? TEXT("BlackItalic") : TEXT("Bold"));
+		}
+		if (bMe)
+		{
+			FPainter{Design, Elements, Layer + 4, Alpha * In}.Outline(AreaX - 2.0f, Y, AreaW + 4.0f, RowH, WithAlpha(Ice, 0.6f + 0.4f * FMath::Sin(LocalTime * 3.0f)), 2.0f);
+		}
+	}
+	// (Under the table: how the places are decided.)
+	P.Text(TEXT("順位：勝ち数 → ラウンドの得失差 → 取ったラウンド数 → 直接対決"), AreaX, AreaY + TableH + 14.0f, 15.0f, WithAlpha(Paper, 0.5f),
+		ETextAlign::Left, TEXT("Bold"));
+
+	// ---- The 節's matches, beside (or under) the table.
+	const int32 Shown = GetLeagueShownRound();
+	const TArray<int32> Listed = GetPickableMatches();
+	{
+		const FBox2D First = LeagueListRect(0);
+		const float LX = static_cast<float>(First.Min.X);
+		const float LW = static_cast<float>(First.GetSize().X);
+		const float LY = static_cast<float>(First.Min.Y) - 50.0f;
+		const FString Heading = FString::Printf(TEXT("%sの試合"), *Tournament.GetRoundName(Shown));
+		HudText3D(FPainter{Design, Elements, Layer + 2, Alpha}, Heading, LX, LY, 30.0f, Tournament.Round == Shown && !Tournament.bFinished ? Gold : Paper,
+			ETextAlign::Left);
+		// Whoever sits this 節 out (an odd number).
+		for (int32 Entrant = 0; Entrant < Tournament.Entrants.Num(); ++Entrant)
+		{
+			if (Tournament.Entrants.Num() % 2 == 1 && Tournament.FindMatch(Entrant, Shown) == INDEX_NONE)
+			{
+				const FString Rest = FString::Printf(TEXT("お休み：%s"), *Tournament.Entrants[Entrant].Name);
+				P.Text(Rest, LX + LW, LY + 10.0f, HudFit(Rest, 16.0f, LW * 0.45f, TEXT("Bold")), WithAlpha(Paper, 0.6f), ETextAlign::Right, TEXT("Bold"));
+			}
+		}
+	}
+	for (int32 Row = 0; Row < Listed.Num(); ++Row)
+	{
+		const FChaosImpactTournamentMatch& Each = Tournament.Matches[Listed[Row]];
+		const FBox2D Box = LeagueListRect(Row);
+		const float X = static_cast<float>(Box.Min.X);
+		const float Y = static_cast<float>(Box.Min.Y);
+		const float W = static_cast<float>(Box.GetSize().X);
+		const float H = static_cast<float>(Box.GetSize().Y);
+		const float In = TwEase((Since - 0.3f - Row * 0.08f) / 0.4f);
+		const FPainter C{Design, Elements, Layer + 1, Alpha * In};
+		const bool bLive = Each.State == EChaosImpactTournamentMatchState::Live;
+		const bool bMineHere = Each.SideOf(Mine) != INDEX_NONE;
+		RoundedBox(C, X + (1.0f - In) * 40.0f, Y, W, H, 12.0f, Each.IsPlaying() ? FLinearColor(0.12f, 0.03f, 0.06f, 0.95f)
+			: bMineHere ? FLinearColor(0.05f, 0.09f, 0.2f, 0.95f) : FLinearColor(0.025f, 0.035f, 0.075f, 0.95f));
+		const FPainter CT{Design, Elements, Layer + 3, Alpha * In};
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const float Face = H - 20.0f;
+			const float FX = Side == 0 ? X + 10.0f : X + W - 10.0f - Face;
+			const FBox2D FaceBox(FVector2D(FX, Y + 10.0f), FVector2D(FX + Face, Y + 10.0f + Face));
+			RoundedBox(FPainter{Design, Elements, Layer + 2, Alpha * In}, FX - 2.0f, Y + 8.0f, Face + 4.0f, Face + 4.0f, 8.0f, EntrantColor(Each.Entrants[Side]));
+			PaintPortrait(Design, Elements, Layer + 3, Each.Entrants[Side], FaceBox, Alpha * In);
+			const bool bWon = Each.IsOver() && Each.Winner == Side;
+			const bool bLost = Each.IsOver() && Each.Winner == 1 - Side;
+			const FString Name = Tournament.Entrants.IsValidIndex(Each.Entrants[Side]) ? Tournament.Entrants[Each.Entrants[Side]].Name : FString(TEXT("？"));
+			const float NameRoom = W * 0.5f - Face - 70.0f;
+			const float NameSize = HudFit(Name, 20.0f, NameRoom, TEXT("Bold"));
+			CT.Text(Name, Side == 0 ? FX + Face + 12.0f : FX - 12.0f, Y + H * 0.5f - NameSize * 0.7f, NameSize, bWon ? Gold : WithAlpha(Paper, bLost ? 0.5f : 1.0f),
+				Side == 0 ? ETextAlign::Left : ETextAlign::Right, TEXT("Bold"));
+		}
+		// The middle: the score, LIVE, まもなく, or vs.
+		const float MX = X + W * 0.5f;
+		if (Each.IsOver())
+		{
+			const FString Score = Each.bForfeit ? FString(TEXT("不戦")) : FString::Printf(TEXT("%d - %d"), Each.Wins[0], Each.Wins[1]);
+			HudText3D(CT, Score, MX, Y + H * 0.5f - 15.0f, 24.0f, Gold, ETextAlign::Center);
+		}
+		else if (Each.IsPlaying())
+		{
+			const FString Score = FString::Printf(TEXT("%d - %d"), LiveWins(Each, 0), LiveWins(Each, 1));
+			HudText3D(CT, Score, MX, Y + H * 0.5f - 20.0f, 24.0f, Paper, ETextAlign::Center);
+			const FString Tag = bLive ? FString(TEXT("LIVE")) : FString(TEXT("まもなく"));
+			const float TagW = HudMeasure(Tag, 12.0f, TEXT("Black")) + 22.0f;
+			RoundedBox(FPainter{Design, Elements, Layer + 3, Alpha * In}, MX - TagW * 0.5f, Y + H - 28.0f, TagW, 20.0f, 7.0f, bLive ? TwLive : WithAlpha(Gold, 0.9f));
+			FPainter{Design, Elements, Layer + 4, Alpha * In}.Disc(FVector2D(MX - TagW * 0.5f + 9.0f, Y + H - 18.0f), 3.0f * (bLive ? 0.6f + 0.4f * Pulse : 1.0f), Paper);
+			FPainter{Design, Elements, Layer + 4, Alpha * In}.Text(Tag, MX - TagW * 0.5f + 15.0f, Y + H - 27.0f, 12.0f, bLive ? Paper : Ink, ETextAlign::Left, TEXT("Black"));
+			FPainter{Design, Elements, Layer + 4, Alpha * In}.Outline(X - 2.0f, Y - 2.0f, W + 4.0f, H + 4.0f, WithAlpha(TwLive, 0.4f + 0.5f * Pulse), 2.0f);
+		}
+		else
+		{
+			CT.Text(TEXT("VS"), MX, Y + H * 0.5f - 13.0f, 22.0f, WithAlpha(Fire, 0.85f), ETextAlign::Center, TEXT("BlackItalic"));
+		}
+	}
+
+	// The match the cursor is on.
+	if (Listed.Contains(BracketCursor))
+	{
+		const FBox2D Box = MatchBox(BracketCursor);
+		const float CursorPulse = 0.65f + 0.35f * FMath::Sin(LocalTime * 6.0f);
+		FPainter{Design, Elements, Layer + 12, Alpha}.Outline(static_cast<float>(Box.Min.X) - 6.0f, static_cast<float>(Box.Min.Y) - 6.0f,
+			static_cast<float>(Box.GetSize().X) + 12.0f, static_cast<float>(Box.GetSize().Y) + 12.0f, WithAlpha(Gold, CursorPulse), 3.0f);
+	}
+
+	// Hints along the bottom (by touch: what a tap does, the buttons beside it).
+	const FPainter Hint{Design, Elements, Layer + 12, Alpha};
+	if (IsTouch())
+	{
+		Hint.Box(0.0f, DesignHeight - 90.0f, DesignWidth, 90.0f, FLinearColor(0.004f, 0.006f, 0.016f, 0.8f));
+		const FString Tap = TEXT("LIVEの試合をタップで観戦");
+		const float Room = static_cast<float>(PanelButtonRect(1).Min.X) - 48.0f;
+		Hint.Text(Tap, 32.0f, DesignHeight - 58.0f, HudFit(Tap, 22.0f, Room, TEXT("Bold")), WithAlpha(Paper, 0.85f), ETextAlign::Left, TEXT("Bold"));
+		return;
+	}
+	Hint.Box(0.0f, 842.0f, DesignWidth, 58.0f, FLinearColor(0.004f, 0.006f, 0.016f, 0.8f));
+	const FString Keys = ChaosImpactHints::Text(GetOwningPlayer(), DesignWidth < 1400.0f
+		? TEXT("{DPad}：えらぶ　{Confirm}：LIVEを観戦　{Back|BackSpace}：メニュー　{Select|Tab}：とじる")
+		: TEXT("{DPad}：試合をえらぶ　　{Confirm}：LIVEの試合を観戦　　{Back|BackSpace}：メニュー　　{Select|Tab}：とじる"));
+	Hint.Text(Keys, (DesignWidth * 0.5f), 858.0f, HudFit(Keys, 18.0f, DesignWidth - 40.0f, TEXT("Bold")), WithAlpha(Paper, 0.85f), ETextAlign::Center,
+		TEXT("Bold"));
 }

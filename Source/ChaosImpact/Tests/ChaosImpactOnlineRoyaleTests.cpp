@@ -4,6 +4,8 @@
 #include "ChaosImpactGameState.h"
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactResults.h"
+#include "ChaosImpactRoyaleField.h"
+#include "ChaosImpactSuddenDeathZone.h"
 #include "ChaosImpactSpectatorPawn.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -35,6 +37,22 @@ namespace
 			if (Step == 0)
 			{
 				if (!Match->IsBattleRoyale() || Match->Phase != EChaosImpactOnlinePhase::Match || Match->Royale.Entries.Num() != 4) { return false; }
+				// (2026-11-23) The field round the stage, its area and 5 HP on every machine, the guest's as the host's.
+				const AChaosImpactRoyaleField* Field = AChaosImpactRoyaleField::Get(World);
+				const AChaosImpactSuddenDeathZone* Zone = nullptr;
+				for (TActorIterator<AChaosImpactSuddenDeathZone> It(World); It; ++It) { Zone = It->IsRoyale() ? *It : Zone; }
+				if ((!Field || !Field->IsStageOpened() || !Zone) && Now - Started < 120.) { return false; }
+				Test->TestTrue(TEXT("The field stands, opened, on this machine"), Field && Field->IsStageOpened());
+				Test->TestNotNull(TEXT("The closing area is on this machine"), Zone);
+				Test->TestEqual(TEXT("The field's size reaches this machine"), Match->StageHalfExtent, Field ? Field->GetHalfExtent() : 0.f);
+				for (const ULocalPlayer* Local : World->GetGameInstance()->GetLocalPlayers())
+				{
+					const auto* LocalPC = Local->GetPlayerController(World);
+					const auto* Pawn = LocalPC ? Cast<AChaosImpactCharacter>(LocalPC->GetPawn()) : nullptr;
+					Test->TestEqual(TEXT("5 HP on this machine"), Pawn ? Pawn->GetMaxHealth() : 0.f, ChaosImpactMatch::RoyaleHealth);
+				}
+				FScreenshotRequest::RequestScreenshot(FPaths::Combine(FPaths::ProjectSavedDir(), bHost ? TEXT("RoyaleQA/OnlineFieldHost.png")
+					: TEXT("RoyaleQA/OnlineFieldGuest.png")), true, false);
 				Test->TestEqual(TEXT("Online roster includes host, two guest players and CPU"), Match->Royale.Entries.Num(), 4);
 				for (int32 Team = 0; Team < Match->Rules.TeamCount; ++Team)
 				{

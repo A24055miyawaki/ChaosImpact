@@ -1,4 +1,5 @@
 #include "ChaosImpactLocalTourney.h"
+#include "ChaosImpactCharacterSelect.h"
 
 #include "ChaosImpactCharacterPreview.h"
 #include "ChaosImpactCharacterRoster.h"
@@ -164,7 +165,7 @@ namespace ChaosImpactLtDetail
 		return Brush;
 	}
 
-	void LtPicture(const FPainter& P, const FSlateBrush& Brush, const FBox2D& R)
+	void LtPicture(const FPainter& P, const FSlateBrush& Brush, const FBox2D& R, const FLinearColor& Tint = FLinearColor::White)
 	{
 		if (!Brush.GetResourceObject())
 		{
@@ -172,7 +173,13 @@ namespace ChaosImpactLtDetail
 		}
 		FSlateDrawElement::MakeBox(P.Elements, P.Layer,
 			P.Geometry.ToPaintGeometry(FVector2f(R.GetSize()), FSlateLayoutTransform(FVector2f(R.Min))),
-			&Brush, ESlateDrawEffect::None, WithAlpha(FLinearColor::White, P.Alpha));
+			&Brush, ESlateDrawEffect::None, WithAlpha(Tint, P.Alpha));
+	}
+
+	/** (2026-11-24) The former President only once solo mode is cleared, as in the character select. */
+	bool LtUnlocked(const int32 Index)
+	{
+		return UChaosImpactCharacterSelect::IsTileUnlocked(Index);
 	}
 
 	/** A character's face out of its icon picture (as the colour editor crops it). */
@@ -294,6 +301,10 @@ int32 UChaosImpactLocalTourneySubsystem::AddPerson()
 		}
 	}
 	Person.Character = (Number - 1) % ChaosImpactRoster::Num();
+	if (!UChaosImpactCharacterSelect::IsTileUnlocked(Person.Character))
+	{
+		Person.Character = 0;
+	}
 	Person.Colour = (Number - 1) % ChaosImpactRoster::ColourCount;
 	return People.Add(Person);
 }
@@ -956,7 +967,11 @@ void UChaosImpactTourneyEntry::Confirm()
 	switch (Area)
 	{
 	case EArea::Characters:
-		if (Person)
+		if (Person && !LtUnlocked(CharacterCursor))
+		{
+			ChaosImpactSfx::Play2D(Controller.Get(), EChaosImpactSfx::UiDeny);
+		}
+		else if (Person)
 		{
 			// A preset belongs to its character: a new character starts on its ordinary colour.
 			if (Person->Character != CharacterCursor)
@@ -1387,11 +1402,13 @@ int32 UChaosImpactTourneyEntry::Paint(const FGeometry& Design, FSlateWindowEleme
 		RoundedBox(Back, R.Min.X, R.Min.Y, LtTile, LtTile, 14.0f, bChosen ? FLinearColor(0.06f, 0.2f, 0.5f, 1.0f) : FLinearColor(0.03f, 0.07f, 0.18f, 1.0f));
 		if (PortraitBrushes.IsValidIndex(Index) && PortraitBrushes[Index].GetResourceObject())
 		{
-			LtPicture(P, LtFace(PortraitBrushes[Index], Index), FBox2D(R.Min + FVector2D(5.0f, 4.0f), R.Max - FVector2D(5.0f, 22.0f)));
+			LtPicture(P, LtFace(PortraitBrushes[Index], Index), FBox2D(R.Min + FVector2D(5.0f, 4.0f), R.Max - FVector2D(5.0f, 22.0f)),
+				LtUnlocked(Index) ? FLinearColor::White : FLinearColor::Black);
 		}
 		Over.Box(R.Min.X + 4.0f, R.Max.Y - 22.0f, LtTile - 8.0f, 18.0f, FLinearColor(0.005f, 0.01f, 0.025f, 0.9f));
-		const FString Name = ChaosImpactRoster::Get(Index).Name;
-		Over.Text(Name, R.GetCenter().X, R.Max.Y - 21.0f, HudFit(Name, 12.0f, LtTile - 12.0f, TEXT("Bold")), Paper, ETextAlign::Center, TEXT("Bold"));
+		const FString Name = LtUnlocked(Index) ? FString(ChaosImpactRoster::Get(Index).Name) : FString(TEXT("？？？"));
+		Over.Text(Name, R.GetCenter().X, R.Max.Y - 21.0f, HudFit(Name, 12.0f, LtTile - 12.0f, TEXT("Bold")), LtUnlocked(Index) ? Paper : Muted,
+			ETextAlign::Center, TEXT("Bold"));
 		if (Area == EArea::Characters && Index == CharacterCursor)
 		{
 			LtFrame(Top, LtGrow(R, 3.0f), WithAlpha(Gold, Pulse), 4.0f);
@@ -1726,12 +1743,14 @@ int32 UChaosImpactTourneyEntry::PaintPhone(const FGeometry& Design, FSlateWindow
 			RoundedBox(P, R.Min.X, R.Min.Y, S, S, 14.0f, bChosen ? FLinearColor(0.06f, 0.2f, 0.5f, 1.0f) : FLinearColor(0.04f, 0.08f, 0.2f, 1.0f));
 			if (PortraitBrushes.IsValidIndex(Index) && PortraitBrushes[Index].GetResourceObject())
 			{
-				LtPicture(HudAbove(P, 1), LtFace(PortraitBrushes[Index], Index), FBox2D(R.Min + FVector2D(6.0f, 5.0f), R.Max - FVector2D(6.0f, 30.0f)));
+				LtPicture(HudAbove(P, 1), LtFace(PortraitBrushes[Index], Index), FBox2D(R.Min + FVector2D(6.0f, 5.0f), R.Max - FVector2D(6.0f, 30.0f)),
+					LtUnlocked(Index) ? FLinearColor::White : FLinearColor::Black);
 			}
 			Over.Box(R.Min.X + 4.0f, R.Max.Y - 30.0f, S - 8.0f, 26.0f, FLinearColor(0.005f, 0.01f, 0.025f, 0.9f));
-			const FString Name = ChaosImpactRoster::Get(Index).Name;
+			const FString Name = LtUnlocked(Index) ? FString(ChaosImpactRoster::Get(Index).Name) : FString(TEXT("？？？"));
 			const float Size = HudFit(Name, 19.0f, S - 14.0f, TEXT("Bold"));
-			HudAbove(Over, 1).Text(Name, R.GetCenter().X, R.Max.Y - 17.0f - Size * 0.7f, Size, Paper, ETextAlign::Center, TEXT("Bold"));
+			HudAbove(Over, 1).Text(Name, R.GetCenter().X, R.Max.Y - 17.0f - Size * 0.7f, Size, LtUnlocked(Index) ? Paper : Muted, ETextAlign::Center,
+				TEXT("Bold"));
 			if (bChosen)
 			{
 				LtFrame(Top, LtGrow(R, 2.0f), Gold, 4.0f);

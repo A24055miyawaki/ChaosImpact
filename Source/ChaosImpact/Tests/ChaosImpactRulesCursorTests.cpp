@@ -8,6 +8,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
+#include "ChaosImpactMusic.h"
 
 namespace
 {
@@ -64,6 +65,20 @@ namespace
 				{
 					Test->TestTrue(TEXT("The fifth row is 合体ボール"), Menu->GetEntryTitle(7) == TEXT("合体ボール"));
 					At = Press(EKeys::Gamepad_DPad_Down);
+					// (2026-11-26) Then the BGM (entry 8) and its 試聴 (9).
+					Test->TestEqual(TEXT("The sixth row is the BGM"), At, 8);
+					Test->TestTrue(TEXT("The BGM starts at ランダム"), Menu->GetEntryNumber(8) == TEXT("ランダム"));
+					Menu->Navigate(EKeys::Gamepad_DPad_Right);
+					Test->TestTrue(TEXT("Right: the first song"), Menu->GetEntryNumber(8) == TEXT("Trick style"));
+					Menu->Navigate(EKeys::Gamepad_DPad_Right);
+					Menu->Navigate(EKeys::Gamepad_DPad_Right);
+					At = Press(EKeys::Gamepad_DPad_Down);
+					Test->TestEqual(TEXT("Under it, 試聴"), At, 9);
+					Menu->ConfirmSelection();
+					Test->TestEqual(TEXT("試聴 plays Break the Shell"), UChaosImpactMusic::GetBattlePreview(PC), 2);
+					Menu->ConfirmSelection();
+					Test->TestEqual(TEXT("試聴 again stops"), UChaosImpactMusic::GetBattlePreview(PC), static_cast<int32>(INDEX_NONE));
+					At = Press(EKeys::Gamepad_DPad_Down);
 				}
 				Test->TestEqual(TEXT("Down from the rows reaches 決定"), At, 4);
 				Test->TestEqual(TEXT("Left of 決定 is ボールスイッチ"), Press(EKeys::Gamepad_DPad_Left), 6);
@@ -72,7 +87,7 @@ namespace
 				Test->TestEqual(TEXT("Right of 決定 goes round to 戻る"), Press(EKeys::Gamepad_DPad_Right), 5);
 				Test->TestEqual(TEXT("Right of 戻る is ボールスイッチ"), Press(EKeys::Gamepad_DPad_Right), 6);
 				const int32 Up = Press(EKeys::Gamepad_DPad_Up);
-				Test->TestTrue(FString::Printf(TEXT("Up from the bottom row is a rule row (%d)"), Up), (Up >= 0 && Up <= 3) || Up == 7);
+				Test->TestTrue(FString::Printf(TEXT("Up from the bottom row is a rule row (%d)"), Up), (Up >= 0 && Up <= 3) || Up == 7 || Up == 9);
 				Test->TestEqual(TEXT("Down again comes back to ボールスイッチ"), Press(EKeys::Gamepad_DPad_Down), 6);
 				// The same with the keyboard's arrows.
 				Test->TestEqual(TEXT("Arrow right: 決定"), Press(EKeys::Right), 4);
@@ -90,8 +105,34 @@ namespace
 				++Stage;
 				NextAt = Now + 0.8;
 				return false;
-			default:
+			case 3:
 				FScreenshotRequest::RequestScreenshot(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MenuQA"), TEXT("rules_cursor.png")), true, false);
+				++Stage;
+				NextAt = Now + 0.5;
+				return false;
+			case 4:
+			{
+				// The BGM row listened to (its button showing 停止), for the picture.
+				int32 At = Menu->GetSelectedIndex();
+				for (int32 Step = 0; Step < 12 && At != 9 && Menu->GetEntryCount() > 9; ++Step)
+				{
+					At = Press(EKeys::Gamepad_DPad_Up);
+				}
+				if (At == 9)
+				{
+					Menu->ConfirmSelection();
+				}
+				++Stage;
+				NextAt = Now + 0.8;
+				return false;
+			}
+			case 5:
+				FScreenshotRequest::RequestScreenshot(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MenuQA"), TEXT("rules_bgm.png")), true, false);
+				++Stage;
+				NextAt = Now + 0.5;
+				return false;
+			default:
+				UChaosImpactMusic::SetBattlePreview(PC, INDEX_NONE);
 				PC->CancelMatchRules();
 				return true;
 			}

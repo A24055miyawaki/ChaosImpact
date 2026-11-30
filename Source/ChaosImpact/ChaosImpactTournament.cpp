@@ -72,6 +72,10 @@ int32 FChaosImpactTournamentState::FindEntrant(const APlayerState* Member) const
 
 FString FChaosImpactTournamentState::GetRoundName(const int32 InRound) const
 {
+	if (IsLeague())
+	{
+		return InRound >= Rounds && Rounds > 1 ? FString(TEXT("最終節")) : FString::Printf(TEXT("第%d節"), FMath::Max(InRound, 1));
+	}
 	const int32 FromEnd = Rounds - InRound;
 	return FromEnd == 0 ? FString(TEXT("決勝")) : FromEnd == 1 ? FString(TEXT("準決勝")) : FromEnd == 2 ? FString(TEXT("準々決勝"))
 		: FString::Printf(TEXT("%d回戦"), InRound);
@@ -117,7 +121,7 @@ FString FChaosImpactTournamentState::GetMatchName(const int32 InMatch) const
 		return FString();
 	}
 	const FChaosImpactTournamentMatch& Match = Matches[InMatch];
-	if (Match.Group <= 0 || !Groups.IsValidIndex(Match.Group))
+	if (IsLeague() || Match.Group <= 0 || !Groups.IsValidIndex(Match.Group))
 	{
 		return GetRoundName(Match.Round);
 	}
@@ -133,7 +137,20 @@ FString FChaosImpactTournamentState::GetMatchName(const int32 InMatch) const
 
 bool FChaosImpactTournamentState::IsEntrantOut(const int32 Entrant) const
 {
-	return !Entrants.IsValidIndex(Entrant) || Entrants[Entrant].Place > 1 || Entrants[Entrant].bForfeited;
+	// (リーグ戦: nobody goes out; the places come at the end.)
+	return !Entrants.IsValidIndex(Entrant) || (!IsLeague() && Entrants[Entrant].Place > 1) || Entrants[Entrant].bForfeited;
+}
+
+int32 FChaosImpactTournamentState::FindLeagueMatch(const int32 A, const int32 B) const
+{
+	for (int32 Index = 0; Index < Matches.Num() && A != B; ++Index)
+	{
+		if (Matches[Index].SideOf(A) != INDEX_NONE && Matches[Index].SideOf(B) != INDEX_NONE)
+		{
+			return Index;
+		}
+	}
+	return INDEX_NONE;
 }
 
 int32 ChaosImpactTournament::BracketSizeFor(const int32 Count)
@@ -180,6 +197,60 @@ FChaosImpactTournamentState ChaosImpactTournament::Build(TArray<FChaosImpactTour
 	State.Settings = Settings;
 	State.Title = Title;
 	State.Entrants = MoveTemp(Entrants);
+	if (Settings.bLeague)
+	{
+		// リーグ戦: round robin by the circle method. Everyone but the first turns one place each 節; with an odd number an
+		// empty place makes the numbers even, and whoever meets it sits that 節 out. Sides change round so nobody is
+		// always on the same one.
+		if (State.Entrants.Num() > LeagueMaxEntrants)
+		{
+			State.Entrants.SetNum(LeagueMaxEntrants);
+		}
+		State.Settings.bPlacementMatches = false;
+		const int32 Count = State.Entrants.Num();
+		const int32 Even = Count + Count % 2;
+		State.BracketSize = BracketSizeFor(Count);
+		State.Rounds = FMath::Max(Even - 1, 1);
+		TArray<int32> Circle;
+		for (int32 Index = 0; Index < Even; ++Index)
+		{
+			Circle.Add(Index < Count ? Index : INDEX_NONE);
+		}
+		for (int32 InRound = 1; InRound <= State.Rounds; ++InRound)
+		{
+			int32 Slot = 0;
+			for (int32 Pair = 0; Pair < Even / 2; ++Pair)
+			{
+				const int32 A = Circle[Pair];
+				const int32 B = Circle[Even - 1 - Pair];
+				if (A == INDEX_NONE || B == INDEX_NONE)
+				{
+					continue;
+				}
+				FChaosImpactTournamentMatch Match;
+				Match.Round = InRound;
+				Match.Slot = Slot++;
+				Match.Group = 0;
+				Match.GroupRound = InRound;
+				const bool bSwap = (InRound + Pair) % 2 == 0;
+				Match.Entrants[0] = bSwap ? B : A;
+				Match.Entrants[1] = bSwap ? A : B;
+				Match.State = EChaosImpactTournamentMatchState::Ready;
+				State.Matches.Add(Match);
+			}
+			// Everyone but the first one place round.
+			if (Even > 2)
+			{
+				const int32 Last = Circle.Pop();
+				Circle.Insert(Last, 1);
+			}
+		}
+		FChaosImpactTournamentGroup Main;
+		Main.TopPlace = 1;
+		Main.Size = Count;
+		State.Groups.Add(Main);
+		return State;
+	}
 	State.BracketSize = BracketSizeFor(State.Entrants.Num());
 	State.Rounds = FMath::RoundToInt(FMath::Log2(static_cast<float>(State.BracketSize)));
 	for (int32 InRound = 1; InRound <= State.Rounds; ++InRound)
@@ -263,6 +334,26 @@ bool ChaosImpactTournament::Advance(FChaosImpactTournamentState& State, const in
 	Match.State = EChaosImpactTournamentMatchState::Done;
 	Match.Arena = INDEX_NONE;
 	Match.EndedAt = Now;
+	if (State.IsLeague())
+	{
+		// リーグ戦: nobody goes anywhere; once every match is over, the standings give the places.
+		for (const FChaosImpactTournamentMatch& Each : State.Matches)
+		{
+			if (!Each.IsOver())
+			{
+				return false;
+			}
+		}
+		const TArray<FChaosImpactLeagueRow> Table = GetLeagueStandings(State);
+		for (const FChaosImpactLeagueRow& Row : Table)
+		{
+			State.Entrants[Row.Entrant].Place = Row.Place;
+		}
+		State.Champion = Table.IsEmpty() ? INDEX_NONE : Table[0].Entrant;
+		State.bFinished = true;
+		State.FinishedAt = Now;
+		return true;
+	}
 	const int32 Loser = Match.LoserEntrant();
 	const int32 Winner = Match.WinnerEntrant();
 	FChaosImpactTournamentGroup Part;
@@ -356,4 +447,87 @@ void ChaosImpactTournament::DecideCPUMatch(FChaosImpactTournamentState& State, c
 	}
 	Match.Winner = Match.Wins[0] > Match.Wins[1] ? 0 : 1;
 	Match.bDecided = true;
+}
+
+TArray<FChaosImpactLeagueRow> ChaosImpactTournament::GetLeagueStandings(const FChaosImpactTournamentState& State)
+{
+	TArray<FChaosImpactLeagueRow> Table;
+	for (int32 Index = 0; Index < State.Entrants.Num(); ++Index)
+	{
+		FChaosImpactLeagueRow Row;
+		Row.Entrant = Index;
+		Table.Add(Row);
+	}
+	for (const FChaosImpactTournamentMatch& Match : State.Matches)
+	{
+		if (!Match.IsOver() || (Match.Winner != 0 && Match.Winner != 1))
+		{
+			continue;
+		}
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			if (!Table.IsValidIndex(Match.Entrants[Side]))
+			{
+				continue;
+			}
+			FChaosImpactLeagueRow& Row = Table[Match.Entrants[Side]];
+			++Row.Played;
+			Row.Wins += Match.Winner == Side ? 1 : 0;
+			Row.Losses += Match.Winner == Side ? 0 : 1;
+			Row.RoundsFor += Match.Wins[Side];
+			Row.RoundsAgainst += Match.Wins[1 - Side];
+		}
+	}
+	// Whoever won the match between two (1: A, -1: B, 0: not decided).
+	const auto HeadToHead = [&State](const int32 A, const int32 B)
+	{
+		const int32 Index = State.FindLeagueMatch(A, B);
+		if (Index == INDEX_NONE || !State.Matches[Index].IsOver())
+		{
+			return 0;
+		}
+		const int32 Winner = State.Matches[Index].WinnerEntrant();
+		return Winner == A ? 1 : Winner == B ? -1 : 0;
+	};
+	// Below zero: A above; above zero: B above; zero: level on everything but the match between them.
+	const auto Compare = [](const FChaosImpactLeagueRow& A, const FChaosImpactLeagueRow& B)
+	{
+		if (A.Wins != B.Wins) { return B.Wins - A.Wins; }
+		if (A.RoundDiff() != B.RoundDiff()) { return B.RoundDiff() - A.RoundDiff(); }
+		return B.RoundsFor - A.RoundsFor;
+	};
+	const auto CountLevel = [&Table, &Compare](const FChaosImpactLeagueRow& Row)
+	{
+		int32 Level = 0;
+		for (const FChaosImpactLeagueRow& Other : Table)
+		{
+			Level += Compare(Other, Row) == 0 ? 1 : 0;
+		}
+		return Level;
+	};
+	Table.StableSort([&Compare, &HeadToHead, &CountLevel](const FChaosImpactLeagueRow& A, const FChaosImpactLeagueRow& B)
+	{
+		const int32 Order = Compare(A, B);
+		if (Order != 0)
+		{
+			return Order < 0;
+		}
+		// (Exactly two level: the match between them; more: as drawn.)
+		return CountLevel(A) == 2 && HeadToHead(A.Entrant, B.Entrant) > 0;
+	});
+	// Places: shared by those nothing tells apart.
+	for (int32 Index = 0; Index < Table.Num(); ++Index)
+	{
+		Table[Index].Place = Index + 1;
+		if (Index == 0)
+		{
+			continue;
+		}
+		const FChaosImpactLeagueRow& Above = Table[Index - 1];
+		if (Compare(Above, Table[Index]) == 0 && (CountLevel(Table[Index]) > 2 || HeadToHead(Above.Entrant, Table[Index].Entrant) == 0))
+		{
+			Table[Index].Place = Above.Place;
+		}
+	}
+	return Table;
 }

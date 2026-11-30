@@ -12,6 +12,8 @@ class AChaosImpactBallSpawner;
 class AChaosImpactGameState;
 class AChaosImpactPlayerState;
 class AChaosImpactStageBase;
+class AChaosImpactRoyaleField;
+class AChaosImpactSuddenDeathZone;
 class AChaosImpactSpectatorPawn;
 class AChaosImpactCrashGoal;
 class AChaosImpactCharacter;
@@ -79,7 +81,14 @@ public:
 	 */
 	void NotifyPartyHit(AChaosImpactCharacter* Victim, AActor* DamageCauser, bool bKnockout, bool bLeftStage);
 	/** Server, ルビーラッシュ: Victim was tackled (no damage): a small share of their rubies is shaken loose. */
-	void NotifyPartyTackle(AChaosImpactCharacter* Victim);
+	void NotifyPartyTackle(AChaosImpactCharacter* Victim, AChaosImpactCharacter* Tackler = nullptr);
+	/**
+	 * Server, ゾンビドッジ / 爆弾ドッジ (ChaosImpactPartyTagMatch.cpp): what a hit on Victim does under these rules (turn,
+	 * stun, pass the bomb, burn its fuse). True: the hit hurts nobody (everything but the bomb's own blast).
+	 */
+	bool HandlePartyTagHit(AChaosImpactCharacter* Victim, APawn* SourcePawn, AActor* Causer, bool bLeftStage);
+	/** ゾンビドッジ: Victim (a human) turns, By credited (none: the fall). Called by the character at 0 health. */
+	void TurnZombie(AChaosImpactCharacter* Victim, AChaosImpactCharacter* By);
 	/** クラウンキープ: more ball pads, in the open floor between those the stage has (away from the crown). */
 	TArray<FVector> GetPartyExtraBallPoints(const TArray<FVector>& Existing) const;
 	/** Tests: the whistle now (as if the time ran out). */
@@ -88,6 +97,8 @@ public:
 	const TArray<FVector>& GetPartyFieldPoints() const { return PartyFieldPoints; }
 	/** The stage of this VS match (null outside one). */
 	const AChaosImpactStageBase* GetVersusStage() const { return VersusStage; }
+	/** バトルロイヤル's field round the stage (null in any other match). */
+	const AChaosImpactRoyaleField* GetRoyaleField() const { return RoyaleField; }
 	/** The results' numbers (during a VS match only). */
 	void RecordThrow(APawn* Thrower, bool bSpecial);
 	void RecordHit(APawn* Source, APawn* Victim, const AActor* Causer);
@@ -231,9 +242,31 @@ private:
 	void InitializeRoyale();
 	void UpdateRoyale();
 	void HandleRoyaleTimeExpired();
+	/** Placing as at the bell for a skip: no sudden death (level leaders share first). */
+	bool bRoyaleSkipping = false;
+public:
+	/**
+	 * (2026-11-25, the user) バトルロイヤル with only CPUs left alive: decided at once and on to the results (online only by
+	 * the room's host: AChaosImpactGameState::CanSkipRoyale). True when it did.
+	 */
+	bool SkipRoyaleToResults(const APlayerController* Who);
+private:
 	void FinishRoyale(const TArray<int32>& Winners);
 	void WatchAfterRoyaleElimination(APlayerController* Player);
 	FTimerHandle RoyaleTimer;
+	/** バトルロイヤル (ChaosImpactBattleRoyale.cpp): the field six times the stage round it, and the area closing in. */
+	void EnsureRoyaleField(const FChaosImpactMatchRules& Rules);
+	void ClearRoyaleField();
+	void StartRoyaleZone();
+	void ClearRoyaleZone();
+	/** Start points for the competitors in Competitors' order: spread round the field's edge, a team together. */
+	TArray<FVector> GetRoyaleStarts(const TArray<AChaosImpactPlayerState*>& Competitors) const;
+	void UpdateRoyaleZone();
+	UPROPERTY(Transient)
+	TObjectPtr<AChaosImpactRoyaleField> RoyaleField;
+	TWeakObjectPtr<AChaosImpactSuddenDeathZone> RoyaleZone;
+	/** How long each royale entry has been outside the area since it last lost a point to it. */
+	TArray<float> RoyaleZoneOut;
 	void SetupCrashMatch();
 	void ClearCrashMatch();
 	void UpdateCrashMatch();
@@ -244,11 +277,30 @@ private:
 	TArray<FVector> BuildPartyFieldPoints() const;
 	/** クラウンキープ's starts: Count spots round the edge of the open floor, evenly round the crown in the middle. */
 	TArray<FVector> GetPartyEdgeStarts(int32 Count) const;
+	/** 爆弾ドッジ (2026-11-23, the user): everyone round the middle of the stage, close together, facing in. */
+	TArray<FVector> GetPartyCentreStarts(int32 Count) const;
 	FTimerHandle PartyMatchTimer;
 	TArray<FVector> PartyFieldPoints;
 	TMap<TWeakObjectPtr<AActor>, double> PartyHitDropAt;
 	FRandomStream PartyStream;
 	FVector PartyCrownLastHolderAt = FVector::ZeroVector;
+	// ゾンビドッジ / 爆弾ドッジ (ChaosImpactPartyTagMatch.cpp)
+	void StartTagParty();
+	void UpdateTagParty();
+	void ClearTagParty();
+	void GiveNewBomb(double Now);
+	void ExplodeBomb(class AChaosImpactPartyBomb* Bomb);
+	void StunZombie(AChaosImpactCharacter* Victim);
+	void NotifyTagTackle(AChaosImpactCharacter* Victim, AChaosImpactCharacter* Tackler);
+	/** ゾンビドッジ at the bell: the humans still standing get their bonus. */
+	void AwardZombieSurvivors();
+	/** 爆弾ドッジ: when the next bombs come (server time). */
+	TArray<double> TagBombsDue;
+	int32 TagBombsHanded = 0;
+	TWeakObjectPtr<AChaosImpactCharacter> TagLastBlastHolder;
+	double TagLastUpdateAt = 0.0;
+	/** 爆弾ドッジ: a holder's fuse burns once in a short while (a fire zone's burns). */
+	TMap<TWeakObjectPtr<AActor>, double> TagBurnAt;
 	void HandleMatchTimeExpired();
 	FTimerHandle CrashMatchTimer;
 	UPROPERTY(Transient) TArray<TObjectPtr<AChaosImpactCrashGoal>> CrashGoals;

@@ -1,4 +1,6 @@
 ﻿#include "ChaosImpactBodyPaint.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 
 #include "ChaosImpactPuppetComponent.h"
 #include "Components/SkinnedMeshComponent.h"
@@ -397,6 +399,57 @@ namespace
 		}
 	}
 
+	FColor CompositeColour(const FColor& Base, const FColor& Colour, const bool bErase, const float Weight)
+	{
+		if (bErase)
+		{
+			FColor Out = Base;
+			Out.A = static_cast<uint8>(FMath::RoundToInt(Base.A * (1.0f - Weight)));
+			return Out;
+		}
+		const float SrcA = Weight;
+		const float BaseA = Base.A / 255.0f;
+		const float OutA = SrcA + BaseA * (1.0f - SrcA);
+		if (OutA <= 0.0f)
+		{
+			return FColor(0, 0, 0, 0);
+		}
+		const auto Mix = [&](const uint8 Src, const uint8 Dst)
+		{
+			return static_cast<uint8>(FMath::Clamp(FMath::RoundToInt((Src * SrcA + Dst * BaseA * (1.0f - SrcA)) / OutA), 0, 255));
+		};
+		return FColor(Mix(Colour.R, Base.R), Mix(Colour.G, Base.G), Mix(Colour.B, Base.B),
+			static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(OutA * 255.0f), 0, 255)));
+	}
+
+	/** Inside the star (five points) and the heart, at a point of the tip (-1..1 each way, y up). */
+	bool InsideShape(const EChaosImpactPenShape Shape, const float X, const float Y)
+	{
+		if (Shape == EChaosImpactPenShape::Heart)
+		{
+			// The classic heart curve, sized and moved to fill the tip.
+			const float HX = X * 1.18f;
+			const float HY = Y * 1.18f + 0.18f;
+			const float A = HX * HX + HY * HY - 1.0f;
+			return A * A * A - HX * HX * HY * HY * HY <= 0.0f;
+		}
+		// The star: ten corners, points out at 1, between them in at 0.42, one point straight up.
+		bool bInside = false;
+		FVector2f Prev;
+		for (int32 Corner = 0; Corner <= 10; ++Corner)
+		{
+			const float Angle = UE_HALF_PI + Corner * UE_PI / 5.0f;
+			const float Reach = Corner % 2 == 0 ? 1.0f : 0.42f;
+			const FVector2f Now(FMath::Cos(Angle) * Reach, FMath::Sin(Angle) * Reach);
+			if (Corner > 0 && ((Prev.Y > Y) != (Now.Y > Y)) && X < (Now.X - Prev.X) * (Y - Prev.Y) / (Now.Y - Prev.Y) + Prev.X)
+			{
+				bInside = !bInside;
+			}
+			Prev = Now;
+		}
+		return bInside;
+	}
+
 	FColor Composite(const FColor& Base, const FChaosImpactBrush& Brush, const float Weight)
 	{
 		if (Brush.bErase)
@@ -543,6 +596,8 @@ bool FChaosImpactPaintSurface::Build(const UChaosImpactPuppetComponent* Model)
 			{
 				continue;
 			}
+			const FVector4f UVTransform = Piece.SlotUVTransforms.IsValidIndex(Section.Material) ? Piece.SlotUVTransforms[Section.Material]
+				: FVector4f(1.0f, 1.0f, 0.0f, 0.0f);
 			for (int32 T = 0; T < Section.Count; ++T)
 			{
 				const int32 I = Section.First + T * 3;
@@ -554,7 +609,7 @@ bool FChaosImpactPaintSurface::Build(const UChaosImpactPuppetComponent* Model)
 				for (int32 K = 0; K < 3; ++K)
 				{
 					Tri.P[K] = FVector3f(World.TransformPosition(FVector(Positions[Indices[I + K]])));
-					Tri.UV[K] = UVs[Indices[I + K]];
+					Tri.UV[K] = UVs[Indices[I + K]] * FVector2f(UVTransform.X, UVTransform.Y) + FVector2f(UVTransform.Z, UVTransform.W);
 				}
 				Tri.Normal = FVector3f::CrossProduct(Tri.P[1] - Tri.P[0], Tri.P[2] - Tri.P[0]).GetSafeNormal() * Facing;
 				Tri.Centre = (Tri.P[0] + Tri.P[1] + Tri.P[2]) / 3.0f;
@@ -951,6 +1006,23 @@ void FChaosImpactPaintSurface::BeginStroke(const TArray<UChaosImpactPaintLayer*>
 	StrokeWeights.Reset();
 	StrokeRects.Reset();
 	StrokeRects.SetNum(Layers.Num());
+	// The star's and the heart's edge in every direction (found once a stroke, not at every pixel).
+	TipEdge.Reset();
+	if (Brush.Shape == EChaosImpactPenShape::Star || Brush.Shape == EChaosImpactPenShape::Heart)
+	{
+		TipEdge.SetNum(256);
+		for (int32 Step = 0; Step < 256; ++Step)
+		{
+			const float Angle = Step * UE_TWO_PI / 256.0f;
+			float Low = 0.0f, High = 1.5f;
+			for (int32 Try = 0; Try < 14; ++Try)
+			{
+				const float Mid = (Low + High) * 0.5f;
+				(InsideShape(Brush.Shape, FMath::Cos(Angle) * Mid, FMath::Sin(Angle) * Mid) ? Low : High) = Mid;
+			}
+			TipEdge[Step] = FMath::Max(Low, 0.01f);
+		}
+	}
 }
 
 void FChaosImpactPaintSurface::StrokeTo(const FHit& Hit, const FVector& ViewDirection)
@@ -962,6 +1034,12 @@ void FChaosImpactPaintSurface::StrokeTo(const FHit& Hit, const FVector& ViewDire
 	const FVector Location = Hit.Location;
 	FVector3f Rest, RestNormal;
 	RestOf(Hit, Rest, RestNormal);
+	LastTriangle = Hit.Triangle;
+	// A stamp: laid once where the press began (dragging does not smear it).
+	if (StrokeBrush.Shape == EChaosImpactPenShape::Stamp && bHasLastDab)
+	{
+		return;
+	}
 	// Dabs a quarter of the brush apart, from the last one to here (a fast stroke stays a line).
 	const float Spacing = FMath::Max(StrokeBrush.Radius * 0.25f, 0.2f);
 	if (!bHasLastDab)
@@ -998,14 +1076,169 @@ void FChaosImpactPaintSurface::StrokeTo(const FHit& Hit, const FVector& ViewDire
 	}
 }
 
+FVector3f FChaosImpactPaintSurface::ToRest(const int32 Triangle, const FVector3f& WorldDirection) const
+{
+	if (!Tris.IsValidIndex(Triangle))
+	{
+		return WorldDirection;
+	}
+	// The triangle's two edges and its facing, where it stands and as it was made: a direction carried from one to the other.
+	const FTri& Tri = Tris[Triangle];
+	const FVector3f E1 = Tri.P[1] - Tri.P[0], E2 = Tri.P[2] - Tri.P[0];
+	const FVector3f R1 = Tri.R[1] - Tri.R[0], R2 = Tri.R[2] - Tri.R[0];
+	const FVector3f WN = FVector3f::CrossProduct(E1, E2), RN = FVector3f::CrossProduct(R1, R2);
+	if (WN.SizeSquared() < 1e-10f || RN.SizeSquared() < 1e-10f)
+	{
+		return WorldDirection;
+	}
+	const FVector3f WN3 = WN.GetSafeNormal() * FMath::Sqrt(WN.Size()), RN3 = RN.GetSafeNormal() * FMath::Sqrt(RN.Size());
+	const FMatrix World(FVector(E1), FVector(E2), FVector(WN3), FVector::ZeroVector);
+	const FMatrix Rest(FVector(R1), FVector(R2), FVector(RN3), FVector::ZeroVector);
+	if (FMath::Abs(World.Determinant()) < 1e-12)
+	{
+		return WorldDirection;
+	}
+	const FMatrix Carry = World.Inverse() * Rest;
+	return FVector3f(FVector(Carry.TransformVector(FVector(WorldDirection)))).GetSafeNormal();
+}
+
+bool FChaosImpactPaintSurface::TipAt(const float X, const float Y, float& OutStrength, FColor& OutColour) const
+{
+	const float Hard = FMath::Clamp(StrokeBrush.Hardness, 0.0f, 0.98f);
+	float T = 0.0f;
+	switch (StrokeBrush.Shape)
+	{
+	case EChaosImpactPenShape::Square:
+		T = FMath::Max(FMath::Abs(X), FMath::Abs(Y));
+		break;
+	case EChaosImpactPenShape::Diamond:
+		T = FMath::Abs(X) + FMath::Abs(Y);
+		break;
+	case EChaosImpactPenShape::Triangle:
+	{
+		// One point straight up, its corners on the tip's circle (its edges half way in).
+		const float A = -Y;
+		const float B = X * 0.8660254f + Y * 0.5f;
+		const float C = -X * 0.8660254f + Y * 0.5f;
+		T = FMath::Max3(A, B, C) / 0.5f;
+		break;
+	}
+	case EChaosImpactPenShape::Star:
+	case EChaosImpactPenShape::Heart:
+	{
+		const float Reach = FMath::Sqrt(X * X + Y * Y);
+		if (TipEdge.Num() != 256 || Reach < 1e-5f)
+		{
+			T = Reach;
+			break;
+		}
+		float Angle = FMath::Atan2(Y, X);
+		Angle = Angle < 0.0f ? Angle + UE_TWO_PI : Angle;
+		const float Step = Angle / UE_TWO_PI * 256.0f;
+		const int32 Low = FMath::FloorToInt(Step) % 256;
+		const float Edge = FMath::Lerp(TipEdge[Low], TipEdge[(Low + 1) % 256], Step - FMath::FloorToFloat(Step));
+		T = Reach / Edge;
+		break;
+	}
+	case EChaosImpactPenShape::Stamp:
+	{
+		const FChaosImpactStamp* Picture = StrokeBrush.Stamp.Get();
+		if (!Picture || FMath::Abs(X) > 1.0f || FMath::Abs(Y) > 1.0f)
+		{
+			return false;
+		}
+		const FLinearColor Seen = Picture->Sample(X * 0.5f + 0.5f, 0.5f - Y * 0.5f);
+		if (Seen.A <= 0.004f)
+		{
+			return false;
+		}
+		OutStrength = Seen.A;
+		OutColour = FColor(static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Seen.R * 255.0f), 0, 255)),
+			static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Seen.G * 255.0f), 0, 255)),
+			static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Seen.B * 255.0f), 0, 255)), 255);
+		return true;
+	}
+	default:
+		T = FMath::Sqrt(X * X + Y * Y);
+		break;
+	}
+	if (T >= 1.0f)
+	{
+		return false;
+	}
+	OutStrength = T <= Hard ? 1.0f : 1.0f - FMath::SmoothStep(Hard, 1.0f, T);
+	OutColour = StrokeBrush.Colour;
+	return true;
+}
+
 void FChaosImpactPaintSurface::Dab(const FVector& Centre, const FVector& ViewDirection, const FVector3f& Rest, const FVector3f& RestNormal)
 {
 	const FVector3f C(Centre);
 	const FVector3f View(ViewDirection.GetSafeNormal());
 	const float R = StrokeBrush.Radius;
 	const float Hard = FMath::Clamp(StrokeBrush.Hardness, 0.0f, 0.98f);
+	// The round pen as it always was (a ball round the dab); every other tip laid flat across the view.
+	const bool bShaped = StrokeBrush.Shape != EChaosImpactPenShape::Circle || !FMath::IsNearlyEqual(StrokeBrush.Aspect, 1.0f, 0.01f);
+	// The tip's half width and height (its longer side the brush's size).
+	const float Aspect = FMath::Clamp(StrokeBrush.Aspect, 0.1f, 10.0f);
+	const float HalfW = Aspect >= 1.0f ? 1.0f : Aspect;
+	const float HalfH = Aspect >= 1.0f ? 1.0f / Aspect : 1.0f;
+	// Across and up as seen, turned by the brush's angle (clockwise).
+	FVector3f Up = FVector3f::UpVector - View * FVector3f::DotProduct(FVector3f::UpVector, View);
+	if (Up.SizeSquared() < 1e-4f)
+	{
+		Up = FVector3f::ForwardVector - View * FVector3f::DotProduct(FVector3f::ForwardVector, View);
+	}
+	Up.Normalize();
+	FVector3f Across = FVector3f::CrossProduct(Up, View).GetSafeNormal();
+	{
+		const float Turn = FMath::DegreesToRadians(StrokeBrush.Angle);
+		const FVector3f TurnedAcross = Across * FMath::Cos(Turn) - Up * FMath::Sin(Turn);
+		const FVector3f TurnedUp = Up * FMath::Cos(Turn) + Across * FMath::Sin(Turn);
+		Across = TurnedAcross;
+		Up = TurnedUp;
+	}
 	TArray<int32> Close;
-	const auto DabAt = [&](const FVector3f& At, const FVector3f& Look)
+	const auto Lay = [&](const FTri& Tri, const FVector3f& Corner0, const FVector3f& Corner1, const FVector3f& Corner2, const FVector3f& At,
+		const FVector3f& Look, const FVector3f& Side, const FVector3f& Rise, const float Reach)
+	{
+		RasteriseUV(Tri.UV[0] * CIBP::Size, Tri.UV[1] * CIBP::Size, Tri.UV[2] * CIBP::Size, [&](const int32 X, const int32 Y, const FVector3f& Bary)
+		{
+			const FVector3f P = Corner0 * Bary.X + Corner1 * Bary.Y + Corner2 * Bary.Z;
+			const FVector3f D = P - At;
+			if (!bShaped)
+			{
+				const float Distance = D.Size();
+				if (Distance >= Reach)
+				{
+					return;
+				}
+				const float T = Distance / Reach;
+				Apply(Tri.Layer, X, Y, (T <= Hard ? 1.0f : 1.0f - FMath::SmoothStep(Hard, 1.0f, T)) * StrokeBrush.Opacity);
+				return;
+			}
+			// Laid across the view: no deeper than the tip is wide (not through to the far side).
+			if (FMath::Abs(FVector3f::DotProduct(D, Look)) > Reach)
+			{
+				return;
+			}
+			float Strength = 0.0f;
+			FColor Colour;
+			if (!TipAt(FVector3f::DotProduct(D, Side) / (Reach * HalfW), FVector3f::DotProduct(D, Rise) / (Reach * HalfH), Strength, Colour))
+			{
+				return;
+			}
+			if (StrokeBrush.Shape == EChaosImpactPenShape::Stamp && !StrokeBrush.bErase)
+			{
+				ApplyColour(Tri.Layer, X, Y, Strength * StrokeBrush.Opacity, Colour);
+			}
+			else
+			{
+				Apply(Tri.Layer, X, Y, Strength * StrokeBrush.Opacity);
+			}
+		});
+	};
+	const auto DabAt = [&](const FVector3f& At, const FVector3f& Look, const FVector3f& Side, const FVector3f& Rise)
 	{
 		Near(At, R, Close);
 		for (const int32 Index : Close)
@@ -1020,28 +1253,21 @@ void FChaosImpactPaintSurface::Dab(const FVector& Centre, const FVector& ViewDir
 			{
 				continue;
 			}
-			RasteriseUV(Tri.UV[0] * CIBP::Size, Tri.UV[1] * CIBP::Size, Tri.UV[2] * CIBP::Size, [&](const int32 X, const int32 Y, const FVector3f& Bary)
-			{
-				const FVector3f P = Tri.P[0] * Bary.X + Tri.P[1] * Bary.Y + Tri.P[2] * Bary.Z;
-				const float Distance = (P - At).Size();
-				if (Distance >= R)
-				{
-					return;
-				}
-				const float T = Distance / R;
-				const float Falloff = T <= Hard ? 1.0f : 1.0f - FMath::SmoothStep(Hard, 1.0f, T);
-				Apply(Tri.Layer, X, Y, Falloff * StrokeBrush.Opacity);
-			});
+			Lay(Tri, Tri.P[0], Tri.P[1], Tri.P[2], At, Look, Side, Rise, R);
 		}
 	};
-	DabAt(C, View);
+	DabAt(C, View, Across, Up);
 	if (StrokeBrush.bMirror && bRestMirror)
 	{
-		// The other side of the body as it was made: true to it whatever the pose.
+		// The other side of the body as it was made: true to it whatever the pose (the tip turned as the mirror turns it).
 		FVector3f At = Rest;
 		At[RestAxis] = 2.0f * RestMiddle - At[RestAxis];
 		FVector3f Facing = RestNormal;
 		Facing[RestAxis] = -Facing[RestAxis];
+		FVector3f Side = ToRest(LastTriangle, Across), Rise = ToRest(LastTriangle, Up), Look = ToRest(LastTriangle, View);
+		Side[RestAxis] = -Side[RestAxis];
+		Rise[RestAxis] = -Rise[RestAxis];
+		Look[RestAxis] = -Look[RestAxis];
 		const float Reach = R / RestScale;
 		for (const FTri& Tri : Tris)
 		{
@@ -1050,27 +1276,45 @@ void FChaosImpactPaintSurface::Dab(const FVector& Centre, const FVector& ViewDir
 			{
 				continue;
 			}
-			RasteriseUV(Tri.UV[0] * CIBP::Size, Tri.UV[1] * CIBP::Size, Tri.UV[2] * CIBP::Size, [&](const int32 X, const int32 Y, const FVector3f& Bary)
-			{
-				const FVector3f P = Tri.R[0] * Bary.X + Tri.R[1] * Bary.Y + Tri.R[2] * Bary.Z;
-				const float Distance = (P - At).Size();
-				if (Distance >= Reach)
-				{
-					return;
-				}
-				const float T = Distance / Reach;
-				const float Falloff = T <= Hard ? 1.0f : 1.0f - FMath::SmoothStep(Hard, 1.0f, T);
-				Apply(Tri.Layer, X, Y, Falloff * StrokeBrush.Opacity);
-			});
+			Lay(Tri, Tri.R[0], Tri.R[1], Tri.R[2], At, Look, Side, Rise, Reach);
 		}
 	}
 	else if (StrokeBrush.bMirror)
 	{
 		const FVector3f N(MirrorNormal);
 		const FVector3f O(MirrorPoint);
+		const auto Reflect = [&N](const FVector3f& V) { return V - N * (2.0f * FVector3f::DotProduct(V, N)); };
 		const FVector3f Mirrored = C - N * (2.0f * FVector3f::DotProduct(C - O, N));
-		const FVector3f MirroredView = View - N * (2.0f * FVector3f::DotProduct(View, N));
-		DabAt(Mirrored, MirroredView);
+		DabAt(Mirrored, Reflect(View), Reflect(Across), Reflect(Up));
+	}
+}
+
+void FChaosImpactPaintSurface::ApplyColour(const int32 Layer, const int32 X, const int32 Y, const float Weight, const FColor& Colour)
+{
+	if (Weight <= 0.0f)
+	{
+		return;
+	}
+	const int64 Key = (static_cast<int64>(Layer) << 32) | (Y * CIBP::Size + X);
+	float& Strongest = StrokeWeights.FindOrAdd(Key, 0.0f);
+	if (Weight <= Strongest)
+	{
+		return;
+	}
+	Strongest = Weight;
+	const int32 Tile = (Y / CIBP::TileSize) * CIBP::TilesPerSide + X / CIBP::TileSize;
+	FTileEdit& Edit = Touch(Layer, Tile);
+	const FColor& Before = Edit.Before[(Y % CIBP::TileSize) * CIBP::TileSize + X % CIBP::TileSize];
+	StrokeLayers[Layer]->GetPixels()[Y * CIBP::Size + X] = CompositeColour(Before, Colour, false, Weight);
+	const FIntRect Pixel(X, Y, X + 1, Y + 1);
+	StrokeLayers[Layer]->MarkDirty(Pixel);
+	if (StrokeRects[Layer].Area() <= 0)
+	{
+		StrokeRects[Layer] = Pixel;
+	}
+	else
+	{
+		StrokeRects[Layer].Union(Pixel);
 	}
 }
 
@@ -1431,4 +1675,121 @@ void FChaosImpactPaintSurface::ForgetHistory()
 	StrokeStep = FStep();
 	StrokeTiles.Reset();
 	bStroking = false;
+}
+
+// ---------------------------------------------------------------------------------------------------- スタンプ
+
+FLinearColor FChaosImpactStamp::Sample(const float U, const float V) const
+{
+	if (Width <= 0 || Height <= 0 || U < 0.0f || U > 1.0f || V < 0.0f || V > 1.0f)
+	{
+		return FLinearColor::Transparent;
+	}
+	const float FX = U * Width - 0.5f, FY = V * Height - 0.5f;
+	const int32 X0 = FMath::Clamp(FMath::FloorToInt(FX), 0, Width - 1), Y0 = FMath::Clamp(FMath::FloorToInt(FY), 0, Height - 1);
+	const int32 X1 = FMath::Min(X0 + 1, Width - 1), Y1 = FMath::Min(Y0 + 1, Height - 1);
+	const float TX = FMath::Clamp(FX - X0, 0.0f, 1.0f), TY = FMath::Clamp(FY - Y0, 0.0f, 1.0f);
+	// (Mixed with their see-through weighed in: no dark fringe round a clear edge.)
+	const auto At = [this](const int32 X, const int32 Y)
+	{
+		const FColor& C = Pixels[Y * Width + X];
+		const float A = C.A / 255.0f;
+		return FLinearColor(C.R / 255.0f * A, C.G / 255.0f * A, C.B / 255.0f * A, A);
+	};
+	const FLinearColor Top = FMath::Lerp(At(X0, Y0), At(X1, Y0), TX);
+	const FLinearColor Bottom = FMath::Lerp(At(X0, Y1), At(X1, Y1), TX);
+	FLinearColor Mixed = FMath::Lerp(Top, Bottom, TY);
+	if (Mixed.A > 0.0001f)
+	{
+		Mixed.R /= Mixed.A;
+		Mixed.G /= Mixed.A;
+		Mixed.B /= Mixed.A;
+	}
+	return Mixed;
+}
+
+bool ChaosImpactBodyPaint::LoadStamp(const FString& File, FChaosImpactStamp& Out)
+{
+	FImage Loaded;
+	if (!FImageUtils::LoadImage(*File, Loaded) || Loaded.SizeX <= 0 || Loaded.SizeY <= 0)
+	{
+		return false;
+	}
+	// Not more than MaxSide on its longer side (a photo would be heavy to keep and to send).
+	const float Shrink = FMath::Min(1.0f, static_cast<float>(FChaosImpactStamp::MaxSide) / FMath::Max(Loaded.SizeX, Loaded.SizeY));
+	const int32 W = FMath::Max(1, FMath::RoundToInt(Loaded.SizeX * Shrink)), H = FMath::Max(1, FMath::RoundToInt(Loaded.SizeY * Shrink));
+	FImage Ready;
+	if (W != Loaded.SizeX || H != Loaded.SizeY)
+	{
+		Loaded.ResizeTo(Ready, W, H, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+	}
+	else
+	{
+		Loaded.CopyTo(Ready, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+	}
+	const TArrayView64<FColor> View = Ready.AsBGRA8();
+	Out.Width = W;
+	Out.Height = H;
+	Out.Pixels = TArray<FColor>(View.GetData(), static_cast<int32>(View.Num()));
+	Out.Name = FPaths::GetBaseFilename(File);
+	return true;
+}
+
+bool ChaosImpactBodyPaint::SaveStamp(const FChaosImpactStamp& Stamp, const FString& File)
+{
+	if (Stamp.Width <= 0 || Stamp.Height <= 0 || Stamp.Pixels.Num() != Stamp.Width * Stamp.Height)
+	{
+		return false;
+	}
+	TArray64<uint8> Png;
+	FImageUtils::PNGCompressImageArray(Stamp.Width, Stamp.Height, TArrayView64<const FColor>(Stamp.Pixels.GetData(), Stamp.Pixels.Num()), Png);
+	return !Png.IsEmpty() && FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Png.GetData(), static_cast<int32>(Png.Num())), *File);
+}
+
+TArray<FVector2f> ChaosImpactBodyPaint::ShapeOutline(const EChaosImpactPenShape Shape)
+{
+	TArray<FVector2f> Out;
+	const auto Round = [&Out](const int32 Corners, const float Start, const TFunctionRef<float(int32)> Reach)
+	{
+		for (int32 Corner = 0; Corner < Corners; ++Corner)
+		{
+			const float Angle = Start + Corner * UE_TWO_PI / Corners;
+			Out.Add(FVector2f(FMath::Cos(Angle), FMath::Sin(Angle)) * Reach(Corner));
+		}
+	};
+	switch (Shape)
+	{
+	case EChaosImpactPenShape::Square:
+		Out = {FVector2f(-1.0f, 1.0f), FVector2f(1.0f, 1.0f), FVector2f(1.0f, -1.0f), FVector2f(-1.0f, -1.0f)};
+		break;
+	case EChaosImpactPenShape::Diamond:
+		Out = {FVector2f(0.0f, 1.0f), FVector2f(1.0f, 0.0f), FVector2f(0.0f, -1.0f), FVector2f(-1.0f, 0.0f)};
+		break;
+	case EChaosImpactPenShape::Triangle:
+		Round(3, UE_HALF_PI, [](int32) { return 1.0f; });
+		break;
+	case EChaosImpactPenShape::Star:
+		Round(10, UE_HALF_PI, [](const int32 Corner) { return Corner % 2 == 0 ? 1.0f : 0.42f; });
+		break;
+	case EChaosImpactPenShape::Heart:
+		for (int32 Step = 0; Step < 64; ++Step)
+		{
+			const float Angle = UE_HALF_PI + Step * UE_TWO_PI / 64.0f;
+			float Low = 0.0f, High = 1.5f;
+			for (int32 Try = 0; Try < 14; ++Try)
+			{
+				const float Mid = (Low + High) * 0.5f;
+				(InsideShape(EChaosImpactPenShape::Heart, FMath::Cos(Angle) * Mid, FMath::Sin(Angle) * Mid) ? Low : High) = Mid;
+			}
+			Out.Add(FVector2f(FMath::Cos(Angle), FMath::Sin(Angle)) * Low);
+		}
+		break;
+	case EChaosImpactPenShape::Stamp:
+		Out = {FVector2f(-1.0f, 1.0f), FVector2f(1.0f, 1.0f), FVector2f(1.0f, -1.0f), FVector2f(-1.0f, -1.0f)};
+		break;
+	default:
+		Round(40, UE_HALF_PI, [](int32) { return 1.0f; });
+		break;
+	}
+	return Out;
 }

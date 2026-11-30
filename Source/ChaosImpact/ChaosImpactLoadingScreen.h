@@ -143,6 +143,15 @@ public:
 	TArray<FBall> Shots;
 	TArray<FBurst> Bursts;
 	EChaosImpactLoadingKind Kind = EChaosImpactLoadingKind::Training;
+	/** ソロ: the stage being loaded (picked on the world map), and what its screen says (set on the game thread). */
+	int32 SoloStage = 0;
+	int32 SoloKind = 0;
+	FString SoloName;
+	FString SoloBlurb;
+	/** Its world's five stages, cleared or not. */
+	TArray<bool> SoloCleared;
+	/** The file's lives (残機) going in. */
+	int32 SoloLives = 5;
 	EChaosImpactLoadingGame Game = EChaosImpactLoadingGame::Pop;
 	FString Status;
 	int32 Tip = 0;
@@ -292,6 +301,9 @@ public:
 	/** スマホ版: the touch buttons, and the screen held upright. */
 	void PaintTouchButtons(const FGeometry& Space, FSlateWindowElementList& Elements, int32 Layer, const FChaosImpactLoadingState& S, float Fade,
 		bool bUpright) const;
+	/** ソロ: the stage's own loading screen (ChaosImpactLoadingSolo.cpp). */
+	int32 PaintSoloStage(const FGeometry& AllottedGeometry, const FGeometry& Design, FSlateWindowElementList& OutDrawElements, int32 LayerId,
+		const FChaosImpactLoadingState& S, float Fade, float T) const;
 	int32 PaintUpright(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FChaosImpactLoadingState& S,
 		float Fade, float T, int32 Dots, const FString& Hint, bool bTouchWords) const;
 	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
@@ -322,6 +334,8 @@ public:
 
 	/** A level is about to be opened (or travelled to): up now, through the load, until the new level is ready. */
 	void BeginTravel(EChaosImpactLoadingKind Kind);
+	/** ソロ: the stage this load goes to (its screen shows it). */
+	void SetSoloStage(int32 Stage);
 	/** Up over the game while something loads here (Progress: 0-1, or null). OnCancel: Escape / B gives up on it. */
 	void ShowWaiting(EChaosImpactLoadingKind Kind, TFunction<float()> Progress, TFunction<void()> OnCancel = nullptr);
 	/** The level (or the start) is ready: it fades away. */

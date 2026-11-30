@@ -8,6 +8,8 @@
 #include "ChaosImpactPaintStudio.generated.h"
 
 class AChaosImpactCharacterPreview;
+class UTexture2D;
+namespace ChaosImpactPaint { struct FPainter; }
 class AChaosImpactPlayerController;
 class FSlateWindowElementList;
 class UChaosImpactPaintLayer;
@@ -96,6 +98,39 @@ public:
 	static FVector2D RingPoint(float Hue);
 	static FBox2D ColourSliderRect(int32 Slider);
 	static FBox2D TabRect(bool bFineTab);
+
+	/**
+	 * ペンの形 (2026-11-23, the user): the brush's card opens a panel: the tip's shape (〇 □ △ ◇ ☆ ♡, or a picture to stamp),
+	 * its turn and its width to height; the pictures (PC: chosen from the computer's files) kept in Saved/Stamps.
+	 */
+	void SetShapePanel(bool bInOpen);
+	bool IsShapePanelOpen() const { return bShapePanel; }
+	void SetShape(EChaosImpactPenShape Shape);
+	/** A picture to stamp with (tests; the panel's files). */
+	void UseStamp(const TSharedPtr<FChaosImpactStamp>& Stamp);
+	static FBox2D BrushCardRect();
+	static FBox2D ShapePanelRect();
+	static FBox2D ShapeRect(int32 Index);
+	static FBox2D ShapeSliderTrack(int32 Index);
+	static FBox2D StampFileRect();
+	static FBox2D StampRect(int32 Index);
+	static FBox2D ShapeCloseRect();
+	static constexpr int32 MaxStampsShown = 8;
+
+	/**
+	 * スマホコントローラー (2026-11-23, the user): a phone draws on the model as seen on it. The view's picture (as the screen
+	 * shows it), and the phone's pen, view and controls brought in (where on the view, 0..1 each way).
+	 */
+	class UTexture* GetViewPicture() const;
+	/** Phase: 0 down, 1 moved, 2 up, 3 called off (a second finger came: the stroke taken back). */
+	void RemotePen(int32 Phase, const FVector2D& ViewUV);
+	/** The view turned (degrees), brought closer (times) and slid (in the view's own sizes). */
+	void RemoteView(float TurnYaw, float TurnPitch, float ZoomBy, const FVector2D& SlideBy);
+	float GetBrushAmount(int32 Slider) const { return GetSlider(Slider); }
+	void SetBrushAmount(int32 Slider, float Amount) { SetSlider(Slider, Amount); }
+	bool CanUndo() const { return Surface.CanUndo(); }
+	bool CanRedo() const { return Surface.CanRedo(); }
+	bool IsBusyWithMenu() const { return bLeaveMenu || bShapePanel; }
 
 private:
 	/** What is at a point: 1 the view, 100 + n a tool, 200 + n a slider, 300 左右対称, 400 + n a button, 500 + n 完了 / やめる,
@@ -211,6 +246,24 @@ private:
 	float PinchZoom = 1.0f;
 	FVector2D PinchPan = FVector2D::ZeroVector;
 	int32 PaintPhone(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer) const;
+
+	bool bShapePanel = false;
+	/** The pictures in Saved/Stamps (newest first) and their small pictures; which is in use. */
+	TArray<TSharedPtr<FChaosImpactStamp>> Stamps;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UTexture2D>> StampTextures;
+	TArray<FSlateBrush> StampBrushes;
+	int32 StampChoice = INDEX_NONE;
+	void LoadStamps();
+	void ChooseStampFile();
+	void PickStamp(int32 Index);
+	/** The turn (0..1 of a round) and the width to height (0..1, even in the middle) as on their sliders. */
+	void SetShapeSlider(int32 Slider, float Amount);
+	float GetShapeSlider(int32 Slider) const;
+	void PaintShapePanel(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, int32 Hover) const;
+	/** A tip drawn on the screen as it paints (its shape, turn and stretch; a stamp's picture). */
+	void PaintTip(const ChaosImpactPaint::FPainter& P, const FVector2D& Centre, float Radius, EChaosImpactPenShape Shape,
+		const FLinearColor& Colour, bool bWithTurn) const;
 
 	bool bLeaveMenu = false;
 	int32 LeaveChoice = 0;

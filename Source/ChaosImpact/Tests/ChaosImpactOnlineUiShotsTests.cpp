@@ -143,6 +143,9 @@ namespace
 					{
 						FChaosImpactMatchRules Rules;
 						Rules.CPUCount = 1;
+						// -CIShotCPUs=N / -CIShotTeams=N: a fuller room (the opening's name plates).
+						FParse::Value(FCommandLine::Get(), TEXT("-CIShotCPUs="), Rules.CPUCount);
+						FParse::Value(FCommandLine::Get(), TEXT("-CIShotTeams="), Rules.TeamCount);
 						// -CIShotRandomRule=0/1/2: the rule a ランダムマッチ drew (個人戦 / ルビーラッシュ / クラウンキープ).
 						FParse::Value(FCommandLine::Get(), TEXT("-CIShotRandomRule="), Rules.PartyRule);
 						Mode->DecideLobbyRules(Rules);
@@ -191,7 +194,11 @@ namespace
 				{
 					return false;
 				}
-				NextAt = Now + 2.0;
+				// (The name plates are up from about 1 s into the opening's own clock till the flyover ends.)
+				if (Room->Phase == EChaosImpactOnlinePhase::Intro && Room->GetIntroElapsedSeconds() < 1.6f)
+				{
+					return false;
+				}
 				++Step;
 				return false;
 			case 9:
@@ -225,6 +232,72 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaosImpactOnlineMenuShotsTest, "ChaosImpact.U
 bool FChaosImpactOnlineMenuShotsTest::RunTest(const FString&)
 {
 	ADD_LATENT_AUTOMATION_COMMAND(FOnlineMenuShotsCommand(this));
+	return true;
+}
+
+namespace
+{
+	/** (2026-11-26) The members' cards in a room (run as OnlineLobbyShots is): opened as P opens them, shot, closed. */
+	class FMemberCardsShotCommand : public IAutomationLatentCommand
+	{
+	public:
+		explicit FMemberCardsShotCommand(FAutomationTestBase* InTest) : Test(InTest) {}
+		virtual bool Update() override
+		{
+			const double Now = FPlatformTime::Seconds();
+			if (Now - StartedAt > 90.0)
+			{
+				Test->AddError(TEXT("Timed out"));
+				return true;
+			}
+			UWorld* World = FindOnlineShotWorld();
+			AChaosImpactPlayerController* PC = World ? Cast<AChaosImpactPlayerController>(World->GetFirstPlayerController()) : nullptr;
+			const AChaosImpactGameState* Room = World ? World->GetGameState<AChaosImpactGameState>() : nullptr;
+			if (!PC || !Room || Now < NextAt)
+			{
+				return false;
+			}
+			switch (Step++)
+			{
+			case 0:
+				if (!Room->bOnlineRoom || !PC->IsGameplayActive())
+				{
+					--Step;
+					return false;
+				}
+				NextAt = Now + 2.0;
+				return false;
+			case 1:
+				PC->OpenMemberCards(false);
+				NextAt = Now + 1.2;
+				return false;
+			case 2:
+				Test->TestTrue(TEXT("The members' cards are open"), PC->GetCurrentScreen() == EChaosImpactScreen::MemberCards);
+				OnlineShot(TEXT("member_cards.png"));
+				NextAt = Now + 0.6;
+				return false;
+			case 3:
+				PC->CloseMemberCards();
+				NextAt = Now + 0.6;
+				return false;
+			default:
+				Test->TestTrue(TEXT("Closed, back to play"), PC->GetCurrentScreen() != EChaosImpactScreen::MemberCards);
+				return true;
+			}
+		}
+	private:
+		FAutomationTestBase* Test;
+		double StartedAt = FPlatformTime::Seconds();
+		double NextAt = 0.0;
+		int32 Step = 0;
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaosImpactMemberCardsShotTest, "ChaosImpact.UI.MemberCardsShot",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FChaosImpactMemberCardsShotTest::RunTest(const FString&)
+{
+	ADD_LATENT_AUTOMATION_COMMAND(FMemberCardsShotCommand(this));
 	return true;
 }
 

@@ -122,33 +122,39 @@ namespace
 				return false;
 			case 4:
 			{
+				// (2026-11-20: no heal at once: staying on fills the arc first.)
 				const AChaosImpactGadget* Gadget = SpotPtr.Get();
-				Test->TestEqual(TEXT("Stepping on: 1 back at once"), Own->GetHealth(), 2.0f);
-				Test->TestTrue(TEXT("…its first heal given, the spot still there"), Gadget && Gadget->GetState().Heals == 1 && !Gadget->HasEnded());
-				Shot(TEXT("Heal_First.png"));
-				WaitUntil = Now + 1.1;
+				const int32 Stay = Gadget ? Gadget->GetState().StayPercent : -1;
+				Test->TestEqual(TEXT("Stepping on: not healed at once"), Own->GetHealth(), 1.0f);
+				Test->TestTrue(TEXT("…the arc starts filling"), Stay > 5 && Stay < 60);
+				Shot(TEXT("Heal_Stay.png"));
+				// Off it before it closes.
+				Own->SetActorLocation(Own->GetActorLocation() + FVector(500.0f, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+				WaitUntil = Now + 0.4;
 				Step = 5;
 				return false;
 			}
 			case 5:
 			{
 				const AChaosImpactGadget* Gadget = SpotPtr.Get();
-				const int32 Stay = Gadget ? Gadget->GetState().StayPercent : -1;
-				UE_LOG(LogTemp, Display, TEXT("HEALQA stay %d%%"), Stay);
-				Test->TestTrue(TEXT("Staying on: the arc fills"), Stay > 15 && Stay < 90);
-				Test->TestEqual(TEXT("…not healed again yet"), Own->GetHealth(), 2.0f);
-				Shot(TEXT("Heal_Stay.png"));
-				WaitUntil = Now + 1.8;
+				Test->TestTrue(TEXT("Stepped off: the arc starts again"), Gadget && Gadget->GetState().StayPercent == 0 && !Gadget->HasEnded());
+				Test->TestEqual(TEXT("…no heal"), Own->GetHealth(), 1.0f);
+				if (Gadget)
+				{
+					StandOn(Gadget);
+				}
+				WaitUntil = Now + AChaosImpactGadget::HealStaySeconds + 0.6;
 				Step = 6;
 				return false;
 			}
 			case 6:
 			{
 				const AChaosImpactGadget* Gadget = SpotPtr.Get();
-				Test->TestEqual(TEXT("Stayed on: 1 more"), Own->GetHealth(), 3.0f);
+				Test->TestEqual(TEXT("Stayed on: 1 back"), Own->GetHealth(), 2.0f);
 				Test->TestTrue(TEXT("…and the spot is used up"), !Gadget || Gadget->HasEnded());
-				Shot(TEXT("Heal_Second.png"));
+				Shot(TEXT("Heal_Done.png"));
 				// Another, stood on at full health: nothing used.
+				Own->RefillHealth();
 				Throw();
 				WaitUntil = Now + 1.6;
 				Step = 7;
@@ -172,14 +178,14 @@ namespace
 			{
 				AChaosImpactGadget* Gadget = SpotPtr.Get();
 				Test->TestTrue(TEXT("At full health it is not used"), Gadget && Gadget->GetState().Heals == 0 && !Gadget->HasEnded());
-				// Hurt while standing on it: healed then.
+				// Hurt while standing on it: healed after the wait.
 				Own->LoseHealthToStage(1.0f);
-				WaitUntil = Now + 0.5;
+				WaitUntil = Now + AChaosImpactGadget::HealStaySeconds + 0.6;
 				Step = 9;
 				return false;
 			}
 			case 9:
-				Test->TestEqual(TEXT("Hurt on it: healed at once"), Own->GetHealth(), Own->GetMaxHealth());
+				Test->TestEqual(TEXT("Hurt on it: healed after staying"), Own->GetHealth(), Own->GetMaxHealth());
 				Shot(TEXT("Heal_Again.png"));
 				WaitUntil = Now + 0.6;
 				Step = 10;

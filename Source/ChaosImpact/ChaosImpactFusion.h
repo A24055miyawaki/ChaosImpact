@@ -39,6 +39,12 @@ namespace ChaosImpactFusion
 	}
 	/** The pair's name (仮), from the plan: 吸引ドライブ, 炎の竜巻… (logs; the screen shows GetFusionLabel). */
 	CHAOSIMPACT_API FString GetFusionName(EChaosImpactBallType A, EChaosImpactBallType B);
+	/** (2026-11-25, コレクション) Every pair as a number 0..GetFusionCount()-1 (the plan's list order), and back. */
+	CHAOSIMPACT_API int32 GetFusionCount();
+	CHAOSIMPACT_API int32 GetFusionIndex(EChaosImpactBallType A, EChaosImpactBallType B);
+	CHAOSIMPACT_API void GetFusionPair(int32 Index, EChaosImpactBallType& OutA, EChaosImpactBallType& OutB);
+	/** The 17 kinds that join, in 図鑑 order (the rows and columns of the 合体図鑑's chart). */
+	CHAOSIMPACT_API const TArray<EChaosImpactBallType>& GetFusionKinds();
 	/** As the screen shows it: the one that flies × the one riding along (ドライブ×ファイア). */
 	CHAOSIMPACT_API FString GetFusionLabel(EChaosImpactBallType Primary, EChaosImpactBallType Secondary);
 	/**

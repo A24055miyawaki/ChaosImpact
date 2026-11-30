@@ -84,7 +84,7 @@ void AChaosImpactGameMode::StartTournament(const TArray<FChaosImpactTournamentEn
 		Entrant.bCPU = true;
 		Entrant.Name = CPU.Name.IsEmpty() ? FString::Printf(TEXT("CPU%d"), Index + 1) : CPU.Name;
 		Entrant.Character = CPU.Character >= 0 ? ChaosImpactRoster::ClampIndex(CPU.Character)
-			: TournamentRandom.RandRange(0, ChaosImpactRoster::Num() - 1);
+			: TournamentRandom.RandRange(0, ChaosImpactRoster::MyCharaIndex - 1);
 		Entrant.Colour = TournamentRandom.RandRange(0, ChaosImpactRoster::ColourCount - 1);
 		Entrant.CPULevel = static_cast<uint8>(CPU.Level >= 0 ? ChaosImpactMatch::SanitizeCPULevel(CPU.Level)
 			: TournamentRandom.RandRange(0, ChaosImpactMatch::CPULevelCount - 1));
@@ -102,7 +102,7 @@ void AChaosImpactGameMode::StartTournament(const TArray<FChaosImpactTournamentEn
 	{
 		Entrants.Swap(Index, TournamentRandom.RandRange(0, Index));
 	}
-	const FString Title = Match->RoomName.IsEmpty() ? FString(TEXT("トーナメント")) : Match->RoomName;
+	const FString Title = Match->RoomName.IsEmpty() ? FString(Rules.Tournament.bLeague ? TEXT("リーグ戦") : TEXT("トーナメント")) : Match->RoomName;
 	Match->Tournament = ChaosImpactTournament::Build(MoveTemp(Entrants), Rules.Tournament, Title);
 	const double Now = Match->GetServerWorldTimeSeconds();
 	Match->Tournament.StartedAt = Now;
@@ -270,7 +270,8 @@ void AChaosImpactGameMode::StartTournamentRound()
 		return;
 	}
 	// Each round of the bracket its own battle music (the same on every machine).
-	Match->BattleSong = UChaosImpactMusic::PickNextBattleSong();
+	Match->BattleSong = Match->Rules.BattleSong >= 0 ? Match->Rules.BattleSong % UChaosImpactMusic::GetBattleSongCount()
+		: UChaosImpactMusic::PickNextBattleSong();
 	FChaosImpactTournamentState& Tournament = Match->Tournament;
 	if (Tournament.Round >= Tournament.Rounds)
 	{
@@ -1262,10 +1263,11 @@ void AChaosImpactGameMode::ForfeitTournamentEntrant(const int32 Entrant)
 		return;
 	}
 	FChaosImpactTournamentState& Tournament = Match->Tournament;
+	// (Their match found first: once they are marked as gone they have none.)
+	const int32 Current = Tournament.FindCurrentMatch(Entrant);
 	Tournament.Entrants[Entrant].bForfeited = true;
 	Tournament.Entrants[Entrant].Member = nullptr;
 	UE_LOG(LogChaosImpact, Log, TEXT("Tournament: %s left (walk-over)"), *Tournament.Entrants[Entrant].Name);
-	const int32 Current = Tournament.FindCurrentMatch(Entrant);
 	if (!Tournament.Matches.IsValidIndex(Current))
 	{
 		Match->ForceNetUpdate();
@@ -1273,7 +1275,8 @@ void AChaosImpactGameMode::ForfeitTournamentEntrant(const int32 Entrant)
 	}
 	FChaosImpactTournamentMatch& Lost = Tournament.Matches[Current];
 	const int32 Side = Lost.SideOf(Entrant);
-	if (Lost.State == EChaosImpactTournamentMatchState::Waiting || Side == INDEX_NONE)
+	// (リーグ戦: a match in a later 節 is decided when its 節 starts.)
+	if (Lost.State == EChaosImpactTournamentMatchState::Waiting || Side == INDEX_NONE || Lost.Round > Tournament.Round)
 	{
 		// Decided when its round starts.
 		Match->ForceNetUpdate();

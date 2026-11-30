@@ -88,6 +88,10 @@ public:
 		bool bMe = false;
 		/** Plays on a phone (else a PC). */
 		bool bPhone = false;
+		/** Their プロフィールカード's icon (FIcon packed) and title; HasCard false when the relay has none. */
+		bool bHasCard = false;
+		uint16 Icon = 0;
+		FName Title;
 	};
 
 	/** This player in the ランキング. */

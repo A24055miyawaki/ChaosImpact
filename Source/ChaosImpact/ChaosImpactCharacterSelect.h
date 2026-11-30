@@ -111,6 +111,16 @@ public:
 	/** スマホ版: its own もどる, at the guide bar's left. */
 	FBox2D PhoneBackRect() const;
 
+	/**
+	 * スマホコントローラー (2026-11-24): the phones show the roster and pick on it. A character's face picture (null until made)
+	 * and since when it is (its textures arrive in its first moments); a player's own picture (the character in its colour).
+	 */
+	class UTextureRenderTarget2D* GetPortraitPicture(int32 Character, double& OutBornAt) const;
+	class UTextureRenderTarget2D* GetPlayerPicture(int32 Player) const;
+	/** A phone's player plays as this nickname (by its index), or a new one by its name (made, or picked when it exists). */
+	void SetProfileFromPhone(int32 Player, int32 Profile);
+	void SetNewNameFromPhone(int32 Player, const FString& Name);
+
 private:
 	struct FSlot
 	{
@@ -148,6 +158,8 @@ private:
 
 	/** How many カスタムカラー presets this machine has for the character. */
 	int32 PresetCount(int32 Character) const;
+	/** What the loadout keeps for a preset chosen: itself, or for マイキャラ which of the ten (the made ones in order). */
+	static int32 PresetToKeep(int32 Character, int32 Preset);
 	/** The colour step opens for a character with colours to choose, or presets. */
 	bool HasColourStep(int32 Character) const;
 	bool IsColourTaken(int32 Player, int32 Character, int32 Colour) const;

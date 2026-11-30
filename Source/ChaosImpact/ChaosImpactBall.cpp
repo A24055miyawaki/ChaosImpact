@@ -1523,6 +1523,10 @@ void AChaosImpactBall::Tick(const float DeltaSeconds)
 					return;
 				}
 			}
+			if (bSnowRolling)
+			{
+				UpdateSnowRoll(DeltaSeconds);
+			}
 		}
 		FlightSeconds += DeltaSeconds;
 		UpdateNovaDrop();
@@ -1530,6 +1534,8 @@ void AChaosImpactBall::Tick(const float DeltaSeconds)
 			: BallType == EChaosImpactBallType::Beam ? ChaosImpactBallTypes::BeamRange / ChaosImpactBallTypes::BeamSpeed
 			// Its steering time decides its end; this only catches one never steered.
 			: BallType == EChaosImpactBallType::Drive ? ChaosImpactBallTypes::DriveControlSeconds + 1.0f
+			// (A rolling snowball goes on till it meets a wall: a long while at most.)
+			: bSnowRolling ? 12.0f
 			: LifeSeconds;
 		if (FlightSeconds >= Flight && !GetAttachParentActor())
 		{
@@ -1608,7 +1614,7 @@ void AChaosImpactBall::UpdateSpeedStretch(const float DeltaSeconds)
 	const FVector Moved = StretchLastLocation.IsZero() ? FVector::ZeroVector : (Shown - StretchLastLocation) / DeltaSeconds;
 	StretchLastLocation = Shown;
 	const bool bPlain = !NovaLook.IsBuilt() && !SimaeLook.IsBuilt() && !DriveLook.IsBuilt();
-	const bool bFlying = bPlain && IsFlyingForPresentation() && !IsHidden() && !bDetonated && !GetAttachParentActor();
+	const bool bFlying = bPlain && !bSnowRolling && IsFlyingForPresentation() && !IsHidden() && !bDetonated && !GetAttachParentActor();
 	const float Speed = bFlying ? static_cast<float>(Moved.Size()) : 0.0f;
 	// Up to a third longer at the fastest throws; eased in and out so it never pops.
 	const float Wanted = bFlying && Speed < 8000.0f ? FMath::Clamp((Speed - 900.0f) / 2200.0f, 0.0f, 1.0f) * 0.32f : 0.0f;
@@ -1882,7 +1888,81 @@ void AChaosImpactBall::Launch(const FVector& Direction, const float Speed,
 			}
 		}
 	}
+	if (BallType == EChaosImpactBallType::Snow && !IsFused())
+	{
+		StartSnowRoll();
+	}
 	UpdateNetState();
+}
+
+void AChaosImpactBall::StartSnowRoll()
+{
+	bSnowRolling = true;
+	ActiveFlightMode = EChaosImpactBallFlightMode::Straight;
+	SnowRollHeading = LaunchHeading.IsNearlyZero() ? GetActorForwardVector().GetSafeNormal2D() : LaunchHeading;
+	SnowRollSpeed = FMath::Clamp(static_cast<float>(ProjectileMovement->Velocity.Size2D()), 1000.0f, 1800.0f);
+	ProjectileMovement->ProjectileGravityScale = 0.0f;
+	ProjectileMovement->bConstrainToPlane = true;
+	ProjectileMovement->SetPlaneConstraintEnabled(true);
+	ProjectileMovement->Bounciness = 0.0f;
+	ProjectileMovement->Friction = 0.0f;
+	ProjectileMovement->Velocity = SnowRollHeading * SnowRollSpeed;
+	// Down onto the floor under the hand.
+	if (UWorld* World = GetWorld())
+	{
+		const float Radius = CollisionSphere->GetScaledSphereRadius();
+		FHitResult Floor;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(SnowRollFloor), false, this);
+		if (ThrowingPawn.IsValid())
+		{
+			Params.AddIgnoredActor(ThrowingPawn.Get());
+		}
+		const FVector From = GetActorLocation();
+		if (World->LineTraceSingleByObjectType(Floor, From, From - FVector(0.0f, 0.0f, 600.0f), FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+		{
+			SetActorLocation(FVector(From.X, From.Y, Floor.ImpactPoint.Z + Radius + 2.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
+}
+
+void AChaosImpactBall::UpdateSnowRoll(const float DeltaSeconds)
+{
+	UWorld* World = GetWorld();
+	if (!bSnowRolling || !World || DeltaSeconds <= 0.0f)
+	{
+		return;
+	}
+	const float Radius = CollisionSphere->GetScaledSphereRadius();
+	const FVector Here = GetActorLocation();
+	FHitResult Floor;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SnowRollFloor), false, this);
+	// (A little ahead of its middle: it climbs a slope as it meets it.)
+	const FVector Probe = Here + SnowRollHeading * Radius * 0.5f;
+	if (World->LineTraceSingleByObjectType(Floor, Probe + FVector(0.0f, 0.0f, Radius), Probe - FVector(0.0f, 0.0f, Radius + 260.0f),
+		FCollisionObjectQueryParams(ECC_WorldStatic), Params) && Floor.ImpactNormal.Z > 0.6f)
+	{
+		const float Want = static_cast<float>(Floor.ImpactPoint.Z) + Radius + 2.0f;
+		SetActorLocation(FVector(Here.X, Here.Y, FMath::FInterpTo(static_cast<float>(Here.Z), Want, DeltaSeconds, 18.0f)), false, nullptr,
+			ETeleportType::None);
+		// (Always on at its own speed, whatever it grazed.)
+		ProjectileMovement->Velocity = SnowRollHeading * SnowRollSpeed;
+	}
+	else
+	{
+		// Off an edge: it falls (and bursts where it lands).
+		bSnowRolling = false;
+		ActiveFlightMode = EChaosImpactBallFlightMode::Arc;
+		ProjectileMovement->bConstrainToPlane = false;
+		ProjectileMovement->SetPlaneConstraintEnabled(false);
+		ProjectileMovement->ProjectileGravityScale = 1.0f;
+		ProjectileMovement->Velocity = SnowRollHeading * SnowRollSpeed * 0.8f;
+	}
+	// It turns as it rolls.
+	if (BallMesh && Radius > 1.0f)
+	{
+		const FVector Axis = FVector::CrossProduct(FVector::UpVector, SnowRollHeading).GetSafeNormal();
+		BallMesh->AddWorldRotation(FQuat(Axis, SnowRollSpeed * DeltaSeconds / Radius));
+	}
 }
 
 float AChaosImpactBall::GetHitDamage() const
@@ -2171,9 +2251,41 @@ void AChaosImpactBall::ReleaseFromWind(const FVector& Ground, const FVector& Fli
 	ForceNetUpdate();
 }
 
+#if WITH_EDITOR
+void AChaosImpactBall::BuildLookForExport(const EChaosImpactBallType Type)
+{
+	BallType = Type;
+	bIsPickup = true;
+	BallMeshBaseScale = BallMesh->GetRelativeScale3D();
+	ApplyBallTypePresentation();
+	// (Its moving parts set once, as they stand a moment in.)
+	for (int32 Step = 0; Step < 3; ++Step)
+	{
+		UpdateBallTypePresentation(0.1f);
+	}
+}
+#endif
+
+void AChaosImpactBall::MakeShowcase()
+{
+	MakePickup();
+	bShowcase = true;
+	SetReplicates(false);
+	SetActorEnableCollision(false);
+	CollisionSphere->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	CollisionSphere->SetGenerateOverlapEvents(false);
+	// (Menus pause the world: its glow and spin carry on.)
+	SetTickableWhenPaused(true);
+	TInlineComponentArray<UActorComponent*> Parts(this);
+	for (UActorComponent* Part : Parts)
+	{
+		Part->SetTickableWhenPaused(true);
+	}
+}
+
 bool AChaosImpactBall::IsPickupAvailable() const
 {
-	return bIsPickup && !bPickupConsumed && (!GetWorld()
+	return !bShowcase && bIsPickup && !bPickupConsumed && (!GetWorld()
 		|| GetWorld()->GetTimeSeconds() >= PickupAvailableAtSeconds);
 }
 
@@ -2395,6 +2507,13 @@ void AChaosImpactBall::HandleBounce(const FHitResult& ImpactResult, const FVecto
 		}
 		return;
 	}
+	if (bSnowRolling && ImpactResult.ImpactNormal.Z > 0.6f)
+	{
+		// A rolling snowball on its floor (or a slope): on it goes (UpdateSnowRoll keeps it on top).
+		SetActorLocation(GetActorLocation() + FVector(0.0f, 0.0f, 3.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		ProjectileMovement->Velocity = SnowRollHeading * SnowRollSpeed;
+		return;
+	}
 	// A thunder ball rebounds like a normal ball until it meets someone or its time runs out.
 	if (IsSpecialBall() && BallType != EChaosImpactBallType::Thunder && BallType != EChaosImpactBallType::Prison)
 	{
@@ -2443,6 +2562,21 @@ void AChaosImpactBall::HandleBounce(const FHitResult& ImpactResult, const FVecto
 				return;
 			}
 		}
+	}
+	if (const UPrimitiveComponent* Mirror = ImpactResult.GetComponent(); Mirror && Mirror->ComponentHasTag(TEXT("CI.Mirror"))
+		&& FMath::Abs(ImpactResult.ImpactNormal.Z) < 0.65f && !bIsPickup && BallType != EChaosImpactBallType::Thunder)
+	{
+		const FVector Normal = ImpactResult.ImpactNormal.GetSafeNormal2D();
+		const FVector Flat(ImpactVelocity.X, ImpactVelocity.Y, 0.0f);
+		const FVector Reflected = Flat - 2.0f * FVector::DotProduct(Flat, Normal) * Normal;
+		ProjectileMovement->Velocity = Reflected + FVector(0.0f, 0.0f, ProjectileMovement->Velocity.Z);
+		if (!bCosmeticPrediction)
+		{
+			ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::StageBounce, ImpactResult.ImpactPoint, 0.8f);
+		}
+		bHasReflected = true;
+		++ReflectionCount;
+		return;
 	}
 	if (ActiveFlightMode == EChaosImpactBallFlightMode::Arc
 		&& ImpactResult.ImpactNormal.Z > 0.65f

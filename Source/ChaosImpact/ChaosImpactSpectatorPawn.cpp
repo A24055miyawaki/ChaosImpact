@@ -259,6 +259,41 @@ bool AChaosImpactSpectatorPawn::IsTimeStopped() const
 	return Viewer && Viewer->IsSpectateTimeStopped();
 }
 
+void AChaosImpactSpectatorPawn::UpdateWatchedHud()
+{
+	// (2026-11-25, the user) Following a player or a CPU: their HP, stamina, balls and charge in the HUD, as their own
+	// screen shows them. Free flight: none.
+	if (!Hud)
+	{
+		return;
+	}
+	AChaosImpactCharacter* Watched = Followed.Get();
+	const bool bShown = IsValid(Watched) && !Watched->IsEliminated();
+	const bool bNewOne = bShown && HudWatched.Get() != Watched;
+	Hud->SetWatchedShown(bShown, bNewOne);
+	if (!bShown)
+	{
+		HudWatched.Reset();
+		return;
+	}
+	if (bNewOne)
+	{
+		HudWatched = Watched;
+		HudBalls = -1;
+	}
+	Hud->SetHealth(Watched->GetHealth(), Watched->GetMaxHealth());
+	Hud->SetStamina(Watched->GetStamina(), Watched->GetMaxStamina());
+	Hud->SetNovaParts(Watched->GetNovaParts());
+	Hud->SetSnowGrowth(Watched->GetCarriedBallType(0) == EChaosImpactBallType::Snow ? Watched->GetSnowGrowth(0) : 0.0f,
+		Watched->GetCarriedBallType(1) == EChaosImpactBallType::Snow ? Watched->GetSnowGrowth(1) : 0.0f);
+	if (HudBalls != Watched->GetCarriedBallCount() || HudBallTypes != Watched->GetCarriedBallTypesPacked())
+	{
+		HudBalls = Watched->GetCarriedBallCount();
+		HudBallTypes = Watched->GetCarriedBallTypesPacked();
+		Hud->SetBallInventory(HudBalls, Watched->GetMaximumCarriedBalls(), HudBallTypes);
+	}
+}
+
 void AChaosImpactSpectatorPawn::EnsureHud(APlayerController* Viewer)
 {
 	if (Hud || !Viewer->IsLocalController())
@@ -374,13 +409,25 @@ void AChaosImpactSpectatorPawn::UpdateTouch(APlayerController* Viewer)
 	{
 		// A tap: on one of the buttons.
 		const FVector2D Point = TouchStart / DpiScale;
-		for (int32 Button = 0; Button < 3; ++Button)
+		// (The 4th, スキップ: only while the match can be skipped: only CPUs left in a バトルロイヤル.)
+		const AChaosImpactGameState* SkipMatch = GetWorld()->GetGameState<AChaosImpactGameState>();
+		const bool bCanSkip = SkipMatch && SkipMatch->CanSkipRoyale(Viewer);
+		for (int32 Button = 0; Button < (bCanSkip ? 4 : 3); ++Button)
 		{
-			if (!UChaosImpactChargeWidget::SpectatorTouchButton(Button, HudSize).ExpandBy(8.0).IsInside(Point))
+			// (Lifted while the watched one's HP and balls are shown: UChaosImpactChargeWidget::PaintSpectatorBar.)
+			const bool bLifted = IsValid(Followed.Get()) && !Followed->IsEliminated();
+			if (!UChaosImpactChargeWidget::SpectatorTouchButton(Button, HudSize, bLifted).ExpandBy(8.0).IsInside(Point))
 			{
 				continue;
 			}
-			if (Button == 1)
+			if (Button == 3)
+			{
+				if (AChaosImpactPlayerController* Skipper = Cast<AChaosImpactPlayerController>(Viewer))
+				{
+					Skipper->RequestRoyaleSkip();
+				}
+			}
+			else if (Button == 1)
 			{
 				if (Followed.IsValid()) { StopFollowing(); } else { CycleFollow(1); }
 			}
@@ -470,6 +517,7 @@ void AChaosImpactSpectatorPawn::Tick(const float DeltaSeconds)
 		bRoyaleAutoFollow = Followed.IsValid();
 	}
 	UpdateViewSync(Viewer, DeltaSeconds);
+	UpdateWatchedHud();
 	UpdateDevCycle(DeltaSeconds);
 	// Menus (pause, rules, results) keep the keys for themselves.
 	if (Viewer->GetCurrentScreen() != EChaosImpactScreen::Playing)
@@ -497,6 +545,13 @@ void AChaosImpactSpectatorPawn::Tick(const float DeltaSeconds)
 		&& (Viewer->WasInputKeyJustPressed(EKeys::T) || Viewer->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Bottom)))
 	{
 		SetTimeStopped(!IsTimeStopped());
+	}
+	// バトルロイヤル with only CPUs left: B / Enter skips to the results (online: the room's host).
+	if (const AChaosImpactGameState* SkipMatch = GetWorld()->GetGameState<AChaosImpactGameState>();
+		SkipMatch && SkipMatch->CanSkipRoyale(Viewer)
+		&& (Viewer->WasInputKeyJustPressed(EKeys::Enter) || Viewer->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Right)))
+	{
+		Viewer->RequestRoyaleSkip();
 	}
 	if (AChaosImpactCharacter* Target = Followed.Get())
 	{

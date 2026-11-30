@@ -732,7 +732,7 @@ FString ChaosImpactSettings::GetTouchModeKey(const APlayerController* Player)
 
 FString ChaosImpactSettings::GetTouchModeName(const FString& Key)
 {
-	return Key == TEXT("dojo") ? TEXT("訓練場") : Key == TEXT("solo") ? TEXT("ソロモード") : Key == TEXT("tourney") ? TEXT("トーナメント")
+	return Key == TEXT("dojo") ? TEXT("訓練場") : Key == TEXT("solo") ? TEXT("アドベンチャー") : Key == TEXT("tourney") ? TEXT("トーナメント")
 		: Key == TEXT("online") ? TEXT("オンライン") : Key == TEXT("duel") ? TEXT("1対1") : Key == TEXT("vs") ? TEXT("VS")
 		: TEXT("トレーニング");
 }

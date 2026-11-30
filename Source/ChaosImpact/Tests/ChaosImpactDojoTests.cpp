@@ -4,6 +4,8 @@
 #include "ChaosImpactCharacter.h"
 #include "ChaosImpactDojo.h"
 #include "ChaosImpactDojoLessons.h"
+#include "ChaosImpactBallFormComponent.h"
+#include "ChaosImpactNovaParts.h"
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactTrainingTarget.h"
 #include "Engine/Engine.h"
@@ -374,12 +376,66 @@ namespace
 				if (Dojo->GetPhase() == EChaosImpactDojoPhase::Clear || Step >= 6)
 				{
 					Done(TEXT("Rings"));
+					// (No nova parts dropped into the 訓練場's lessons from outside.)
+					int32 Parts = 0;
+					for (TActorIterator<AChaosImpactNovaPart> It(World); It; ++It)
+					{
+						++Parts;
+					}
+					Test->TestEqual(TEXT("No stray nova parts in the dojo"), Parts, 0);
+					Open(TEXT("b_swap"));
+					Step = 0;
 					Stage = 7;
-					NextAt = Now + 0.6;
+					NextAt = Now + 0.8;
 					return false;
 				}
 				const FVector Ring = Dojo->DebugNextRing();
 				Me->SetActorLocation(Ring + FVector(0.0f, 0.0f, 100.0f), false, nullptr, ETeleportType::TeleportPhysics);
+				++Step;
+				NextAt = Now + 0.6;
+				return false;
+			}
+			case 7:
+				// Swapping the two balls while charging a throw counts (2026-11-20 fix).
+				if (Dojo->GetPhase() == EChaosImpactDojoPhase::Clear || Step >= 6)
+				{
+					Me->EndThrowInput();
+					Done(TEXT("Swap while charging"));
+					Open(TEXT("x_prison"));
+					Step = 0;
+					Stage = 8;
+					NextAt = Now + 1.0;
+					return false;
+				}
+				if (!Me->IsChargingThrow() && Me->GetCarriedBallCount() > 0)
+				{
+					Me->BeginThrowInput();
+					NextAt = Now + 0.4;
+					return false;
+				}
+				Me->RequestBallSwap();
+				++Step;
+				NextAt = Now + 0.5;
+				return false;
+			case 8:
+			{
+				// The prison lesson: a CPU trapped counts (the prison worked in training only before).
+				if (Dojo->GetPhase() == EChaosImpactDojoPhase::Clear || Step >= 4)
+				{
+					Done(TEXT("Prison trap"));
+					Stage = 9;
+					NextAt = Now + 0.6;
+					return false;
+				}
+				for (TActorIterator<AChaosImpactCharacter> It(World); It; ++It)
+				{
+					if (*It != Me && !It->IsPlayerControlled() && !It->IsEliminated())
+					{
+						const bool bTrapped = It->GetBallForm()->Capture(Me);
+						UE_LOG(LogTemp, Log, TEXT("Dojo play: prison capture of %s -> %d"), *It->GetName(), bTrapped ? 1 : 0);
+						break;
+					}
+				}
 				++Step;
 				NextAt = Now + 0.6;
 				return false;

@@ -5,6 +5,8 @@
 #include "ChaosImpactBallTypes.h"
 #include "ChaosImpactCharacter.h"
 #include "ChaosImpactParty.h"
+#include "ChaosImpactGameState.h"
+#include "ChaosImpactSuddenDeathZone.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SceneComponent.h"
@@ -233,6 +235,14 @@ void AChaosImpactWarpPad::Tick(const float DeltaSeconds)
 	{
 		return;
 	}
+	// (2026-11-24) ゾンビドッジ / 爆弾ドッジ: no warping (it ran from everything): the pads are put away for the match, on every
+	// machine (each reads the room's rules).
+	if (const AChaosImpactGameState* Match = World->GetGameState<AChaosImpactGameState>();
+		Match && (Match->IsZombieDodge() || Match->IsBombDodge()))
+	{
+		SetAside(true);
+		return;
+	}
 	const double Now = World->GetTimeSeconds();
 	for (auto It = ArrivedAt.CreateIterator(); It; ++It)
 	{
@@ -457,6 +467,22 @@ AChaosImpactWarpPad* AChaosImpactWarpPad::ChooseDestination() const
 			&& !It->IsActorBeingDestroyed() && !It->IsSetAside())
 		{
 			Candidates.Add(*It);
+		}
+	}
+	// バトルロイヤル: not out into the red (while any pad is still inside the area).
+	for (TActorIterator<AChaosImpactSuddenDeathZone> It(GetWorld()); It; ++It)
+	{
+		if (It->IsRoyale())
+		{
+			TArray<AChaosImpactWarpPad*> Inside = Candidates.FilterByPredicate([&It](const AChaosImpactWarpPad* Pad)
+			{
+				return It->IsInside(Pad->GetPlatformCentre());
+			});
+			if (!Inside.IsEmpty())
+			{
+				Candidates = MoveTemp(Inside);
+			}
+			break;
 		}
 	}
 	return Candidates.IsEmpty() ? nullptr : Candidates[FMath::RandRange(0, Candidates.Num() - 1)];

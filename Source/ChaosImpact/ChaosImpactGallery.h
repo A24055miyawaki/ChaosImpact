@@ -119,6 +119,8 @@ private:
 	void FinishDownload(const FString& PostId, FDownload& Download);
 	TArray<UTexture*> PaintTextures(const FString& PostId) const;
 	float DownloadProgress(const FString& PostId) const;
+	/** Its ペイント could not be fetched (no loading mark for it then). */
+	bool IsPaintFailed(const FString& PostId) const;
 	void ShowOn(AChaosImpactCharacterPreview* Stage, const FPost& Post, bool bWithPaint);
 	void RebuildCards();
 	void PumpUpload();

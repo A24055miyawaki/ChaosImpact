@@ -79,6 +79,16 @@ public:
 	/** What happened since the last call: Done (with the name) or Cancelled, once. */
 	EResult ConsumeResult(FString& OutName);
 
+	/**
+	 * スマホコントローラー (2026-11-23): the name entries open now (newest last), and a phone's own keyboard writing the
+	 * whole name and finishing (or leaving).
+	 */
+	static const TArray<FChaosImpactNameEntry*>& GetOpenEntries();
+	const FString& GetTitle() const { return Title; }
+	void SetTextFromPhone(const FString& InText);
+	void FinishFromPhone() { Finish(); }
+	void CancelFromPhone() { Cancel(); }
+
 	/** Works the key under the cursor (writes its letter, changes the page, rubs out, finishes). Tests call it too. */
 	void PressCell();
 	void MoveCursor(int32 Columns, int32 Rows);

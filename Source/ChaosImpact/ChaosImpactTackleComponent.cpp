@@ -36,7 +36,7 @@ AChaosImpactCharacter* UChaosImpactTackleComponent::Player() const { return Cast
 double UChaosImpactTackleComponent::Now() const
 { const auto* GS=GetWorld()?GetWorld()->GetGameState():nullptr; return GS?GS->GetServerWorldTimeSeconds():GetWorld()?GetWorld()->GetTimeSeconds():0; }
 bool UChaosImpactTackleComponent::IsBusy() const
-{ return Now()<GetStunDeadline() || Now()<State.Started+ActiveSeconds+RecoverySeconds; }
+{ return Now()<GetStunDeadline() || Now()<State.Started+ActiveSeconds+RecoverySeconds || Now()<State.WhiffUntil; }
 bool UChaosImpactTackleComponent::IsActive() const { return Now()<State.Started+ActiveSeconds; }
 bool UChaosImpactTackleComponent::CanStart() const
 {
@@ -91,7 +91,7 @@ void UChaosImpactTackleComponent::ServerRequest_Implementation(FVector_NetQuanti
     const FVector Flat=FVector(Direction).GetSafeNormal2D(); if(Flat.IsNearlyZero()) { return; }
     P->RequestCancelThrow(); P->bClickMoveActive=false; P->ClickMovePath.Reset(); P->bPointerMoveHeld=false;
     State.Started=Now(); State.ReadyAt=Now()+FMath::Max(CooldownSeconds,ActiveSeconds+RecoverySeconds);
-    State.Direction=Flat; PreviousLocation=P->GetActorLocation(); bHit=false; bStoppedRush=false; StartHealth=P->GetHealth();
+    State.Direction=Flat; State.WhiffUntil=0; PreviousLocation=P->GetActorLocation(); bHit=false; bStoppedRush=false; StartHealth=P->GetHealth();
     P->Stamina=FMath::Max(0.f,P->Stamina-FMath::Max(0.f,StaminaCost));
     if(P->IsRemotePlayerOnServer()) { P->ClientAddStamina(-FMath::Max(0.f,StaminaCost)); }
     ClientInterrupt(State.StunnedUntil);
@@ -139,15 +139,16 @@ void UChaosImpactTackleComponent::InterruptAndDrop()
 void UChaosImpactTackleComponent::ApplyContact(AChaosImpactCharacter* Victim)
 {
     auto* P=Player(); if(!P || !Victim || bHit) { return; }
-    bHit=true;
+    bHit=true; State.WhiffUntil=0;
     auto* Other=Victim->GetTackle(); Other->ResetAction();
     Other->State.Direction=State.Direction; Other->State.StunnedUntil=Now()+.28;
     if(Victim->IsInBallForm()) { Victim->GetBallForm()->Restore(); }
     Other->InterruptAndDrop();
-    Kick(Victim,FVector(State.Direction)*KnockbackSpeed+FVector(0,0,KnockbackUpwardSpeed));
+    // A tackle sends them flying: 爆弾ドッジ's big knock, and (2026-11-26, the user) in every mode the same.
+    Kick(Victim,FVector(State.Direction)*KnockbackSpeed*2.2f+FVector(0,0,KnockbackUpwardSpeed*1.5f));
     P->OnTackledSomeone(Victim);
     // ルビーラッシュ: a tackle shakes a few rubies loose (a twentieth).
-    if(auto* Mode=GetWorld()->GetAuthGameMode<AChaosImpactGameMode>()) { Mode->NotifyPartyTackle(Victim); }
+    if(auto* Mode=GetWorld()->GetAuthGameMode<AChaosImpactGameMode>()) { Mode->NotifyPartyTackle(Victim, P); }
     UE_LOG(LogChaosImpact,Log,TEXT("Tackle hit: %s on %s"),*P->GetName(),*Victim->GetName());
     Victim->ForceNetUpdate();
     MulticastImpact((P->GetActorLocation()+Victim->GetActorLocation())*.5,State.Direction);
@@ -164,7 +165,7 @@ void UChaosImpactTackleComponent::CheckContact()
     {
         auto* Victim=Cast<AChaosImpactCharacter>(Hit.GetActor());
         // A remote player judges this on their own screen (CheckShownContact there).
-        if(!Victim || Victim==P || Victim->GetBallForm()->IsCaptured() || Victim->IsEliminated() || Victim->IsDashing() || Victim->IsTrainingMenuFrozen()
+        if(!Victim || Victim==P || Victim->GetBallForm()->IsCaptured() || Victim->IsEliminated() || Victim->IsDashing() || Victim->IsTrainingMenuFrozen() || Victim->IsRespawnGuarded()
             || Victim->IsRemotePlayerOnServer() || AChaosImpactGameState::AreTeammates(GetWorld(),P,Victim)) { continue; }
         FHitResult Wall;
         // A trace *channel* named WorldStatic can still hit pawn capsules; restrict object types for walls.
@@ -242,7 +243,7 @@ void UChaosImpactTackleComponent::CheckShownContact()
 bool UChaosImpactTackleComponent::TryApplyReportedContact(AChaosImpactCharacter* Victim,const double Started)
 {
     auto* P=Player();
-    if(!P || !P->HasAuthority() || !IsValid(Victim) || bHit || Started!=State.Started || State.Started<0 || Victim->IsEliminated()
+    if(!P || !P->HasAuthority() || !IsValid(Victim) || bHit || Started!=State.Started || State.Started<0 || Victim->IsEliminated() || Victim->IsRespawnGuarded()
         || AChaosImpactGameState::AreTeammates(GetWorld(),P,Victim)) { return false; }
     // Reaches here a round trip after the tackle reached that screen; the host's copy of the victim trails them too.
     const float RoundTrip=Victim->GetNetworkRoundTripSeconds();
@@ -325,17 +326,19 @@ void UChaosImpactTackleComponent::QueueSimpleDash() { if(!bComboLatched) { Pendi
 void UChaosImpactTackleComponent::ResetInput()
 { PendingDashAt=-1; bComboLatched=false; bThrowEventDown=false; bDashEventDown=false; }
 void UChaosImpactTackleComponent::ResetAction()
-{ State.Started=-100; State.StunnedUntil=0; ClientStunUntil=0; bHit=true; bStoppedRush=true; ResetInput(); }
+{ State.Started=-100; State.StunnedUntil=0; State.WhiffUntil=0; ClientStunUntil=0; bHit=true; bStoppedRush=true; ResetInput(); }
 void UChaosImpactTackleComponent::UpdatePose(float DeltaTime)
 {
     auto* P=Player(); if(!P || !P->ToonCharacter) { return; }
     const float Age=static_cast<float>(Now()-State.Started);
-    const bool Active=Age>=0 && Age<ActiveSeconds+RecoverySeconds && !P->IsEliminated() && !P->IsInBallForm();
+    // (A miss holds the lean longer, a stumble that comes up slowly.)
+    const float EndAge=FMath::Max(ActiveSeconds+RecoverySeconds,static_cast<float>(State.WhiffUntil-State.Started));
+    const bool Active=Age>=0 && Age<EndAge && !P->IsEliminated() && !P->IsInBallForm();
     if(Active)
     {
         P->SetActorRotation(FVector(State.Direction).Rotation());
         if(!bPoseSaved) { SavedPose=P->ToonCharacter->GetRelativeTransform(); bPoseSaved=true; }
-        const float W=FMath::Clamp(Age/.055f,0.f,1.f)*(1-FMath::SmoothStep(ActiveSeconds,ActiveSeconds+RecoverySeconds,Age));
+        const float W=FMath::Clamp(Age/.055f,0.f,1.f)*(1-FMath::SmoothStep(ActiveSeconds,EndAge,Age));
         const FTransform Neutral=SavedPose*P->ToonCharacter->GetAttachParent()->GetComponentTransform();
         const FVector Axis=FVector::CrossProduct(FVector::UpVector,FVector(State.Direction)).GetSafeNormal();
         P->ToonCharacter->SetWorldLocationAndRotation(Neutral.GetLocation()+FVector(State.Direction)*W*10-FVector::UpVector*W*8,
@@ -365,6 +368,14 @@ void UChaosImpactTackleComponent::TickComponent(float Delta,ELevelTick Type,FAct
     {
         bStoppedRush=true;
         if(P->IsLocallyControlled() || P->HasAuthority()) { auto V=P->GetCharacterMovement()->Velocity; V.X=0; V.Y=0; P->GetCharacterMovement()->Velocity=V; }
+        // (2026-11-26, the user) Met no one: a stumble, longer than a hit's recovery (a report from a guest's victim, a
+        // round trip late, still turns it into a hit and takes the stumble back).
+        if(P->HasAuthority() && !bHit && State.Started>=0)
+        {
+            State.WhiffUntil=State.Started+ActiveSeconds+RecoverySeconds+WhiffRecoverySeconds;
+            ChaosImpactSfx::PlayAt(this,EChaosImpactSfx::TackleWhiff,P->GetActorLocation());
+            P->ForceNetUpdate();
+        }
     }
     UpdatePose(Delta);
 }

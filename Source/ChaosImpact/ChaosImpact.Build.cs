@@ -14,6 +14,12 @@ public class ChaosImpact : ModuleRules
 			AdditionalPropertiesForReceipt.Add("AndroidPlugin", System.IO.Path.Combine(ModuleDirectory, "ChaosImpact_UPL.xml"));
 		}
 
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			// ペイントのスタンプ: the computer's own file window.
+			PublicSystemLibraries.Add("comdlg32.lib");
+		}
+
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core",
 			"CoreUObject",
@@ -52,6 +58,12 @@ public class ChaosImpact : ModuleRules
 			"AssetRegistry"
 		});
 
+		// The editor only (2026-11-26): the balls written out as FBX with their materials baked (ChaosImpact.Export.Balls).
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.Add("UnrealEd");
+		}
+
 		// The PlayStation / Switch pads (JoyShockLibrary4Unreal) are Windows only; elsewhere (スマホ版) the game builds without
 		// them (ChaosImpactJoyShock.h).
 		if (Target.Platform == UnrealTargetPlatform.Win64)
@@ -66,6 +78,13 @@ public class ChaosImpact : ModuleRules
 
 		// Keep the supplied logo available through the platform file layer in packaged builds.
 		RuntimeDependencies.Add("$(ProjectDir)/Content/UI/TitleLogoTransparent.png", StagedFileType.UFS);
+		// The title's arrival (2026-11-26): the logo's white shape and its glow.
+		RuntimeDependencies.Add("$(ProjectDir)/Content/UI/TitleLogoWhite.png", StagedFileType.UFS);
+		RuntimeDependencies.Add("$(ProjectDir)/Content/UI/TitleLogoGlow.png", StagedFileType.UFS);
+		// Solo mode's subtitle logo (Scripts/UI/make_solo_subtitle_logo.py), read from file the same way.
+		RuntimeDependencies.Add("$(ProjectDir)/Content/UI/SoloSubtitleLogo.png", StagedFileType.UFS);
+		// The character maker's part pictures (filmed on a PC with -CISaveMyCharaThumbs; a phone cannot film them).
+		RuntimeDependencies.Add("$(ProjectDir)/Content/UI/MyCharaParts/*.png", StagedFileType.UFS);
 		// The stage select's pictures, read as loose files too.
 		RuntimeDependencies.Add("$(ProjectDir)/Content/UI/StageSelect/*.png", StagedFileType.UFS);
 		// Recorded tutorials are loose movies so Windows Media Foundation can open them.

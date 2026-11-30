@@ -1,5 +1,6 @@
 #include "ChaosImpactPresidentBoss.h"
 
+#include "ChaosImpactSoloStages.h"
 #include "AIController.h"
 #include "ChaosImpact.h"
 #include "ChaosImpactBall.h"
@@ -15,6 +16,7 @@
 #include "ChaosImpactSoloRoom.h"
 #include "ChaosImpactWhiteHall.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimSingleNodeInstance.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
@@ -158,6 +160,8 @@ AChaosImpactPresidentBoss::AChaosImpactPresidentBoss()
 void AChaosImpactPresidentBoss::BeginPlay()
 {
 	Super::BeginPlay();
+	// (2026-11-22) Its health by the difficulty (20 at 普通).
+	SetStageMaxHealth(ChaosImpactSolo::GetBossHealth(this, 20.0f));
 	BodyModel = LoadPres<USkeletalMesh>(TEXT("SK_RastBoss"));
 	CarFormModel = LoadPres<USkeletalMesh>(TEXT("SK_RastBoss_CarForm"));
 	SitClip = LoadPres<UAnimSequence>(TEXT("A_RastBoss_Agura"));
@@ -177,6 +181,8 @@ void AChaosImpactPresidentBoss::BeginPlay()
 	BeamEndClip = LoadPres<UAnimSequence>(TEXT("A_RastBoss_Beam_End"));
 	CarStartClip = LoadPres<UAnimSequence>(TEXT("A_RastBoss_CarStart"));
 	CarEndClip = LoadPres<UAnimSequence>(TEXT("A_RastBoss_CarEnd"));
+	CarStartBodyClip = LoadPres<UAnimSequence>(TEXT("A_RastBoss_CarStartBody"));
+	CarEndBodyClip = LoadPres<UAnimSequence>(TEXT("A_RastBoss_CarEndBody"));
 	if (UStaticMesh* CarMesh = LoadPres<UStaticMesh>(TEXT("SM_RastCar")))
 	{
 		Car->SetStaticMesh(CarMesh);
@@ -194,6 +200,34 @@ void AChaosImpactPresidentBoss::BeginPlay()
 		ModelBottom = static_cast<float>(Bounds.Origin.Z - Bounds.BoxExtent.Z);
 		Body->SetRelativeScale3D(FVector(ModelScale));
 		UE_LOG(LogChaosImpact, Log, TEXT("President boss: model %.0f cm tall, scale %.2f"), Tall, ModelScale);
+	}
+	if (CarFormModel)
+	{
+		CarRig = NewObject<USkeletalMeshComponent>(this, TEXT("CarRig"));
+		CarRig->SetupAttachment(Body);
+		CarRig->SetSkeletalMeshAsset(CarFormModel);
+		CarRig->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		CarRig->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+		CarRig->SetVisibility(false);
+		CarRig->bEnableUpdateRateOptimizations = false;
+		CarRig->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		// (Its car is modelled some 55 m off its origin and brought in by its clips: bounds round where it rests would
+		// have it culled where it really is. Wide bounds, so it is always drawn.)
+		CarRig->SetBoundsScale(60.0f);
+		// (Only its bones are used: never drawn.)
+		CarRig->SetHiddenInGame(true);
+		RigCar = NewObject<UStaticMeshComponent>(this, TEXT("RigCar"));
+		RigCar->SetupAttachment(GetRootComponent());
+		RigCar->SetUsingAbsoluteLocation(true);
+		RigCar->SetUsingAbsoluteRotation(true);
+		RigCar->SetUsingAbsoluteScale(true);
+		RigCar->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		RigCar->SetStaticMesh(Car->GetStaticMesh());
+		RigCar->SetMaterial(0, Car->GetMaterial(0));
+		RigCar->SetWorldScale3D(FVector(RigCarScale));
+		RigCar->SetVisibility(false);
+		RigCar->RegisterComponent();
+		CarRig->RegisterComponent();
 	}
 	MeshRest = FVector(0.0f, 0.0f, -PresCapsuleHalfHeight - ModelBottom * ModelScale);
 	FindHands();
@@ -246,6 +280,15 @@ void AChaosImpactPresidentBoss::EndPlay(const EEndPlayReason::Type EndPlayReason
 	if (AChaosImpactFxKit* Kit = Fx.Get())
 	{
 		Kit->Destroy();
+	}
+	// (2026-11-24) Gone unbeaten (the player was knocked out and the room starts over): the hall's red from its power-up
+	// at half health goes out with it (the next President starts the fight at full health, the hall lit as before).
+	if (!bBeaten && EndPlayReason == EEndPlayReason::Destroyed)
+	{
+		if (AChaosImpactWhiteHall* Hall = FindHall())
+		{
+			Hall->SetAlarm(0.0f);
+		}
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -356,6 +399,23 @@ void AChaosImpactPresidentBoss::PlayClip(UAnimSequence* Clip, const bool bLoop, 
 		bPlayingLoop = bLoop;
 	}
 	Body->SetPlayRate(Rate);
+}
+
+void AChaosImpactPresidentBoss::HoldClipEnd(UAnimSequence* Clip)
+{
+	USkeletalMeshComponent* Body = GetMesh();
+	if (!Clip || !Body)
+	{
+		return;
+	}
+	if (PlayingClip != Clip)
+	{
+		Body->PlayAnimation(Clip, false);
+		PlayingClip = Clip;
+		bPlayingLoop = false;
+	}
+	Body->SetPosition(FMath::Max(Clip->GetPlayLength() - 0.01f, 0.0f), false);
+	Body->SetPlayRate(0.0f);
 }
 
 void AChaosImpactPresidentBoss::SetHover(const float Height, const float Seconds)
@@ -607,6 +667,23 @@ void AChaosImpactPresidentBoss::HideHandBalls()
 }
 
 // ---------------------------------------------------------------------------------------------------- Damage
+
+void AChaosImpactPresidentBoss::BeatForMovie()
+{
+	if (bBeaten)
+	{
+		return;
+	}
+	bDormant = false;
+	bSceneHold = false;
+	bFullPower = true;
+	bSceneDefeat = true;
+	if (Move == EChaosImpactPresidentMove::PowerUp)
+	{
+		AbortMove();
+	}
+	TakeDamage(MaxHealth * 4.0f, FDamageEvent(), nullptr, nullptr);
+}
 
 float AChaosImpactPresidentBoss::TakeDamage(const float DamageAmount, const FDamageEvent& DamageEvent, AController* EventInstigator,
 	AActor* DamageCauser)
@@ -955,21 +1032,15 @@ void AChaosImpactPresidentBoss::BeginMove(const EChaosImpactPresidentMove NewMov
 	{
 	case EChaosImpactPresidentMove::Throws:
 	{
-		// Six kinds, every one different, one from each hand in turn (right and left alternating, top to bottom). (Only kinds
-		// that can be thrown down in an arc: a thunder or beam ball always flies level, over the head from its hands' height.)
-		ThrowKinds = {EChaosImpactBallType::Fire, EChaosImpactBallType::Ice, EChaosImpactBallType::Normal, EChaosImpactBallType::Black,
-			EChaosImpactBallType::Smoke, EChaosImpactBallType::Snow, EChaosImpactBallType::Simae};
-		if (bHarmless)
-		{
-			// (Tests: none of the kinds that hurt on their own, lying about or chasing.)
-			ThrowKinds = {EChaosImpactBallType::Ice, EChaosImpactBallType::Normal, EChaosImpactBallType::Smoke, EChaosImpactBallType::Normal,
-				EChaosImpactBallType::Snow, EChaosImpactBallType::Normal};
-		}
-		for (int32 Index = ThrowKinds.Num() - 1; Index > 0; --Index)
-		{
-			ThrowKinds.Swap(Index, FMath::RandRange(0, Index));
-		}
-		ThrowKinds.SetNum(6);
+		// Six balls, one from each hand in turn (right and left alternating, top to bottom), always in the same order (the
+		// user, 2026-11-22: learnable; no thunder): plain, fire, snow, plain, beam, barrier. (A beam flies level: it is let
+		// go low, see ThrowFrom; a snowball rolls along the floor.)
+		ThrowKinds = bHarmless
+			// (Tests: none of the kinds that hurt on their own or stand in the way.)
+			? TArray<EChaosImpactBallType>{EChaosImpactBallType::Normal, EChaosImpactBallType::Snow, EChaosImpactBallType::Normal,
+				EChaosImpactBallType::Beam, EChaosImpactBallType::Normal, EChaosImpactBallType::Snow}
+			: TArray<EChaosImpactBallType>{EChaosImpactBallType::Normal, EChaosImpactBallType::Fire, EChaosImpactBallType::Snow,
+				EChaosImpactBallType::Normal, EChaosImpactBallType::Beam, EChaosImpactBallType::Barrier};
 		ArmOrder = {0, 3, 1, 4, 2, 5};
 		for (int32 Index = 0; Index < 6; ++Index)
 		{
@@ -980,7 +1051,8 @@ void AChaosImpactPresidentBoss::BeginMove(const EChaosImpactPresidentMove NewMov
 	}
 	case EChaosImpactPresidentMove::Beam:
 		SetHover(40.0f, 0.4f);
-		PlayClip(BeamStartClip, false, 1.0f);
+		// (Its belly opening, played through over the warning: open as the beam comes.)
+		PlayClip(BeamStartClip, false, BeamStartClip ? FMath::Max(BeamStartClip->GetPlayLength() / BeamWarnSeconds, 0.1f) * Tempo() : 1.0f);
 		ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PresHatch, GetActorLocation());
 		break;
 	case EChaosImpactPresidentMove::Car:
@@ -1110,18 +1182,61 @@ void AChaosImpactPresidentBoss::ThrowFrom(const int32 Arm)
 	const float Reach = FMath::Max(static_cast<float>(Flat.Size()), 100.0f);
 	const FVector Dir = Flat.GetSafeNormal().IsNearlyZero() ? GetActorForwardVector() : Flat.GetSafeNormal();
 	const float Speed = ThrowSpeed * (bFullPower ? 1.12f : 1.0f);
-	const FTransform At(Dir.Rotation(), From + Dir * 40.0f);
+	// Thunder and beam always fly level: from its hand a bolt of their colour comes down to the floor in front of it, and
+	// they set off from there at the player's height.
+	const bool bLevel = Type == EChaosImpactBallType::Thunder || Type == EChaosImpactBallType::Beam;
+	FVector Start = From + Dir * 40.0f;
+	if (bLevel)
+	{
+		Start = GetActorLocation() + Dir * (GetCapsuleComponent()->GetScaledCapsuleRadius() + 140.0f);
+		Start.Z = Target ? Target->GetActorLocation().Z : GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 90.0f;
+		if (AChaosImpactFxKit* Kit = GetFx())
+		{
+			const FLinearColor Color = ChaosImpactBallTypes::GetColor(Type);
+			const FVector Down = Start - From;
+			FChaosImpactFxPiece Bolt;
+			Bolt.Look = EChaosImpactFxLook::Streak;
+			Bolt.Location = (From + Start) * 0.5f - Kit->GetActorLocation();
+			Bolt.Velocity = Down.GetSafeNormal() * 10.0f;
+			Bolt.Life = 0.25f;
+			Bolt.SizeFrom = static_cast<float>(Down.Size());
+			Bolt.SizeTo = static_cast<float>(Down.Size()) * 0.6f;
+			Bolt.Width = 22.0f;
+			Bolt.Color = Color;
+			Bolt.CoreColor = FLinearColor::White;
+			Bolt.Intensity = 4.0f;
+			Kit->Add(Bolt);
+			FChaosImpactFxPiece Spark;
+			Spark.Location = Start - Kit->GetActorLocation();
+			Spark.Life = 0.22f;
+			Spark.SizeFrom = 200.0f;
+			Spark.SizeTo = 60.0f;
+			Spark.Color = Color;
+			Spark.CoreColor = FLinearColor::White;
+			Spark.Intensity = 3.0f;
+			Kit->Add(Spark);
+		}
+	}
+	const FVector LevelWay = Target ? (Aim - Start).GetSafeNormal2D() : Dir;
+	const FTransform At((bLevel ? LevelWay : Dir).Rotation(), Start);
 	AChaosImpactBall* Ball = World->SpawnActorDeferred<AChaosImpactBall>(AChaosImpactBall::StaticClass(), At, this, this,
 		ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
 	if (Ball)
 	{
 		Ball->SetBallType(Type);
 		Ball->FinishSpawning(At);
-		const float Time = FMath::Max((Reach - 40.0f) / Speed, 0.2f);
-		const float Gravity = FMath::Abs(World->GetGravityZ()) * Ball->GetFlightGravityScale();
-		const float Drop = static_cast<float>(Aim.Z - At.GetLocation().Z);
-		const float Rise = (Drop + 0.5f * Gravity * Time * Time) / Time;
-		Ball->Launch(Dir, Speed, EChaosImpactBallFlightMode::Arc, Rise);
+		if (bLevel)
+		{
+			Ball->Launch(LevelWay.IsNearlyZero() ? Dir : LevelWay, Speed, EChaosImpactBallFlightMode::Straight, 0.0f);
+		}
+		else
+		{
+			const float Time = FMath::Max((Reach - 40.0f) / Speed, 0.2f);
+			const float Gravity = FMath::Abs(World->GetGravityZ()) * Ball->GetFlightGravityScale();
+			const float Drop = static_cast<float>(Aim.Z - At.GetLocation().Z);
+			const float Rise = (Drop + 0.5f * Gravity * Time * Time) / Time;
+			Ball->Launch(Dir, Speed, EChaosImpactBallFlightMode::Arc, Rise);
+		}
 	}
 	ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PresThrow, From);
 	if (AChaosImpactFxKit* Kit = GetFx())
@@ -1240,7 +1355,15 @@ void AChaosImpactPresidentBoss::TickBeam(const float DeltaSeconds)
 				Lane->Finish();
 			}
 			Warning.Reset();
-			PlayClip(BeamFireClip ? BeamFireClip.Get() : BeamStartClip.Get(), BeamFireClip != nullptr, BeamFireClip ? 1.0f : 0.0f);
+			// Firing: the belly held open (the opening's last frame; or a firing clip of its own, if one is made).
+			if (BeamFireClip)
+			{
+				PlayClip(BeamFireClip, true, 1.0f);
+			}
+			else
+			{
+				HoldClipEnd(BeamStartClip);
+			}
 			ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PresBeamFire, GetActorLocation());
 			ShakeNearby(GetActorLocation(), 5000.0f, 0.5f, BeamFireSeconds);
 		}
@@ -1277,12 +1400,12 @@ void AChaosImpactPresidentBoss::TickBeam(const float DeltaSeconds)
 			MoveStage = 2;
 			MoveTime = 0.0f;
 			UpdateBeamLook(0.0f);
-			PlayClip(BeamEndClip, false, 1.0f);
+			PlayClip(BeamEndClip, false, BeamEndClip ? FMath::Max(BeamEndClip->GetPlayLength() / BeamCloseSeconds, 0.1f) : 1.0f);
 			ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PresBeamEnd, GetActorLocation());
 		}
 		return;
 	}
-	if (MoveTime >= 1.1f)
+	if (MoveTime >= BeamCloseSeconds)
 	{
 		EndMove(1.8f);
 	}
@@ -1292,16 +1415,74 @@ void AChaosImpactPresidentBoss::TickBeam(const float DeltaSeconds)
 
 void AChaosImpactPresidentBoss::SetCarForm(const bool bCar)
 {
+	// (2026-11-20) The boss's own body stays (the car form's model is the car alone): its car rig comes beside it.
 	USkeletalMeshComponent* Body = GetMesh();
-	USkeletalMesh* Want = bCar && CarFormModel ? CarFormModel.Get() : BodyModel.Get();
-	if (Want && Body->GetSkeletalMeshAsset() != Want)
+	if (BodyModel && Body->GetSkeletalMeshAsset() != BodyModel)
 	{
-		Body->SetSkeletalMeshAsset(Want);
+		Body->SetSkeletalMeshAsset(BodyModel);
 		PlayingClip = nullptr;
-		if (!bCar)
+	}
+	if (!bCar)
+	{
+		SetRigActive(false);
+		PlayClip(SitClip, true, 1.0f);
+	}
+}
+
+void AChaosImpactPresidentBoss::SetRigActive(const bool bActive)
+{
+	bRigActive = bActive && CarRig && RigCar;
+	if (CarRig)
+	{
+		CarRig->SetVisibility(bRigActive);
+		if (!bRigActive)
 		{
-			PlayClip(SitClip, true, 1.0f);
+			CarRig->Stop();
 		}
+	}
+	if (RigCar)
+	{
+		RigCar->SetVisibility(bRigActive);
+	}
+	if (bRigActive)
+	{
+		RigCarLast = CarRig->GetBoneLocation(TEXT("car10"));
+		RigCarYaw = GetActorRotation().Yaw;
+		UpdateRigCar();
+	}
+}
+
+void AChaosImpactPresidentBoss::UpdateRigCar()
+{
+	if (!bRigActive || !CarRig || !RigCar)
+	{
+		return;
+	}
+	// On the floor where the rig's car10 is now, facing the way it is going.
+	FVector At = CarRig->GetBoneLocation(TEXT("car10"));
+	At.Z = GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 3.0f;
+	const FVector Moved = (At - RigCarLast) * FVector(1.0f, 1.0f, 0.0f);
+	if (Moved.SizeSquared() > 4.0f)
+	{
+		RigCarYaw = Moved.Rotation().Yaw;
+	}
+	RigCarLast = At;
+	RigCar->SetWorldLocationAndRotation(At, FRotator(0.0f, RigCarYaw, 0.0f));
+}
+
+void AChaosImpactPresidentBoss::PlayCarChange(UAnimSequence* BodyClip, UAnimSequence* RigClip, const float Seconds)
+{
+	if (BodyClip)
+	{
+		PlayClip(BodyClip, false, FMath::Max(BodyClip->GetPlayLength() / Seconds, 0.1f));
+	}
+	if (CarRig && RigClip)
+	{
+		CarRig->PlayAnimation(RigClip, false);
+		CarRig->SetPlayRate(FMath::Max(RigClip->GetPlayLength() / Seconds, 0.1f));
+		CarRig->TickAnimation(0.0f, false);
+		CarRig->RefreshBoneTransforms();
+		SetRigActive(true);
 	}
 }
 
@@ -1343,6 +1524,7 @@ void AChaosImpactPresidentBoss::TickCar(const float DeltaSeconds)
 	FVector Extent;
 	GetArena(Center, Extent);
 	AChaosImpactCharacter* Target = MoveTarget.Get();
+	UpdateRigCar();
 	// The cars come down the hall (from the throne's end toward the doors), the player dodging to the side.
 	const FVector Down(-1.0f, 0.0f, 0.0f);
 	const float TopX = Center.X + Extent.X + 500.0f;
@@ -1355,23 +1537,30 @@ void AChaosImpactPresidentBoss::TickCar(const float DeltaSeconds)
 		{
 			SetHover(0.0f, 0.3f);
 			SetCarForm(true);
-			const float Length = CarStartClip ? CarStartClip->GetPlayLength() : 1.0f;
-			PlayClip(CarStartClip, false, FMath::Max(Length / 1.4f, 0.1f));
+			PlayCarChange(CarStartBodyClip, CarStartClip, CarChangeSeconds);
 			ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PresCarTransform, GetActorLocation());
 			if (Target)
 			{
 				Target->SetStageOverheadView(true, Center, FMath::Max(Extent.X, Extent.Y) + 250.0f);
 			}
 		}
-		if (MoveTime >= 1.4f)
+		const float ChangeRate = HasCarRig() ? FMath::Max(CarStartClip->GetPlayLength() / CarChangeSeconds, 0.1f) : 1.0f;
+		if (HasCarRig() && GetMesh()->IsVisible() && MoveTime * ChangeRate >= CarInAt)
 		{
-			// Off it drives, up the hall and out of sight.
+			// In the car: the body goes (it rides in the car rig's car from here).
+			GetMesh()->SetVisibility(false);
+			SetActorEnableCollision(false);
+		}
+		if (HasCarRig() ? MoveTime * ChangeRate >= FMath::Min(CarGoneAt, CarStartClip->GetPlayLength()) : MoveTime >= CarChangeSeconds)
+		{
+			// Off it drives, up the hall and out of sight (the car rig's own drive off, or the run car's).
 			MoveStage = 1;
 			MoveTime = 0.0f;
 			GetMesh()->SetVisibility(false);
+			SetRigActive(false);
 			SetActorEnableCollision(false);
-			Car->SetVisibility(true);
-			CarLights->SetIntensity(9000.0f);
+			Car->SetVisibility(!HasCarRig());
+			CarLights->SetIntensity(HasCarRig() ? 0.0f : 9000.0f);
 			CarStart = GetActorLocation();
 			CarEnd = FVector(TopX, GetActorLocation().Y, GetActorLocation().Z);
 			PlaceCar(Car, CarStart, -Down);
@@ -1544,13 +1733,27 @@ void AChaosImpactPresidentBoss::TickCar(const float DeltaSeconds)
 			MoveTime = 0.0f;
 			CarStart = FVector(TopX, Center.Y, GetActorLocation().Z);
 			CarComeBack = ArenaPoint(FVector(Center.X + Extent.X * 0.45f, Center.Y + FMath::FRandRange(-600.0f, 600.0f), 0.0f), 500.0f);
-			Car->SetVisibility(true);
-			CarLights->SetIntensity(9000.0f);
+			Car->SetVisibility(!HasCarRig());
+			CarLights->SetIntensity(HasCarRig() ? 0.0f : 9000.0f);
 		}
 		break;
 	}
 	case 3:
 	{
+		if (HasCarRig())
+		{
+			// The car rig's change back from its start: the car (it inside) drives in, stops, out it gets, the car goes.
+			MoveStage = 4;
+			MoveTime = 0.0f;
+			SetActorLocation(FVector(CarComeBack.X, CarComeBack.Y, GetActorLocation().Z), false, nullptr, ETeleportType::TeleportPhysics);
+			SetActorRotation(FRotator(0.0f, 180.0f, 0.0f));
+			Car->SetVisibility(false);
+			CarLights->SetIntensity(0.0f);
+			GetMesh()->SetVisibility(false);
+			PlayCarChange(CarEndBodyClip, CarEndClip, CarBackSeconds);
+			ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PresCarRev, GetActorLocation(), 0.7f);
+			break;
+		}
 		const float U = FMath::Clamp(MoveTime / 0.8f, 0.0f, 1.0f);
 		const float Eased = 1.0f - FMath::Square(1.0f - U);
 		const FVector Way = (CarComeBack - CarStart).GetSafeNormal2D();
@@ -1565,14 +1768,21 @@ void AChaosImpactPresidentBoss::TickCar(const float DeltaSeconds)
 			CarLights->SetIntensity(0.0f);
 			GetMesh()->SetVisibility(true);
 			SetActorEnableCollision(true);
-			const float Length = CarEndClip ? CarEndClip->GetPlayLength() : 1.0f;
-			PlayClip(CarEndClip, false, FMath::Max(Length / 1.2f, 0.1f));
+			PlayCarChange(CarEndBodyClip, CarEndClip, CarBackSeconds);
 			ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PresCarTransform, GetActorLocation(), 0.8f, 1.1f);
 		}
 		break;
 	}
 	default:
-		if (MoveTime >= 1.25f)
+		if (HasCarRig() && !GetMesh()->IsVisible()
+			&& MoveTime * FMath::Max(CarEndClip->GetPlayLength() / CarBackSeconds, 0.1f) >= CarStoppedAt)
+		{
+			// The car has stopped: out it gets.
+			GetMesh()->SetVisibility(true);
+			SetActorEnableCollision(true);
+			ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PresCarTransform, GetActorLocation(), 0.8f, 1.1f);
+		}
+		if (MoveTime >= CarBackSeconds + 0.05f)
 		{
 			if (Target)
 			{

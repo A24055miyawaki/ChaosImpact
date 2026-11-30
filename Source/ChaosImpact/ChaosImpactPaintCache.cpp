@@ -2,6 +2,8 @@
 
 #include "ChaosImpactBodyPaint.h"
 #include "ChaosImpactCustomColour.h"
+#include "ChaosImpactCharacterRoster.h"
+#include "ChaosImpactMyChara.h"
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
@@ -29,6 +31,11 @@ int32 UChaosImpactPaintCache::Register(const TArray<FChaosImpactPaintLayerData>&
 
 int32 UChaosImpactPaintCache::RegisterPreset(const int32 Character, const int32 Slot)
 {
+	if (ChaosImpactRoster::IsMyChara(Character))
+	{
+		// マイキャラ: which of the ten (its paint is kept with its look).
+		return Slot >= 0 ? Register(ChaosImpactMyChara::GetSavedLook(Slot).Paint) : 0;
+	}
 	const UChaosImpactColourSubsystem* Colours = UChaosImpactColourSubsystem::Get(this);
 	return Colours && Slot >= 0 ? Register(Colours->GetPresetPaint(Character, Slot)) : 0;
 }

@@ -79,6 +79,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Chaos Impact|Solo Room", meta=(DisplayName="Boss Waits From Start (ボスを最初から置く)"))
 	bool bBossWaitsFromStart = false;
 
+	/**
+	 * ソロ (2026-11-22): who the minions look like (a roster index: 4 アントキッズ, 2 ドッジ妖精, 10 マグ・カープ...). -1:
+	 * solo mode's own foot soldier, the Robo.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Chaos Impact|Solo Room", meta=(DisplayName="Minion Look (雑魚の見た目)"))
+	int32 MinionLook = INDEX_NONE;
+
+	/** Who the boss looks like (a roster index), -1 as before. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Chaos Impact|Solo Room", meta=(DisplayName="Boss Look (ボスの見た目)"))
+	int32 BossLook = INDEX_NONE;
+
+	/** The minions dodge every ball they see coming (the dodge fairies). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Chaos Impact|Solo Room", meta=(DisplayName="Nimble Minions (よけまくる雑魚)"))
+	bool bNimbleMinions = false;
+
+	/** A stage of waves (the arena, the avenue): the stage's minion count times this, and this many more at once. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Chaos Impact|Solo Room", meta=(DisplayName="Wave Scale (雑魚の数の倍率)", ClampMin="0.25"))
+	float WaveScale = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Chaos Impact|Solo Room", meta=(DisplayName="More At Once (同時に出る数の追加)", ClampMin="0"))
+	int32 MoreAtOnce = 0;
+
 	/** Where the minions appear (Target Points or any actors), in turn. None: anywhere in the Room Area. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Chaos Impact|Solo Room", meta=(DisplayName="Spawn Points (雑魚の出現位置)"))
 	TArray<TObjectPtr<AActor>> SpawnPoints;
@@ -180,6 +202,8 @@ public:
 	/** The boss being fought (in its fight), and whether this room has one. */
 	AChaosImpactCharacter* GetBoss() const { return Boss.Get(); }
 	bool HasBoss() const { return bSpawnBoss; }
+	/** ムービーモード: the boss's arrival as seen already (straight to the fight, so to what follows it). */
+	void SetBossSceneSeen(const bool bSeen) { bBossSceneSeen = bSeen; }
 	/** How many come in at once (the rest step in as those go down). */
 	int32 GetFirstWaveCount() const { return FMath::Min(PlannedMinions, MaxAliveMinions); }
 

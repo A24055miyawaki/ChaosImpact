@@ -83,6 +83,15 @@ private:
 
 	// ---- Painting ----
 	void PaintBracket(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float Alpha) const;
+	/** リーグ戦 in place of the bracket: the 星取表 (everyone against everyone, best first) and the 節's matches beside it. */
+	void PaintLeague(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float Alpha) const;
+	/** リーグ戦: the 節 whose matches are listed (the one being played; the first before; the last after). */
+	int32 GetLeagueShownRound() const;
+	/** リーグ戦: the table's box, and one of the listed matches' (Row: its place in the list). */
+	FBox2D LeagueTableRect() const;
+	FBox2D LeagueListRect(int32 Row) const;
+	/** The name of what is being played: トーナメント / リーグ戦. */
+	FString GetEventName() const;
 	void PaintCard(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, const FVector2D& At, int32 Entrant,
 		int32 MatchIndex, int32 Side, float Alpha, float Scale = 1.0f) const;
 	void PaintChampion(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float Alpha) const;

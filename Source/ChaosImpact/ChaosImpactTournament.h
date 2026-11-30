@@ -21,6 +21,10 @@ class APlayerState;
  *    played.
  * A round starts once every match of the one before is over. Leaving (or losing the connection) loses the match
  * being played and any still to come; someone who comes into the room during a tournament can only watch.
+ *
+ * リーグ戦 (Settings.bLeague, 2026-11-23): the same, but everyone plays everyone once (round robin). A "round" is a 節:
+ * everyone plays at most one match in it (with an odd number, one sits it out each 節). Nobody goes out; at the end the
+ * standings decide the places (wins, then rounds won minus lost, then rounds won, then the match between the two).
  */
 
 UENUM()
@@ -90,6 +94,22 @@ struct FChaosImpactTournamentSettings
 	UPROPERTY() bool bPlacementMatches = false;
 	/** The 1v1 stage every match is played on (ChaosImpactMatch::GetDuelStageName), or -1: each match on one at random. */
 	UPROPERTY() int32 Stage = -1;
+	/** リーグ戦: everyone plays everyone once, the standings decide the places (no 順位決定戦). */
+	UPROPERTY() bool bLeague = false;
+};
+
+/** One line of a リーグ戦's standings (worked out from the matches played; not replicated itself). */
+struct FChaosImpactLeagueRow
+{
+	int32 Entrant = INDEX_NONE;
+	int32 Played = 0;
+	int32 Wins = 0;
+	int32 Losses = 0;
+	int32 RoundsFor = 0;
+	int32 RoundsAgainst = 0;
+	/** The place as things stand (shared when nothing tells two apart). */
+	int32 Place = 0;
+	int32 RoundDiff() const { return RoundsFor - RoundsAgainst; }
 };
 
 USTRUCT()
@@ -191,7 +211,9 @@ struct FChaosImpactTournamentState
 	UPROPERTY() int32 AskingMatch = INDEX_NONE;
 
 	bool IsSimultaneous() const { return Settings.Mode == EChaosImpactTournamentMode::Simultaneous; }
-	int32 MatchesInRound(const int32 InRound) const { return BracketSize >> FMath::Clamp(InRound, 1, 6); }
+	bool IsLeague() const { return Settings.bLeague; }
+	/** (A リーグ戦's 節: every pair that can be made, one left over with an odd number.) */
+	int32 MatchesInRound(const int32 InRound) const { return IsLeague() ? Entrants.Num() / 2 : BracketSize >> FMath::Clamp(InRound, 1, 6); }
 	/** Index into Matches of a round's match (INDEX_NONE past the bracket). */
 	int32 MatchIndex(int32 InRound, int32 Slot) const;
 	/** The entrant's match in a round (INDEX_NONE if they are not in it). */
@@ -208,12 +230,16 @@ struct FChaosImpactTournamentState
 	/** The part deciding these places (INDEX_NONE when there is none). */
 	int32 FindGroup(int32 TopPlace, int32 Size) const;
 	bool IsEntrantOut(int32 Entrant) const;
+	/** リーグ戦: the match between two entrants (INDEX_NONE: none). */
+	int32 FindLeagueMatch(int32 A, int32 B) const;
 };
 
 namespace ChaosImpactTournament
 {
 	inline constexpr int32 MinEntrants = 2;
 	inline constexpr int32 MaxEntrants = 32;
+	/** リーグ戦: at most this many (everyone plays everyone: 8 is seven 節, 28 matches). */
+	inline constexpr int32 LeagueMaxEntrants = 8;
 	/** How far apart the arenas stand (and the practice areas). */
 	inline constexpr float ArenaSpacing = 9000.0f;
 	inline constexpr float PracticeSpacing = 11000.0f;
@@ -248,4 +274,6 @@ namespace ChaosImpactTournament
 	int32 PlaceForLoss(int32 Rounds, int32 InRound);
 	/** Two CPUs, decided without playing: the stronger one more often, by rounds won like a played match. */
 	void DecideCPUMatch(FChaosImpactTournamentState& State, int32 MatchIndex, FRandomStream& Random);
+	/** リーグ戦: the standings as things stand, best first (wins, rounds won minus lost, rounds won, the match between two). */
+	TArray<FChaosImpactLeagueRow> GetLeagueStandings(const FChaosImpactTournamentState& State);
 }

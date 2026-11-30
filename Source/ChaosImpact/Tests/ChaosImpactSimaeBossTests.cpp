@@ -27,8 +27,8 @@
 namespace
 {
 	/**
-	 * Solo stage 8 with its boss, played through in the real level
-	 * (-Map /Game/ChaosImpact/solo/Lvl_Solo_08_SnowForest?CISolo=1?CIStage=8?CITargets=0?CICPUCount=0):
+	 * Solo stage 10 (2-5, the level still named 08) with its boss, played through in the real level
+	 * (-Map /Game/ChaosImpact/solo/Lvl_Solo_08_SnowForest?CISolo=1?CIStage=10?CITargets=0?CICPUCount=0):
 	 * the shima-enaga stands in the clearing from the start, asleep and unhurt; it wakes as the player comes in; each of
 	 * its moves is set off in turn (the slam leaves the player without their balls); at half health it powers up into
 	 * the full-power model with its aura; knocked out, the room is cleared. Its attacks are made harmless so the player

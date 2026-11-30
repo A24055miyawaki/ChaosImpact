@@ -1,4 +1,8 @@
 ﻿#include "ChaosImpactMenuWidget.h"
+#include "ChaosImpactLoadingScreen.h"
+#include "ChaosImpactTitleIntro.h"
+#include "ChaosImpactTitleDemo.h"
+#include "ChaosImpactMusic.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "ChaosImpactTouchLayoutEditor.h"
 #include "ChaosImpactParty.h"
@@ -19,9 +23,15 @@
 #include "ChaosImpactCharacterSelect.h"
 #include "ChaosImpact.h"
 #include "ChaosImpactColourEdit.h"
+#include "ChaosImpactMyCharaMaker.h"
 #include "ChaosImpactPaintStudio.h"
 #include "ChaosImpactGallery.h"
 #include "ChaosImpactRecordBoards.h"
+#include "ChaosImpactCollectionBoard.h"
+#include "ChaosImpactMovies.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactProfileCard.h"
+#include "ChaosImpactCollectionPaint.h"
 #include "ChaosImpactDojoMenu.h"
 #include "ChaosImpactModeMenu.h"
 #include "ChaosImpactDojoLessons.h"
@@ -55,6 +65,7 @@
 #include "Misc/Paths.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
+#include "ChaosImpactPhonePad.h"
 
 namespace
 {
@@ -73,14 +84,15 @@ namespace
 	using ChaosImpactPaint::MakeSkewed;
 	using ChaosImpactPaint::ETextAlign;
 
-	// The rules screen's list of kinds: four rows of tiles (バトル / バトルロイヤル / そのほか / パーティ).
-	constexpr int32 ModePickerRows = 4;
-	constexpr float ModePickerTop = 206.0f;
-	constexpr float ModePickerStep = 124.0f;
-	constexpr float ModePickerTile = 112.0f;
+	// The rules screen's list of kinds: five rows of tiles (バトル / バトルロイヤル / そのほか / パーティ / 大会).
+	// (2026-11-23: 大会 = トーナメント and リーグ戦, under the others; the rows a little closer so the five stay above もどる.)
+	constexpr int32 ModePickerRows = 5;
+	constexpr float ModePickerTop = 200.0f;
+	constexpr float ModePickerStep = 103.0f;
+	constexpr float ModePickerTile = 93.0f;
 	FLinearColor ModePickerRowColor(const int32 Row)
 	{
-		return Row == 0 ? Fire : Row == 1 ? Gold : Row == 2 ? Violet : FLinearColor(1.0f, 0.18f, 0.42f, 1.0f);
+		return Row == 0 ? Fire : Row == 1 ? Gold : Row == 2 ? Violet : Row == 3 ? FLinearColor(1.0f, 0.18f, 0.42f, 1.0f) : FLinearColor(0.3f, 0.9f, 0.55f, 1.0f);
 	}
 
 	bool IsMenuKeyAllowed(const UChaosImpactMenuWidget* Widget, const FKey Key)
@@ -170,10 +182,19 @@ namespace
 	// Drawing and pointer hit testing both use this design space: 1600 x 900, or 900 x 1600 on a phone held upright
 	// (スマホ版, for the screens laid out that way: UChaosImpactMenuWidget::HasPortraitLayout).
 	FVector2D GMenuCanvas(1600.0, 900.0);
+	/** マイルーム's コレクション on an upright screen: its 1600 x 900 page scaled to the 900 width, in the middle. */
+	constexpr float CollectionUprightScale = 900.0f / 1600.0f;
+	constexpr float CollectionUprightTop = (1600.0f - 900.0f * 900.0f / 1600.0f) * 0.5f;
 
 	bool IsPortraitCanvas()
 	{
 		return GMenuCanvas.Y > GMenuCanvas.X;
+	}
+
+	/** A design point as the コレクション's page sees it (the same, unless upright). */
+	FVector2D ToCollectionPoint(const FVector2D& DesignPoint)
+	{
+		return GMenuCanvas.Y > GMenuCanvas.X ? (DesignPoint - FVector2D(0.0, CollectionUprightTop)) / CollectionUprightScale : DesignPoint;
 	}
 
 	/** A part of a landscape page drawn somewhere else on an upright one: its point From lands on To, sized by Scale. */
@@ -355,7 +376,7 @@ namespace
 
 	/** Deep navy field split by a blue slab on the left and a red slab on the right. */
 	void PaintBackdrop(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer,
-		const float Time, const FSlateBrush* Demo = nullptr, const float DemoAlpha = 0.0f)
+		const float Time, const FSlateBrush* Demo = nullptr, const float DemoAlpha = 0.0f, const float Open = 1.0f)
 	{
 		const FMenuPainter Flat{Design, Elements, Layer};
 		if (IsPortraitCanvas())
@@ -404,18 +425,37 @@ namespace
 		}
 
 		const FGeometry Slant = MakeSkewed(Design, 0.0f, 0.0f, 1600.0f, 900.0f, -0.36f);
-		const FMenuPainter S{Slant, Elements, Layer};
-		S.Box(-2000.0f, -40.0f, 2280.0f, 980.0f, FLinearColor(0.0f, 0.10f, 0.40f, 0.62f));
-		S.Box(280.0f, -40.0f, 11.0f, 980.0f, WithAlpha(Ice, 0.9f));
-		S.Box(305.0f, -40.0f, 3.0f, 980.0f, WithAlpha(Ice, 0.35f));
-		S.Box(1340.0f, -40.0f, 2000.0f, 980.0f, FLinearColor(0.40f, 0.0f, 0.03f, 0.62f));
-		S.Box(1329.0f, -40.0f, 11.0f, 980.0f, WithAlpha(Fire, 0.9f));
-		S.Box(1312.0f, -40.0f, 3.0f, 980.0f, WithAlpha(Fire, 0.35f));
+		// (2026-11-26, the title's arrival: Open below 1 the dark is still parting from the middle, and the slabs are running
+		// in from the sides over it. The dark a layer over the demo and the slabs one more over the dark: in one layer the
+		// pictures and the boxes are not drawn in a sure order.)
+		const FMenuPainter S{Slant, Elements, Open < 1.0f ? Layer + 2 : Layer};
+		if (Open < 1.0f)
+		{
+			const FMenuPainter Dark{Slant, Elements, Layer + 1};
+			const float Part = Open * 1100.0f;
+			Dark.Box(-2400.0f, -40.0f, 2400.0f + 810.0f - Part, 980.0f, Ink);
+			Dark.Box(810.0f + Part, -40.0f, 3200.0f, 980.0f, Ink);
+			// Their parting edges lit, blue and red (only once they part).
+			if (Open > 0.0f)
+			{
+				Dark.Box(810.0f - Part - 6.0f, -40.0f, 6.0f, 980.0f, WithAlpha(Ice, 0.9f * (1.0f - Open)));
+				Dark.Box(810.0f + Part, -40.0f, 6.0f, 980.0f, WithAlpha(Fire, 0.9f * (1.0f - Open)));
+			}
+		}
+		const float BlueIn = -(1.0f - Open) * 1500.0f;
+		const float RedIn = (1.0f - Open) * 1500.0f;
+		S.Box(-2000.0f + BlueIn, -40.0f, 2280.0f, 980.0f, FLinearColor(0.0f, 0.10f, 0.40f, 0.62f));
+		S.Box(280.0f + BlueIn, -40.0f, 11.0f, 980.0f, WithAlpha(Ice, 0.9f));
+		S.Box(305.0f + BlueIn, -40.0f, 3.0f, 980.0f, WithAlpha(Ice, 0.35f));
+		S.Box(1340.0f + RedIn, -40.0f, 2000.0f, 980.0f, FLinearColor(0.40f, 0.0f, 0.03f, 0.62f));
+		S.Box(1329.0f + RedIn, -40.0f, 11.0f, 980.0f, WithAlpha(Fire, 0.9f));
+		S.Box(1312.0f + RedIn, -40.0f, 3.0f, 980.0f, WithAlpha(Fire, 0.35f));
 		for (int32 Stripe = 0; Stripe < 24; ++Stripe)
 		{
 			const float X = FMath::Fmod(Stripe * 283.0f + Time * (70.0f + Stripe * 11.0f), 3800.0f) - 1100.0f;
+			// (Not over the dark of the title's arrival: they come with the slabs.)
 			S.Box(X, -40.0f, 1.5f + Stripe % 3, 980.0f,
-				FLinearColor(1.0f, 1.0f, 1.0f, 0.016f + (Stripe % 4) * 0.007f));
+				FLinearColor(1.0f, 1.0f, 1.0f, (0.016f + (Stripe % 4) * 0.007f) * Open));
 		}
 		Flat.Box(-1400.0f, 0.0f, 4400.0f, 54.0f, WithAlpha(Ink, 0.55f));
 		Flat.Box(-1400.0f, 846.0f, 4400.0f, 54.0f, WithAlpha(Ink, 0.65f));
@@ -625,11 +665,13 @@ namespace
 		CP::HudPoly(Up, {FVector2D(0.0, 0.0), FVector2D(W, 0.0), FVector2D(W, 5.0), FVector2D(0.0, 5.0)}, CP::MakeFill(FMath::Lerp(Accent, Paper, 0.35f), Accent));
 		Up.Outline(0.0f, 0.0f, W, H, WithAlpha(Paper, 0.1f), 1.0f);
 		FChaosImpactMatchRules Kind;
-		AChaosImpactPlayerController::ApplyMatchMode(Kind, Mode);
+		AChaosImpactPlayerController::ApplyMatchChoice(Kind, Mode);
 		PaintModeEmblem(CP::HudAbove(P, 2), Kind, FVector2D(W - 62.0f, H * 0.5f), 42.0f, WithAlpha(FMath::Lerp(Accent, Paper, 0.3f), 0.45f + 0.5f * B),
 			Time * (0.4f + 0.6f * B));
-		const float NameSize = CP::HudFit(Name, 34.0f, W - 130.0f);
-		CP::HudText3D(Top, Name, 20.0f, 30.0f + (34.0f - NameSize) * 0.6f, NameSize, Paper, CP::ETextAlign::Left, TEXT("Black"), 2.0f);
+		// (The tiles are shorter since the list has five rows: the name and its line kept apart, the tag over them.)
+		const float NameMax = FMath::Min(34.0f, H * 0.29f);
+		const float NameSize = CP::HudFit(Name, NameMax, W - 130.0f);
+		CP::HudText3D(Top, Name, 20.0f, H * 0.26f + (NameMax - NameSize) * 0.6f, NameSize, Paper, CP::ETextAlign::Left, TEXT("Black"), 2.0f);
 		const FString Line = !Blocker.IsEmpty() ? Blocker
 			: Mode == 0 ? TEXT("ポイントを一番かせいだ人の勝ち")
 			: Mode <= 3 ? TEXT("チームの合計ポイントで勝負")
@@ -639,15 +681,19 @@ namespace
 			: Mode <= 9 ? TEXT("最後まで生き残ったチームの勝ち")
 			: Mode == 11 ? TEXT("ルビーを一番多く集めた人の勝ち")
 			: Mode == 12 ? TEXT("王冠を合計30カウント持てば勝ち")
+			: Mode == 13 ? TEXT("人間 対 ゾンビ・体力0でゾンビに")
+			: Mode == 14 ? TEXT("爆弾を投げて押しつけろ・爆発したら脱落")
 			: Mode == AChaosImpactPlayerController::TournamentAllAtOnceChoice ? TEXT("全試合いっしょに・待ち時間は練習や観戦")
+			: Mode == AChaosImpactPlayerController::LeagueOneAtATimeChoice ? TEXT("全員と総当たり・1試合ずつみんなで観戦")
+			: Mode == AChaosImpactPlayerController::LeagueAllAtOnceChoice ? TEXT("全員と総当たり・同じ節は全試合いっしょに")
 			: TEXT("1試合ずつ順番に・みんなで観戦");
-		Top.Text(Line, 21.0f, H - 40.0f, CP::HudFit(Line, 16.0f, W - 42.0f, TEXT("Bold")), Blocker.IsEmpty() ? WithAlpha(Paper, 0.75f) : Fire,
+		Top.Text(Line, 21.0f, H - 33.0f, CP::HudFit(Line, 15.0f, W - 42.0f, TEXT("Bold")), Blocker.IsEmpty() ? WithAlpha(Paper, 0.75f) : Fire,
 			CP::ETextAlign::Left, TEXT("Bold"));
 		if (bCurrent)
 		{
 			const float TagW = CP::HudMeasure(TEXT("いまのルール"), 12.0f, TEXT("Black")) + 18.0f;
-			CP::RoundedBox(Top, 18.0f, 10.0f, TagW, 20.0f, 10.0f, Gold);
-			CP::HudAbove(Top, 1).Text(TEXT("いまのルール"), 18.0f + TagW * 0.5f, 11.0f, 12.0f, Ink, CP::ETextAlign::Center, TEXT("Black"));
+			CP::RoundedBox(Top, 18.0f, 6.0f, TagW, 18.0f, 9.0f, Gold);
+			CP::HudAbove(Top, 1).Text(TEXT("いまのルール"), 18.0f + TagW * 0.5f, 6.0f, 12.0f, Ink, CP::ETextAlign::Center, TEXT("Black"));
 		}
 		if (B > 0.01f)
 		{
@@ -672,14 +718,16 @@ namespace
 		const bool bDisabled, const float Alpha, const float Time)
 	{
 		namespace CP = ChaosImpactPaint;
-		const float W = Rect.Right - Rect.Left;
-		const float H = Rect.Bottom - Rect.Top;
+		// (Rounded: a tile sliding in measured a hair under its size now and then, and its words changed size.)
+		const float W = FMath::RoundToFloat(Rect.Right - Rect.Left);
+		const float H = FMath::RoundToFloat(Rect.Bottom - Rect.Top);
 		const float B = EaseOut(Blend);
 		const FGeometry Card = MakeSkewed(Design, Rect.Left, Rect.Top - 10.0f * B, W, H, -0.12f, (1.0f + 0.02f * B) * (bPressed ? 0.97f : 1.0f));
 		const float Fade = Alpha * (bDisabled ? 0.5f : 1.0f);
 		const CP::FPainter P{Card, Elements, Layer, Fade};
 		const CP::FPainter Up = CP::HudAbove(P, 1);
-		const CP::FPainter Top = CP::HudAbove(P, 3);
+		// (The words over every picture: the card is drawn many layers deep.)
+		const CP::FPainter Top = CP::HudAbove(P, 80);
 		FLinearColor Deep = Accent * (0.18f + 0.22f * B);
 		Deep.A = 0.97f;
 		P.Box(14.0f, 16.0f, W, H, FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
@@ -696,10 +744,52 @@ namespace
 		Up.Outline(0.0f, 0.0f, W, H, WithAlpha(Paper, 0.1f), 1.0f);
 
 		// The emblem, toward the right.
-		const float Unit = FMath::Min(H * 0.36f, 96.0f);
+		float Unit = FMath::Min(H * 0.36f, 96.0f);
 		// A narrow tile keeps its words wide: its emblem sits faintly behind them, low on the right.
 		const bool bNarrow = W < 440.0f;
-		const FVector2D At(W - Unit * 1.25f, bNarrow ? H * 0.56f : H * 0.42f);
+		FVector2D At(W - Unit * 1.25f, bNarrow ? H * 0.56f : H * 0.42f);
+		if (bNarrow)
+		{
+			// (2026-11-26, the user: the card sat over プロフィール.) Fitted clear of the words: under the name or beside it, above
+			// the tagline, whichever leaves it bigger (each sign's reach round At, in Units: left, right, up, down).
+			const FVector4f Reach = Kind == TEXT("profile") ? FVector4f(-0.87f, 1.07f, -0.45f, 0.55f)
+				: Kind == TEXT("record") ? FVector4f(-0.92f, 0.68f, -0.62f, 0.72f)
+				: Kind == TEXT("ranking") ? FVector4f(-0.86f, 0.84f, -0.62f, 0.64f)
+				: Kind == TEXT("linecheck") ? FVector4f(-0.82f, 1.32f, -0.62f, 0.62f) : FVector4f(-1.0f, 1.0f, -1.0f, 1.0f);
+			const float SpanX = Reach.Y - Reach.X, SpanY = Reach.W - Reach.Z;
+			const float FitW = W - 70.0f;
+			const float BigS = CP::HudFit(Big, H >= 240.0f ? 52.0f : 40.0f, FitW, TEXT("BlackItalic"));
+			const float NameS = CP::HudFit(Name, H >= 240.0f ? 30.0f : 26.0f, FitW);
+			const float NameTop = 30.0f + BigS * 1.25f;
+			const float NameBottom = NameTop + NameS * 1.3f;
+			const float NameRight = 36.0f + CP::HudMeasure(Name, NameS);
+			const float LineS = H >= 150.0f ? (UChaosImpactMenuWidget::IsPhoneBuild() ? 23.0f : 18.0f) : 0.0f;
+			const float Lower = (LineS > 0.0f ? H - 26.0f - LineS * 1.3f : H - 14.0f) - 6.0f;
+			const float Right = W - 26.0f;
+			const FVector2D Tries[] = {FVector2D(W * 0.5f, NameBottom + 4.0f), FVector2D(FMath::Max(W * 0.5f, NameRight + 12.0f), NameTop - 4.0f)};
+			float Best = -1.0f;
+			FVector2D BestAt = At;
+			for (const FVector2D& Try : Tries)
+			{
+				const float BoxW = Right - static_cast<float>(Try.X), BoxH = Lower - static_cast<float>(Try.Y);
+				if (BoxW <= 0.0f || BoxH <= 0.0f)
+				{
+					continue;
+				}
+				const float Fitted = FMath::Min(Unit, FMath::Min(BoxW / SpanX, BoxH / SpanY));
+				if (Fitted > Best)
+				{
+					Best = Fitted;
+					BestAt = FVector2D((static_cast<float>(Try.X) + Right) * 0.5f - Fitted * (Reach.X + Reach.Y) * 0.5f,
+						(static_cast<float>(Try.Y) + Lower) * 0.5f - Fitted * (Reach.Z + Reach.W) * 0.5f);
+				}
+			}
+			if (Best >= Unit * 0.4f)
+			{
+				Unit = Best;
+				At = BestAt;
+			}
+		}
 		const FLinearColor Mark = WithAlpha(FMath::Lerp(Accent, Paper, 0.35f), bNarrow ? 0.18f + 0.22f * B : 0.35f + 0.55f * B);
 		const CP::FPainter Icon = CP::HudAbove(P, 2);
 		const float Spin = Time * (0.4f + 0.8f * B);
@@ -759,6 +849,13 @@ namespace
 				CP::RoundedBox(Icon, At.X - Unit * 0.9f + Bar * Unit * 0.48f, At.Y + Unit * 0.7f - BarH, Unit * 0.3f, BarH, 3.0f, Mark);
 			}
 		}
+		else if (Kind == TEXT("profile"))
+		{
+			// The player's own card, small.
+			const FVector2D Mid = At + FVector2D(Unit * 0.1f, Unit * 0.05f);
+			ChaosImpactProfileCard::Paint(CP::FPainter{Icon.Geometry, Icon.Elements, Icon.Layer, Icon.Alpha * FMath::Clamp(Mark.A * 1.4f, 0.35f, 1.0f)},
+				FBox2D(Mid - FVector2D(Unit * 0.95f, Unit * 0.48f), Mid + FVector2D(Unit * 0.95f, Unit * 0.48f)), ChaosImpactProfileCard::MakeOwn(FString()), Time);
+		}
 		else if (Kind == TEXT("gallery"))
 		{
 			// Three cards fanned out, the front one turning a little, each its own colours.
@@ -815,7 +912,8 @@ namespace
 			: Kind == TEXT("record") ? TEXT("これまでの成績")
 			: Kind == TEXT("ranking") ? TEXT("ランダムマッチのレート順")
 			: Kind == TEXT("linecheck") ? TEXT("中継サーバーまでの回線をはかる")
-			: Kind == TEXT("gallery") ? TEXT("カラーを投稿・みんなの作品を保存") : TEXT("");
+			: Kind == TEXT("gallery") ? TEXT("カラーを投稿・みんなの作品を保存")
+			: Kind == TEXT("profile") ? TEXT("相手に見えるカードを編集") : TEXT("");
 		if (!Line.IsEmpty() && H >= 150.0f)
 		{
 			// (スマホ版: bigger, to read on a phone; fitted to the tile.)
@@ -1219,7 +1317,7 @@ namespace
 
 	void PaintJoinSlot(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer,
 		const FSlateRect& Rect, const int32 PlayerIndex, const bool bRequired, const bool bNext,
-		const bool bJoined, const bool bKeyboard, const float JoinAge, const float Time, const float Alpha)
+		const bool bJoined, const bool bKeyboard, const float JoinAge, const float Time, const float Alpha, const bool bPhone = false)
 	{
 		const float W = Rect.Right - Rect.Left;
 		const float H = Rect.Bottom - Rect.Top;
@@ -1269,6 +1367,16 @@ namespace
 			{
 				PaintKeyboardGlyph(Glyph, Center.X, Center.Y, GlyphScale, Accent);
 			}
+			else if (bPhone)
+			{
+				// (2026-11-23) A phone held sideways: its body, its screen, the thumbs' two spots.
+				const float GW = 150.0f * GlyphScale, GH = 82.0f * GlyphScale;
+				Glyph.Box(Center.X - GW * 0.5f, Center.Y - GH * 0.5f, GW, GH, Paper);
+				Glyph.Box(Center.X - GW * 0.5f + 12.0f * GlyphScale, Center.Y - GH * 0.5f + 8.0f * GlyphScale, GW - 24.0f * GlyphScale, GH - 16.0f * GlyphScale, Ink);
+				Glyph.Box(Center.X - GW * 0.34f, Center.Y - 8.0f * GlyphScale, 22.0f * GlyphScale, 22.0f * GlyphScale, Accent);
+				Glyph.Box(Center.X + GW * 0.2f, Center.Y - 14.0f * GlyphScale, 16.0f * GlyphScale, 16.0f * GlyphScale, Accent);
+				Glyph.Box(Center.X + GW * 0.2f + 18.0f * GlyphScale, Center.Y + 2.0f * GlyphScale, 16.0f * GlyphScale, 16.0f * GlyphScale, Accent);
+			}
 			else
 			{
 				PaintPadGlyph(Glyph, Center.X, Center.Y, GlyphScale, Accent);
@@ -1277,7 +1385,7 @@ namespace
 			const float TagIn = EaseOut((JoinAge - 0.22f) / 0.25f);
 			FMenuPainter Tag = P;
 			Tag.Alpha = Alpha * TagIn;
-			Tag.Text(bKeyboard ? TEXT("キーボード") : TEXT("コントローラー"),
+			Tag.Text(bKeyboard ? TEXT("キーボード") : bPhone ? TEXT("スマートフォン") : TEXT("コントローラー"),
 				W * 0.5f, H - 136.0f, 26.0f, Paper, ETextAlign::Center);
 			Tag.Box(W * 0.5f - 94.0f + (1.0f - TagIn) * 70.0f, H - 84.0f, 188.0f, 48.0f, Paper);
 			Tag.Text(TEXT("READY"), W * 0.5f + (1.0f - TagIn) * 70.0f, H - 82.0f, 32.0f, Ink,
@@ -1390,8 +1498,10 @@ void UChaosImpactMenuWidget::NativeOnInitialized()
 
 	CharacterSelect = NewObject<UChaosImpactCharacterSelect>(this);
 	ColourEdit = NewObject<UChaosImpactColourEdit>(this);
+	MyCharaMaker = NewObject<UChaosImpactMyCharaMaker>(this);
 	Gallery = NewObject<UChaosImpactGallery>(this);
 	RecordBoards = NewObject<UChaosImpactRecordBoards>(this);
+	CollectionBoard = NewObject<UChaosImpactCollectionBoard>(this);
 	DojoMenu = NewObject<UChaosImpactDojoMenu>(this);
 	TourneyEntry = NewObject<UChaosImpactTourneyEntry>(this);
 	SettingsScreen = NewObject<UChaosImpactSettingsScreen>(this);
@@ -1409,6 +1519,19 @@ void UChaosImpactMenuWidget::NativeOnInitialized()
 		LogoBrush.SetResourceObject(LogoTexture);
 		LogoBrush.ImageSize = FVector2D(LogoTexture->GetSizeX(), LogoTexture->GetSizeY());
 		LogoBrush.DrawAs = ESlateBrushDrawType::Image;
+	}
+	// (The title's arrival: the logo's white shape and its glow, made from it by Scripts/Title, read as pictures.)
+	LogoWhiteTexture = FImageUtils::ImportFileAsTexture2D(FPaths::Combine(FPaths::ProjectContentDir(), TEXT("UI/TitleLogoWhite.png")));
+	LogoGlowTexture = FImageUtils::ImportFileAsTexture2D(FPaths::Combine(FPaths::ProjectContentDir(), TEXT("UI/TitleLogoGlow.png")));
+	for (const TPair<UTexture2D*, FSlateBrush*>& Pair : {TPair<UTexture2D*, FSlateBrush*>(LogoWhiteTexture, &LogoWhiteBrush),
+		TPair<UTexture2D*, FSlateBrush*>(LogoGlowTexture, &LogoGlowBrush)})
+	{
+		if (Pair.Key)
+		{
+			Pair.Value->SetResourceObject(Pair.Key);
+			Pair.Value->ImageSize = FVector2D(Pair.Key->GetSizeX(), Pair.Key->GetSizeY());
+			Pair.Value->DrawAs = ESlateBrushDrawType::Image;
+		}
 	}
 
 	// A stage without a picture yet keeps the drawn sketch (PaintStageMap).
@@ -1466,9 +1589,17 @@ void UChaosImpactMenuWidget::NativeDestruct()
 	{
 		RecordBoards->Close();
 	}
+	if (CollectionBoard)
+	{
+		CollectionBoard->Close();
+	}
 	if (ColourEdit)
 	{
 		ColourEdit->Close();
+	}
+	if (MyCharaMaker)
+	{
+		MyCharaMaker->Close();
 	}
 	if (DojoMenu)
 	{
@@ -1522,6 +1653,10 @@ bool UChaosImpactMenuWidget::HandleAnyUserKeyDown(const FKeyEvent& InKeyEvent)
 	{
 		return ColourEdit->HandleKeyDown(InKeyEvent);
 	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
+	{
+		return MyCharaMaker->HandleKeyDown(InKeyEvent);
+	}
 	if (Screen == EChaosImpactScreen::Gallery && Gallery && Gallery->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
 	{
 		return Gallery->HandleKeyDown(InKeyEvent);
@@ -1529,6 +1664,14 @@ bool UChaosImpactMenuWidget::HandleAnyUserKeyDown(const FKeyEvent& InKeyEvent)
 	if (IsBoardScreen() && RecordBoards && RecordBoards->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
 	{
 		return RecordBoards->HandleKeyDown(InKeyEvent);
+	}
+	if (Screen == EChaosImpactScreen::Collection && CollectionBoard && CollectionBoard->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
+	{
+		return CollectionBoard->HandleKeyDown(InKeyEvent);
+	}
+	if (Screen == EChaosImpactScreen::MemberCards && GetVisibility() != ESlateVisibility::Collapsed && HandleMemberCardsKey(InKeyEvent))
+	{
+		return true;
 	}
 	if (Screen == EChaosImpactScreen::ModeSelect && bDojoInvite && GetVisibility() != ESlateVisibility::Collapsed)
 	{
@@ -1593,6 +1736,10 @@ void UChaosImpactMenuWidget::GoOnFromPodium()
 bool UChaosImpactMenuWidget::HandleAnyUserKeyUp(const FKeyEvent& InKeyEvent)
 {
 	// (ペイント draws while a controller's button is held: it hears the button let go.)
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
+	{
+		return MyCharaMaker->HandleKeyUp(InKeyEvent);
+	}
 	return Screen == EChaosImpactScreen::ColourEdit && ColourEdit && ColourEdit->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed
 		&& ColourEdit->HandleKeyUp(InKeyEvent);
 }
@@ -1615,6 +1762,10 @@ bool UChaosImpactMenuWidget::HandleAnyUserAnalog(const FAnalogInputEvent& InAnal
 	{
 		return ColourEdit->HandleAnalog(InAnalogEvent);
 	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
+	{
+		return MyCharaMaker->HandleAnalog(InAnalogEvent);
+	}
 	if (Screen == EChaosImpactScreen::Gallery && Gallery && Gallery->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
 	{
 		return Gallery->HandleAnalog(InAnalogEvent);
@@ -1622,6 +1773,10 @@ bool UChaosImpactMenuWidget::HandleAnyUserAnalog(const FAnalogInputEvent& InAnal
 	if (IsBoardScreen() && RecordBoards && RecordBoards->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
 	{
 		return RecordBoards->HandleAnalog(InAnalogEvent);
+	}
+	if (Screen == EChaosImpactScreen::Collection && CollectionBoard && CollectionBoard->IsOpen() && GetVisibility() != ESlateVisibility::Collapsed)
+	{
+		return CollectionBoard->HandleAnalog(InAnalogEvent);
 	}
 	// (The 訓練場 invitation over the mode select: the stick moves nothing under it.)
 	if (Screen == EChaosImpactScreen::ModeSelect && bDojoInvite)
@@ -1670,6 +1825,8 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 {
 	const EChaosImpactScreen PreviousScreen = Screen;
 	LastLiveEntriesKey.Reset();
+	// (The スマホをつなぐ panel belongs to the screen it was opened on.)
+	bPhonePanel = bPhonePanel && NewScreen == PreviousScreen;
 	if (CharacterSelect && NewScreen != EChaosImpactScreen::CharacterSelect)
 	{
 		CharacterSelect->Close();
@@ -1678,6 +1835,10 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 	{
 		ColourEdit->Close();
 	}
+	if (MyCharaMaker && NewScreen != EChaosImpactScreen::MyCharaMaker)
+	{
+		MyCharaMaker->Close();
+	}
 	if (Gallery && NewScreen != EChaosImpactScreen::Gallery)
 	{
 		Gallery->Close();
@@ -1685,6 +1846,10 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 	if (RecordBoards && NewScreen != EChaosImpactScreen::OnlineHistory && NewScreen != EChaosImpactScreen::OnlineRanking)
 	{
 		RecordBoards->Close();
+	}
+	if (CollectionBoard && NewScreen != EChaosImpactScreen::Collection)
+	{
+		CollectionBoard->Close();
 	}
 	if (DojoMenu && NewScreen != EChaosImpactScreen::DojoSelect)
 	{
@@ -1737,6 +1902,10 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 	{
 		ColourEdit->Open(Cast<AChaosImpactPlayerController>(GetOwningPlayer()));
 	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && !MyCharaMaker->IsOpen())
+	{
+		MyCharaMaker->Open(Cast<AChaosImpactPlayerController>(GetOwningPlayer()));
+	}
 	if (Screen == EChaosImpactScreen::Gallery && Gallery && !Gallery->IsOpen())
 	{
 		Gallery->Open(Cast<AChaosImpactPlayerController>(GetOwningPlayer()));
@@ -1750,6 +1919,11 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 		{
 			RecordBoards->Open(BoardOwner, Wanted, !BoardOwner || BoardOwner->IsBoardDuel());
 		}
+	}
+	if (Screen == EChaosImpactScreen::Collection && CollectionBoard && !CollectionBoard->IsOpen())
+	{
+		CollectionBoard->Open(Cast<AChaosImpactPlayerController>(GetOwningPlayer()),
+			static_cast<UChaosImpactCollectionBoard::ETab>(FMath::Clamp(PendingCollectionTab, 0, static_cast<int32>(UChaosImpactCollectionBoard::ETab::Count) - 1)));
 	}
 	if (Screen == EChaosImpactScreen::DojoSelect && DojoMenu && !DojoMenu->IsOpen())
 	{
@@ -1822,6 +1996,42 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 	{
 		// クラッシュボール: the fixed time row is passed over, straight to the rule.
 		SelectedIndex = 1;
+	}
+	else if (Screen == EChaosImpactScreen::ModeSelect && (PreviousScreen == EChaosImpactScreen::MyCharaMaker
+		|| PreviousScreen == EChaosImpactScreen::ColourEdit || PreviousScreen == EChaosImpactScreen::Settings
+		|| PreviousScreen == EChaosImpactScreen::DojoSelect || PreviousScreen == EChaosImpactScreen::PracticeSelect
+		|| PreviousScreen == EChaosImpactScreen::MyRoom || PreviousScreen == EChaosImpactScreen::VSSelect || PreviousScreen == EChaosImpactScreen::Collection
+		|| PreviousScreen == EChaosImpactScreen::TrainingSetup))
+	{
+		// Back from a tile's screen: the cursor on that tile again.
+		const TCHAR* Came = PreviousScreen == EChaosImpactScreen::Settings ? TEXT("settingsbar")
+			: PreviousScreen == EChaosImpactScreen::VSSelect ? TEXT("vs")
+			: PreviousScreen == EChaosImpactScreen::DojoSelect || PreviousScreen == EChaosImpactScreen::PracticeSelect
+				|| PreviousScreen == EChaosImpactScreen::TrainingSetup ? TEXT("practice") : TEXT("myroom");
+		SelectedIndex = FMath::Max(0, Entries.IndexOfByPredicate([Came](const FMenuEntry& Entry) { return Entry.Detail == Came; }));
+	}
+	else if (Screen == EChaosImpactScreen::ModeSelect)
+	{
+		// Arriving from the title: VS, the one this menu puts first.
+		SelectedIndex = FMath::Max(0, Entries.IndexOfByPredicate([](const FMenuEntry& Entry) { return Entry.Detail == TEXT("vs"); }));
+	}
+	else if (Screen == EChaosImpactScreen::MultiReady && PreviousScreen == EChaosImpactScreen::Collection && Entries.IsValidIndex(11))
+	{
+		SelectedIndex = 11;
+	}
+	else if (Screen == EChaosImpactScreen::MyRoom && PreviousScreen == EChaosImpactScreen::MovieRoom)
+	{
+		SelectedIndex = FMath::Max(0, Entries.IndexOfByPredicate([](const FMenuEntry& Entry) { return Entry.Detail == TEXT("movie"); }));
+	}
+	else if (Screen == EChaosImpactScreen::MyRoom && (PreviousScreen == EChaosImpactScreen::Collection || PreviousScreen == EChaosImpactScreen::ColourEdit
+		|| PreviousScreen == EChaosImpactScreen::MyCharaMaker))
+	{
+		SelectedIndex = Entries.IsValidIndex(MyRoomReturnTile) ? MyRoomReturnTile : 0;
+	}
+	else if (Screen == EChaosImpactScreen::PracticeSelect)
+	{
+		// Back from the 訓練場's lesson list: on 訓練場 again; otherwise トレーニング.
+		SelectedIndex = PreviousScreen == EChaosImpactScreen::DojoSelect ? 1 : 0;
 	}
 	else if (Screen == EChaosImpactScreen::MatchEnd)
 	{
@@ -2320,13 +2530,16 @@ void UChaosImpactMenuWidget::PaintDuelFound(const FGeometry& Design, FSlateWindo
 		FChaosImpactDuelRecord Record;
 		bool bAccepted;
 		FLinearColor Tone;
+		/** (2026-11-25) Their プロフィールカード (the icon and 称号 on the card). */
+		FChaosImpactProfileCard Card;
 	};
 	const FSide Sides[] = {
 		{TEXT("あなた"), Sessions->GetPlayerName(), Own.Character, FMath::Max(0, Own.Colour), KeyboardPlayer == 0,
 			IsPhoneBuild() ? Sessions->GetLocalDeviceKey() : FString(KeyboardPlayer == 0 ? TEXT("key") : TEXT("pad")), IsPhoneBuild(),
-			Sessions->GetRecords().bKnown, Sessions->GetRecords().Duel, Offer.bAccepted || bStarting, Ice},
+			Sessions->GetRecords().bKnown, Sessions->GetRecords().Duel, Offer.bAccepted || bStarting, Ice,
+			ChaosImpactProfileCard::MakeOwn(Sessions->GetPlayerName())},
 		{TEXT("相手"), Offer.Name, Offer.Character, Offer.Colour, Offer.bKeyboard, Offer.Device, Offer.bPhone, true, Offer.Record,
-			Offer.bOpponentAccepted || bStarting, Fire}};
+			Offer.bOpponentAccepted || bStarting, Fire, Offer.Card}};
 
 	// The title: MATCH FOUND, slammed in, and what it means under it.
 	{
@@ -2425,6 +2638,16 @@ void UChaosImpactMenuWidget::PaintDuelFound(const FGeometry& Design, FSlateWindo
 		Top.Text(Side.Label, TX + 60.0f, 33.0f, 22.0f, Paper, CP::ETextAlign::Center, TEXT("Black"));
 		const float NameSize = FMath::Clamp(50.0f * TW / FMath::Max(CP::HudMeasure(Side.Name, 50.0f, TEXT("Black")), 1.0f), 24.0f, 50.0f);
 		CP::HudText3D(CP::HudAbove(Top, 1), Side.Name, TX, 84.0f + (50.0f - NameSize) * 0.5f, NameSize, Paper, CP::ETextAlign::Left, TEXT("Black"), 3.0f);
+		if (Side.Card.bValid)
+		{
+			// Their icon at the top right of the words, their 称号 under the name.
+			ChaosImpactCollectionPaint::PaintIcon(CP::HudAbove(Top, 2), FBox2D(FVector2D(TX + TW - 62.0f, 18.0), FVector2D(TX + TW, 80.0)),
+				ChaosImpactCollectionPaint::FIcon::Unpack(Side.Card.Icon), Time);
+			if (const FString SideTitle = ChaosImpactRecords::GetTitleText(Side.Card.Title); !SideTitle.IsEmpty())
+			{
+				Top.Text(SideTitle, TX, 136.0f, CP::HudFit(SideTitle, 17.0f, TW, TEXT("Black")), Gold, CP::ETextAlign::Left, TEXT("Black"));
+			}
+		}
 		const FLinearColor Swatch = ChaosImpactRoster::GetColourSwatch(Side.Colour);
 		CP::RoundedBox(Top, TX, 164.0f, 26.0f, 26.0f, 6.0f, Swatch);
 		const FString CharacterName = ChaosImpactRoster::Get(Side.Character).Name;
@@ -2981,7 +3204,7 @@ void UChaosImpactMenuWidget::PaintTourneySeat(const FGeometry& Design, FSlateWin
 		}
 		else if (Seat.Device != -2)
 		{
-			const FString Device = Seat.Device == -1 ? FString(bTouch ? TEXT("タッチ") : TEXT("キーボード")) : FString::Printf(TEXT("コントローラー %d"), Seat.Device);
+			const FString Device = Seat.Device == -1 ? FString(bTouch ? TEXT("タッチ") : TEXT("キーボード")) : UChaosImpactPhonePadSubsystem::IsPhoneDevice(this, Seat.Device) ? FString(TEXT("スマートフォン")) : FString::Printf(TEXT("コントローラー %d"), Seat.Device);
 			CP::HudPoly(T, {FVector2D(18.0, BoxY), FVector2D(CardW - 18.0f, BoxY), FVector2D(CardW - 18.0f, BoxY + 56.0f), FVector2D(18.0, BoxY + 56.0f)},
 				CP::MakeFill(FLinearColor(0.3f, 0.95f, 0.5f, 1.0f), FLinearColor(0.08f, 0.6f, 0.28f, 1.0f)));
 			CP::HudText3D(CP::HudAbove(T, 1), FString::Printf(TEXT("OK!  %s"), *Device), CardW * 0.5f, BoxY + 12.0f,
@@ -3107,36 +3330,104 @@ void UChaosImpactMenuWidget::BuildEntries()
 			TEXT(""), TEXT(""), Gold});
 		break;
 	case EChaosImpactScreen::ModeSelect:
-		// The online menu's mosaic: ソロ / VS / 訓練場 across the top; トレーニング / カラーエディット / 設定 under them;
-		// タイトルへ and the bar saying what the chosen one is along the bottom. (The indices stay as they were: 0 ソロ,
-		// 1 VS, 2 トレーニング, 3 タイトルへ, 4 設定, 5 カラーエディット, 6 訓練場.)
+		// (2026-11-25, the user: fewer buttons, VS standing out, ソロ renamed アドベンチャー.) Four big tiles: VS (the biggest),
+		// アドベンチャー, 練習 (トレーニング / 訓練場), マイルーム (コレクション, カラーエディット, キャラクリエイト); small buttons along the
+		// bottom: タイトルへ, 設定, (PC版) スマホをつなぐ and ゲーム終了. Indices: 0 アドベンチャー, 1 VS, 2 練習, 3 タイトルへ, 4 設定,
+		// 5 マイルーム, 6 ゲーム終了, 7 スマホをつなぐ; the kind of each is its Detail.
 		if (IsPortraitCanvas())
 		{
-			// Upright: VS big at the top, ソロ and 訓練場 side by side, トレーニング across, カラーエディット and 設定,
-			// the bar saying what the chosen one is, and タイトルへ at the bottom (the thumb's end of the screen).
-			Entries.Add({FSlateRect(60, 560, 440, 850), TEXT("ソロモード"), TEXT(""), TEXT("SOLO"), Ice});
-			Entries.Add({FSlateRect(60, 250, 840, 530), TEXT("VSモード"), TEXT(""), TEXT("VERSUS"), Fire});
-			Entries.Add({FSlateRect(60, 880, 840, 1050), TEXT("トレーニング"), TEXT(""), TEXT("TRAINING"), Gold});
-			Entries.Add({FSlateRect(60, 1440, 400, 1520), TEXT("タイトルへ"), TEXT(""), TEXT(""), Muted});
-			Entries.Add({FSlateRect(460, 1080, 840, 1250), TEXT("設定"), TEXT("settings"), TEXT("SETTINGS"), FLinearColor(0.42f, 0.6f, 0.95f, 1.0f)});
-			Entries.Add({FSlateRect(60, 1080, 440, 1250), TEXT("カラーエディット"), TEXT("colour_edit"), TEXT("COLOR EDIT"), Violet});
-			Entries.Add({FSlateRect(460, 560, 840, 850), TEXT("訓練場"), TEXT("dojo"), TEXT("DOJO"), FLinearColor(0.08f, 0.86f, 0.78f, 1.0f)});
+			Entries.Add({FSlateRect(60, 600, 440, 890), TEXT("アドベンチャー"), TEXT("adventure"), TEXT("ADVENTURE"), Ice});
+			Entries.Add({FSlateRect(60, 250, 840, 570), TEXT("VSモード"), TEXT("vs"), TEXT("VERSUS"), Fire});
+			Entries.Add({FSlateRect(460, 600, 840, 890), TEXT("練習"), TEXT("practice"), TEXT("PRACTICE"), Gold});
+			Entries.Add({FSlateRect(60, 1440, 440, 1520), TEXT("タイトルへ"), TEXT("back"), TEXT(""), Muted});
+			Entries.Add({FSlateRect(460, 1440, 840, 1520), TEXT("設定"), TEXT("settingsbar"), TEXT(""), Muted});
+			Entries.Add({FSlateRect(60, 920, 840, 1250), TEXT("マイルーム"), TEXT("myroom"), TEXT("MY ROOM"), FLinearColor(1.0f, 0.42f, 0.72f, 1.0f)});
 			break;
 		}
-		Entries.Add({FSlateRect(110, 190, 600, 490), TEXT("ソロモード"), TEXT(""), TEXT("SOLO"), Ice});
-		Entries.Add({FSlateRect(630, 190, 1120, 490), TEXT("VSモード"), TEXT(""), TEXT("VERSUS"), Fire});
-		Entries.Add({FSlateRect(110, 515, 700, 680), TEXT("トレーニング"), TEXT(""), TEXT("TRAINING"), Gold});
-		Entries.Add({FSlateRect(110, 718, 400, 790), TEXT("タイトルへ"), TEXT(""), TEXT(""), Muted});
-		Entries.Add({FSlateRect(1130, 515, 1490, 680), TEXT("設定"), TEXT("settings"), TEXT("SETTINGS"), FLinearColor(0.42f, 0.6f, 0.95f, 1.0f)});
-		Entries.Add({FSlateRect(730, 515, 1100, 680), TEXT("カラーエディット"), TEXT("colour_edit"), TEXT("COLOR EDIT"), Violet});
-		Entries.Add({FSlateRect(1150, 190, 1490, 490), TEXT("訓練場"), TEXT("dojo"), TEXT("DOJO"), FLinearColor(0.08f, 0.86f, 0.78f, 1.0f)});
+		Entries.Add({FSlateRect(890, 190, 1490, 420), TEXT("アドベンチャー"), TEXT("adventure"), TEXT("ADVENTURE"), Ice});
+		Entries.Add({FSlateRect(110, 190, 860, 690), TEXT("VSモード"), TEXT("vs"), TEXT("VERSUS"), Fire});
+		Entries.Add({FSlateRect(890, 450, 1175, 690), TEXT("練習"), TEXT("practice"), TEXT("PRACTICE"), Gold});
+		Entries.Add({FSlateRect(110, 718, 330, 790), TEXT("タイトルへ"), TEXT("back"), TEXT(""), Muted});
+		Entries.Add({FSlateRect(350, 718, 570, 790), TEXT("設定"), TEXT("settingsbar"), TEXT(""), Muted});
+		Entries.Add({FSlateRect(1205, 450, 1490, 690), TEXT("マイルーム"), TEXT("myroom"), TEXT("MY ROOM"), FLinearColor(1.0f, 0.42f, 0.72f, 1.0f)});
 		if (!IsPhoneBuild())
 		{
-			// PC版: ゲーム終了 beside タイトルへ (pressed twice).
-			Entries.Add({FSlateRect(420, 718, 710, 790), TEXT("ゲーム終了"), TEXT("quit"), TEXT(""), Muted});
+			// PC版: ゲーム終了 (pressed twice) and スマホをつなぐ (its QR code over the menu) in the bottom row.
+			Entries.Add({FSlateRect(830, 718, 1050, 790), TEXT("ゲーム終了"), TEXT("quit"), TEXT(""), Muted});
+			Entries.Add({FSlateRect(590, 718, 810, 790), TEXT("スマホをつなぐ"), TEXT("phone"), TEXT(""), Ice});
 		}
 		QuitArmedAt = -100.0;
 		break;
+	case EChaosImpactScreen::MovieRoom:
+	{
+		using ChaosImpactMovies::EMovie;
+		const int32 Count = static_cast<int32>(EMovie::Count);
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			FSlateRect Rect = IsPortraitCanvas() ? FSlateRect(60, 250 + Index * 230, 840, 460 + Index * 230)
+				: Index < 3 ? FSlateRect(110 + Index * 470, 190, 550 + Index * 470, 440) : FSlateRect(345 + (Index - 3) * 470, 465, 785 + (Index - 3) * 470, 700);
+			FMenuEntry Card{Rect, ChaosImpactMovies::GetTitle(static_cast<EMovie>(Index)), FString::Printf(TEXT("movie_%d"), Index), TEXT(""), Gold};
+			Card.bDisabled = !ChaosImpactMovies::IsOpen(static_cast<EMovie>(Index));
+			Entries.Add(Card);
+		}
+		Entries.Add({IsPortraitCanvas() ? FSlateRect(60, 1440, 400, 1520) : FSlateRect(110, 718, 400, 790), TEXT("マイルームへ"), TEXT("back"), TEXT(""), Muted});
+		break;
+	}
+	case EChaosImpactScreen::MemberCards:
+		if (IsPortraitCanvas())
+		{
+			Entries.Add({FSlateRect(60, 1080, 300, 1170), TEXT("◀"), TEXT("mc_prev"), TEXT(""), Ice});
+			Entries.Add({FSlateRect(600, 1080, 840, 1170), TEXT("▶"), TEXT("mc_next"), TEXT(""), Ice});
+			Entries.Add({FSlateRect(60, 1440, 400, 1520), TEXT("とじる"), TEXT("mc_close"), TEXT(""), Muted});
+			break;
+		}
+		Entries.Add({FSlateRect(150, 380, 250, 500), TEXT("◀"), TEXT("mc_prev"), TEXT(""), Ice});
+		Entries.Add({FSlateRect(1350, 380, 1450, 500), TEXT("▶"), TEXT("mc_next"), TEXT(""), Ice});
+		Entries.Add({FSlateRect(650, 760, 950, 830), TEXT("とじる"), TEXT("mc_close"), TEXT(""), Muted});
+		SelectedIndex = 2;
+		break;
+	case EChaosImpactScreen::PracticeSelect:
+		if (IsPortraitCanvas())
+		{
+			Entries.Add({FSlateRect(60, 250, 840, 700), TEXT("トレーニング"), TEXT("training"), TEXT("TRAINING"), Gold});
+			Entries.Add({FSlateRect(60, 730, 840, 1180), TEXT("訓練場"), TEXT("dojo"), TEXT("DOJO"), FLinearColor(0.08f, 0.86f, 0.78f, 1.0f)});
+			Entries.Add({FSlateRect(60, 1440, 400, 1520), TEXT("モード選択へ"), TEXT("vsback"), TEXT(""), Muted});
+			break;
+		}
+		Entries.Add({FSlateRect(110, 190, 790, 680), TEXT("トレーニング"), TEXT("training"), TEXT("TRAINING"), Gold});
+		Entries.Add({FSlateRect(820, 190, 1490, 680), TEXT("訓練場"), TEXT("dojo"), TEXT("DOJO"), FLinearColor(0.08f, 0.86f, 0.78f, 1.0f)});
+		Entries.Add({FSlateRect(110, 718, 400, 790), TEXT("モード選択へ"), TEXT("vsback"), TEXT(""), Muted});
+		break;
+	case EChaosImpactScreen::MyRoom:
+	{
+		const FLinearColor Pink(1.0f, 0.42f, 0.72f, 1.0f);
+		const FLinearColor Mint(0.08f, 0.86f, 0.78f, 1.0f);
+		if (IsPortraitCanvas())
+		{
+			Entries.Add({FSlateRect(60, 250, 440, 500), TEXT("プロフィールカード"), TEXT("profile"), TEXT("PROFILE"), Ice});
+			Entries.Add({FSlateRect(460, 250, 840, 500), TEXT("実績"), TEXT("trophy"), TEXT("TROPHY"), Gold});
+			Entries.Add({FSlateRect(60, 530, 440, 780), TEXT("図鑑"), TEXT("dex"), TEXT("BOOK"), Mint});
+			Entries.Add({FSlateRect(460, 530, 840, 780), TEXT("熟練度"), TEXT("mastery"), TEXT("MASTERY"), Fire});
+			Entries.Add({FSlateRect(60, 810, 440, 1060), TEXT("カラーエディット"), TEXT("colour"), TEXT("COLOR EDIT"), Violet});
+			Entries.Add({FSlateRect(460, 810, 840, 1060), TEXT("キャラクリエイト"), TEXT("mychara"), TEXT("CREATE"), Pink});
+			Entries.Add({FSlateRect(60, 1440, 400, 1520), TEXT("モード選択へ"), TEXT("vsback"), TEXT(""), Muted});
+			Entries.Add({FSlateRect(60, 1090, 440, 1260), TEXT("ショップ"), TEXT("shop"), TEXT("SHOP"), Gold});
+			Entries.Add({FSlateRect(460, 1090, 840, 1260), TEXT("ムービー"), TEXT("movie"), TEXT("MOVIE"), FLinearColor(0.75f, 0.45f, 1.0f, 1.0f)});
+			break;
+		}
+		// (2026-11-25: ショップ joins the top row, four across.)
+		Entries.Add({FSlateRect(110, 190, 440, 430), TEXT("プロフィールカード"), TEXT("profile"), TEXT("PROFILE"), Ice});
+		Entries.Add({FSlateRect(470, 190, 800, 430), TEXT("実績"), TEXT("trophy"), TEXT("TROPHY"), Gold});
+		Entries.Add({FSlateRect(830, 190, 1160, 430), TEXT("図鑑"), TEXT("dex"), TEXT("BOOK"), Mint});
+		Entries.Add({FSlateRect(110, 455, 440, 690), TEXT("熟練度"), TEXT("mastery"), TEXT("MASTERY"), Fire});
+		Entries.Add({FSlateRect(470, 455, 800, 690), TEXT("カラーエディット"), TEXT("colour"), TEXT("COLOR EDIT"), Violet});
+		Entries.Add({FSlateRect(830, 455, 1160, 690), TEXT("キャラクリエイト"), TEXT("mychara"), TEXT("CREATE"), Pink});
+		Entries.Add({FSlateRect(110, 718, 400, 790), TEXT("モード選択へ"), TEXT("vsback"), TEXT(""), Muted});
+		Entries.Add({FSlateRect(1190, 190, 1490, 430), TEXT("ショップ"), TEXT("shop"), TEXT("SHOP"), FLinearColor(1.0f, 0.78f, 0.2f, 1.0f)});
+		// (2026-11-26) The アドベンチャー's scenes again.
+		Entries.Add({FSlateRect(1190, 455, 1490, 690), TEXT("ムービー"), TEXT("movie"), TEXT("MOVIE"), FLinearColor(0.75f, 0.45f, 1.0f, 1.0f)});
+		break;
+	}
 	case EChaosImpactScreen::TrainingSetup:
 	{
 		// (Who plays with which device is decided on the entry screen that follows, by who presses first.)
@@ -3208,11 +3499,19 @@ void UChaosImpactMenuWidget::BuildEntries()
 			Cast<AChaosImpactPlayerController>(GetOwningPlayer());
 		const bool bOnlineSetup = Controller && Controller->GetPlayFlow() == EChaosImpactPlayFlow::VersusOnline
 			&& Controller->GetControllerAssignmentReturnScreen() == EChaosImpactScreen::OnlinePlayers;
+		if (bPhonePanel)
+		{
+			// (The panel over everything: its とじる the one thing to press.)
+			Entries.Add({FSlateRect(1080, 716, 1330, 776), TEXT("とじる"), TEXT("phone_close"), TEXT(""), Muted});
+			break;
+		}
 		FMenuEntry Start{FSlateRect(1030, 712, 1454, 800), TEXT("キャラ選択へ"), TEXT(""), TEXT(""), Gold};
 		(void)bOnlineSetup;
 		Start.bDisabled = !(Controller && Controller->AreControllerAssignmentsComplete());
 		Entries.Add(Start);
 		Entries.Add({FSlateRect(146, 724, 470, 788), TEXT("戻る"), TEXT(""), TEXT(""), Muted});
+		// (2026-11-23) A phone as a controller: its QR code.
+		Entries.Add({FSlateRect(690, 724, 1000, 788), TEXT("スマホをつなぐ"), TEXT("phone"), TEXT(""), Ice});
 		break;
 	}
 	case EChaosImpactScreen::SoloReady:
@@ -3234,7 +3533,7 @@ void UChaosImpactMenuWidget::BuildEntries()
 		Duel.bDisabled = bPair;
 		Entries.Add(Duel);
 		Entries.Add({FSlateRect(1070, 196, 1490, 325), TEXT("合言葉マッチ"), TEXT("private"), TEXT("ROOM"), Ice});
-		Entries.Add({FSlateRect(110, 500, 550, 680), TEXT("戦績"), TEXT("record"), TEXT("RECORD"), Violet});
+		Entries.Add({FSlateRect(110, 500, 440, 680), TEXT("戦績"), TEXT("record"), TEXT("RECORD"), Violet});
 		Entries.Add({FSlateRect(1100, 718, 1490, 790),
 			FString::Printf(TEXT("なまえ  %s%s"), Sessions ? *Sessions->GetPlayerName() : TEXT(""),
 				bPair ? TEXT("  ＋(2)") : TEXT("")),
@@ -3243,8 +3542,10 @@ void UChaosImpactMenuWidget::BuildEntries()
 		Entries.Add({FSlateRect(1070, 341, 1490, 470), TEXT("トーナメント"), TEXT("tourney"), TEXT("TOURNAMENT"), Violet});
 		Entries.Add({FSlateRect(400, 718, 720, 790), TEXT("カラーエディット"), TEXT("colour_edit"), TEXT(""), Violet});
 		Entries.Add({FSlateRect(750, 718, 1070, 790), TEXT("回線チェック"), TEXT("linecheck"), TEXT(""), FLinearColor(0.2f, 0.9f, 0.5f, 1.0f)});
-		Entries.Add({FSlateRect(1050, 500, 1490, 680), TEXT("みんなのカラー"), TEXT("gallery"), TEXT("GALLERY"), FLinearColor(1.0f, 0.42f, 0.72f, 1.0f)});
-		Entries.Add({FSlateRect(580, 500, 1020, 680), TEXT("ランキング"), TEXT("ranking"), TEXT("RANKING"), Gold});
+		Entries.Add({FSlateRect(810, 500, 1140, 680), TEXT("みんなのカラー"), TEXT("gallery"), TEXT("GALLERY"), FLinearColor(1.0f, 0.42f, 0.72f, 1.0f)});
+		Entries.Add({FSlateRect(460, 500, 790, 680), TEXT("ランキング"), TEXT("ranking"), TEXT("RANKING"), Gold});
+		// (2026-11-26, the user) The プロフィールカード, from here too.
+		Entries.Add({FSlateRect(1160, 500, 1490, 680), TEXT("プロフィール"), TEXT("profile"), TEXT("PROFILE"), Ice});
 		break;
 	}
 	case EChaosImpactScreen::LineCheck:
@@ -3426,6 +3727,9 @@ void UChaosImpactMenuWidget::BuildEntries()
 		{
 			float Y = 285.0f;
 			Entries.Add({FSlateRect(490, Y, 1110, Y + 62), TEXT("ゲームに戻る"), TEXT("resume"), TEXT(""), Ice});
+			// (2026-11-26) Everyone's プロフィールカード.
+			Y += 80.0f;
+			Entries.Add({FSlateRect(490, Y, 1110, Y + 62), TEXT("メンバーのカード"), TEXT("member_cards"), TEXT(""), Gold});
 			if (Controller->CanChangeLoadoutInRoom())
 			{
 				Y += 80.0f;
@@ -3493,11 +3797,18 @@ void UChaosImpactMenuWidget::BuildEntries()
 			Entries.Add({ FSlateRect(490, 405, 1110, 467), TEXT("モード選択へ"), TEXT("goto_mode"), TEXT(""), Fire });
 			Entries.Add({ FSlateRect(490, 485, 1110, 547), TEXT("タイトル画面へ"), TEXT("goto_title"), TEXT(""), Muted });
 			Entries.Add({ FSlateRect(490, 565, 1110, 627), TEXT("設定"), TEXT("settings"), TEXT(""), Violet });
+			// (2026-11-22) The file's difficulty: each press the next one (カオス once the game has been cleared on any file).
+			{
+				const UChaosImpactSoloProgress* File = UChaosImpactSoloProgress::Load();
+				const int32 Mode = File ? File->Difficulty : ChaosImpactSolo::DifficultyNormal;
+				Entries.Add({ FSlateRect(490, 645, 1110, 707), FString::Printf(TEXT("難易度：%s"), ChaosImpactSolo::GetDifficultyName(Mode)),
+					TEXT("solo_difficulty"), TEXT(""), Mode >= ChaosImpactSolo::DifficultyHard ? Fire : Ice });
+			}
 #if !UE_BUILD_SHIPPING
 			const UChaosImpactSoloProgress* Progress = UChaosImpactSoloProgress::Load();
-			Entries.Add({ FSlateRect(490, 665, 1110, 727), Progress && Progress->bUnlockAll ? TEXT("（開発用）全部ひらくをやめる")
+			Entries.Add({ FSlateRect(490, 725, 1110, 787), Progress && Progress->bUnlockAll ? TEXT("（開発用）全部ひらくをやめる")
 				: TEXT("（開発用）マップを全部ひらく"), TEXT("map_unlock"), TEXT(""), Gold });
-			Entries.Add({ FSlateRect(490, 745, 1110, 807), TEXT("（開発用）進行をリセット"), TEXT("map_reset"), TEXT(""), Muted });
+			Entries.Add({ FSlateRect(490, 805, 1110, 867), TEXT("（開発用）進行をリセット"), TEXT("map_reset"), TEXT(""), Muted });
 #endif
 			break;
 		}
@@ -3663,8 +3974,10 @@ void UChaosImpactMenuWidget::BuildEntries()
 		// Every kind of match, in rows by kind (バトル / バトルロイヤル / そのほか / パーティ): Number its mode, greyed out with
 		// the reason when it cannot be chosen here.
 		const AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
-		static const int32 Grid[ModePickerRows][4] = {{0, 1, 2, 3}, {6, 7, 8, 9}, {4, 5, 10, AChaosImpactPlayerController::TournamentAllAtOnceChoice},
-			{11, 12, -1, -1}};
+		// (2026-11-23, the user: the tournaments moved down beside the leagues, a row of their own: 大会.)
+		static const int32 Grid[ModePickerRows][4] = {{0, 1, 2, 3}, {6, 7, 8, 9}, {4, 5, -1, -1}, {11, 12, 13, 14},
+			{10, AChaosImpactPlayerController::TournamentAllAtOnceChoice, AChaosImpactPlayerController::LeagueOneAtATimeChoice,
+				AChaosImpactPlayerController::LeagueAllAtOnceChoice}};
 		// (Upright: each kind under its own heading, two to a row.)
 		const bool bUprightPicker = IsPortraitCanvas();
 		float UprightY = 220.0f;
@@ -3673,8 +3986,9 @@ void UChaosImpactMenuWidget::BuildEntries()
 			ModePickerHeadY[GridRow] = UprightY;
 			int32 InRow = 0;
 			for (int32 Column = 0; Column < 4; ++Column) { InRow += Grid[GridRow][Column] >= 0 ? 1 : 0; }
-			const float RowsTop = UprightY + 44.0f;
-			UprightY = RowsTop + ((InRow + 1) / 2) * 118.0f + 16.0f;
+			// (Upright: five kinds now, so each a little shorter to stay above もどる.)
+			const float RowsTop = UprightY + 40.0f;
+			UprightY = RowsTop + ((InRow + 1) / 2) * 104.0f + 12.0f;
 			for (int32 Column = 0; Column < 4; ++Column)
 			{
 				const int32 Mode = Grid[GridRow][Column];
@@ -3685,13 +3999,14 @@ void UChaosImpactMenuWidget::BuildEntries()
 				FChaosImpactMatchRules Kind;
 				AChaosImpactPlayerController::ApplyMatchMode(Kind, Mode);
 				const float Left = bUprightPicker ? 60.0f + (Column % 2) * 400.0f : 300.0f + Column * 300.0f - GridRow * ModePickerStep * 0.1f;
-				const float Top = bUprightPicker ? RowsTop + (Column / 2) * 118.0f : ModePickerTop + GridRow * ModePickerStep;
+				const float Top = bUprightPicker ? RowsTop + (Column / 2) * 104.0f : ModePickerTop + GridRow * ModePickerStep;
 				// (Short names: the row says which kind it is.)
 				static const TCHAR* Names[] = {TEXT("個人戦"), TEXT("2チーム"), TEXT("3チーム"), TEXT("4チーム"), TEXT("クラッシュボール"),
 					TEXT("デュエル 1対1"), TEXT("個人戦"), TEXT("2チーム"), TEXT("3チーム"), TEXT("4チーム"), TEXT("トーナメント 1試合ずつ"),
-					TEXT("ルビーラッシュ"), TEXT("クラウンキープ"), TEXT("トーナメント 同時進行")};
-				static_assert(UE_ARRAY_COUNT(Names) == AChaosImpactPlayerController::TournamentAllAtOnceChoice + 1);
-				FMenuEntry Tile{FSlateRect(Left, Top, Left + (bUprightPicker ? 380.0f : 284.0f), Top + (bUprightPicker ? 106.0f : ModePickerTile)), Names[Mode],
+					TEXT("ルビーラッシュ"), TEXT("クラウンキープ"), TEXT("ゾンビドッジ"), TEXT("爆弾ドッジ"), TEXT("トーナメント 同時進行"),
+					TEXT("リーグ戦 1試合ずつ"), TEXT("リーグ戦 同時進行")};
+				static_assert(UE_ARRAY_COUNT(Names) == AChaosImpactPlayerController::LastModeChoice + 1);
+				FMenuEntry Tile{FSlateRect(Left, Top, Left + (bUprightPicker ? 380.0f : 284.0f), Top + (bUprightPicker ? 94.0f : ModePickerTile)), Names[Mode],
 					TEXT("mode"), FString::FromInt(Mode), ModePickerRowColor(GridRow)};
 				Tile.bDisabled = Controller && !Controller->GetMatchModeBlocker(AChaosImpactPlayerController::GetChoiceMode(Mode)).IsEmpty();
 				Entries.Add(Tile);
@@ -3707,12 +4022,13 @@ void UChaosImpactMenuWidget::BuildEntries()
 		const AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
 		const FChaosImpactMatchRules Rules = Controller ? Controller->GetPendingMatchRules() : FChaosImpactMatchRules();
 		// (With the fifth row, 合体ボール, the rows sit a little closer, so all five stay above the count of players under them.)
+		// (2026-11-26: and a sixth, the BGM, with its 試聴: six rows closer still.)
 		const bool bFiveRows = Controller && Controller->CanChooseFusionRule();
 		// (Upright: the rows across the whole width, lower under the heading.)
 		const bool bUprightRules = IsPortraitCanvas();
-		const float RowStep = bUprightRules ? 94.0f : bFiveRows ? 76.0f : 92.0f;
-		const float RowHeight = bUprightRules ? 80.0f : bFiveRows ? 64.0f : 76.0f;
-		const float RowTop = bUprightRules ? 236.0f : bFiveRows ? 196.0f : 200.0f;
+		const float RowStep = bUprightRules ? 88.0f : bFiveRows ? 64.0f : 92.0f;
+		const float RowHeight = bUprightRules ? 76.0f : bFiveRows ? 56.0f : 76.0f;
+		const float RowTop = bUprightRules ? 236.0f : bFiveRows ? 188.0f : 200.0f;
 		const float RowLeft = bUprightRules ? 64.0f : 110.0f;
 		const float RowRight = bUprightRules ? 836.0f : 880.0f;
 		const auto Row = [this, RowStep, RowHeight, RowTop, RowLeft, RowRight](const int32 Index, const TCHAR* Label, const FString& Value,
@@ -3728,7 +4044,7 @@ void UChaosImpactMenuWidget::BuildEntries()
 		if (Rules.bTournament)
 		{
 			Row(0, TEXT("進め方"), FString(Rules.Tournament.Mode == EChaosImpactTournamentMode::Simultaneous ? TEXT("同時進行") : TEXT("1試合ずつ"))
-				+ (Rules.Tournament.bPlacementMatches ? TEXT("・順位決定戦あり") : TEXT("")), Ice, false);
+				+ (Rules.Tournament.bPlacementMatches ? TEXT("・順位決定戦あり") : TEXT("")) + (Rules.Tournament.bLeague ? TEXT("・総当たり") : TEXT("")), Ice, false);
 		}
 		else if (Rules.bDuel)
 		{
@@ -3736,7 +4052,12 @@ void UChaosImpactMenuWidget::BuildEntries()
 		}
 		else if (Rules.bBattleRoyale)
 		{
-			Row(0, TEXT("試合時間"), TEXT("2分"), Ice, true);
+			Row(0, TEXT("試合時間"), FString::Printf(TEXT("%d分"), ChaosImpactMatch::RoyaleMinutes), Ice, true);
+		}
+		else if (Rules.IsBombDodge())
+		{
+			// (No bell: the row chooses the fuse instead.)
+			Row(0, TEXT("爆発まで"), ChaosImpactMatch::DescribeBombFuse(Rules.BombFuse), Ice, false);
 		}
 		else
 		{
@@ -3787,6 +4108,15 @@ void UChaosImpactMenuWidget::BuildEntries()
 		if (Controller && Controller->CanChooseFusionRule())
 		{
 			Row(4, TEXT("合体ボール"), Rules.bFusionBalls ? TEXT("あり") : TEXT("なし"), Rules.bFusionBalls ? Gold : Muted, false);
+			// (Index 8, 2026-11-26: the battle's music, ランダム or one of them; index 9 beside it: 試聴 of the one shown.)
+			Row(5, TEXT("BGM"), UChaosImpactMusic::GetBattleSongName(Rules.BattleSong), Rules.BattleSong < 0 ? Muted : Ice, false);
+			FMenuEntry& Song = Entries.Last();
+			const float ListenW = bUprightRules ? 170.0f : 150.0f;
+			const FSlateRect SongRow = Song.Rect;
+			Song.Rect.Right -= ListenW + 12.0f;
+			const bool bListening = UChaosImpactMusic::GetBattlePreview(Controller) >= 0;
+			Entries.Add({FSlateRect(SongRow.Right - ListenW, SongRow.Top, SongRow.Right, SongRow.Bottom), bListening ? TEXT("停止") : TEXT("試聴"),
+				TEXT("listen"), TEXT(""), bListening ? Fire : Violet});
 		}
 		break;
 	}
@@ -4052,14 +4382,15 @@ void UChaosImpactMenuWidget::PlaceOnlineEntriesForPhone()
 	switch (Screen)
 	{
 	case EChaosImpactScreen::MultiReady:
-		if (Entries.Num() == 11)
+		if (Entries.Num() == 12)
 		{
-			// 8人 and 1v1 big; 合言葉 and トーナメント; 戦績 / ランキング / みんなのカラー; カラーエディット and 回線チェック;
+			// 8人 and 1v1 big; 合言葉 and トーナメント; 戦績 / ランキング / みんなのカラー / プロフィール; カラーエディット and 回線チェック;
 			// 戻る and なまえ at the bottom.
 			const FSlateRect Places[] = {FSlateRect(60, 380, 840, 620), FSlateRect(60, 640, 840, 880), FSlateRect(60, 900, 440, 1070),
-				FSlateRect(60, 1090, 310, 1270), FSlateRect(460, 1440, 840, 1530), BackRect, FSlateRect(460, 900, 840, 1070),
-				FSlateRect(60, 1290, 440, 1390), FSlateRect(460, 1290, 840, 1390), FSlateRect(590, 1090, 840, 1270), FSlateRect(325, 1090, 575, 1270)};
-			for (int32 Index = 0; Index < 11; ++Index)
+				FSlateRect(60, 1090, 245, 1270), FSlateRect(460, 1440, 840, 1530), BackRect, FSlateRect(460, 900, 840, 1070),
+				FSlateRect(60, 1290, 440, 1390), FSlateRect(460, 1290, 840, 1390), FSlateRect(455, 1090, 640, 1270), FSlateRect(258, 1090, 443, 1270),
+				FSlateRect(655, 1090, 840, 1270)};
+			for (int32 Index = 0; Index < 12; ++Index)
 			{
 				Entries[Index].Rect = Places[Index];
 			}
@@ -4186,7 +4517,13 @@ FReply UChaosImpactMenuWidget::NativeOnTouchStarted(const FGeometry& InGeometry,
 	if (IsPaintStudioTouch())
 	{
 		// ペイント: every finger to the studio itself (drawing and moving the view told apart there).
-		ColourEdit->GetStudio()->TouchStart(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
+		GetActiveStudio()->TouchStart(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
+		return FReply::Handled().CaptureMouse(TakeWidget());
+	}
+	if (IsMyCharaMakerTouch())
+	{
+		// キャラクリエイト: every finger to the maker (one works as the mouse; two pinch and twist on the model).
+		MyCharaMaker->TouchStart(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
 		return FReply::Handled().CaptureMouse(TakeWidget());
 	}
 	if (!IsTouchLayoutEditorOpen())
@@ -4207,7 +4544,12 @@ FReply UChaosImpactMenuWidget::NativeOnTouchMoved(const FGeometry& InGeometry, c
 {
 	if (IsPaintStudioTouch())
 	{
-		ColourEdit->GetStudio()->TouchMove(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
+		GetActiveStudio()->TouchMove(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
+		return FReply::Handled();
+	}
+	if (IsMyCharaMakerTouch())
+	{
+		MyCharaMaker->TouchMove(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
 		return FReply::Handled();
 	}
 	if (!IsTouchLayoutEditorOpen())
@@ -4223,14 +4565,19 @@ FReply UChaosImpactMenuWidget::NativeOnTouchMoved(const FGeometry& InGeometry, c
 
 FReply UChaosImpactMenuWidget::NativeOnTouchEnded(const FGeometry& InGeometry, const FPointerEvent& InGestureEvent)
 {
-	if (ColourEdit && ColourEdit->GetStudio() && UChaosImpactMenuWidget::IsPhoneBuild())
+	if (UChaosImpactPaintStudio* TouchStudio = GetActiveStudio(); TouchStudio && UChaosImpactMenuWidget::IsPhoneBuild())
 	{
 		// (A finger lifting after ペイント closed is still let go there: nothing left held.)
-		ColourEdit->GetStudio()->TouchEnd(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
-		if (IsPaintStudioTouch() || ColourEdit->GetStudio()->IsOpen())
+		TouchStudio->TouchEnd(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
+		if (IsPaintStudioTouch() || TouchStudio->IsOpen())
 		{
 			return FReply::Handled().ReleaseMouseCapture();
 		}
+	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && IsPhoneBuild())
+	{
+		MyCharaMaker->TouchEnd(static_cast<int32>(InGestureEvent.GetPointerIndex()), ToDesignPoint(InGeometry, InGestureEvent.GetScreenSpacePosition()));
+		return FReply::Handled().ReleaseMouseCapture();
 	}
 	if (!IsTouchLayoutEditorOpen())
 	{
@@ -4259,7 +4606,252 @@ bool UChaosImpactMenuWidget::IsUprightCanvas()
 
 bool UChaosImpactMenuWidget::IsQuitArmed() const
 {
-	return Screen == EChaosImpactScreen::ModeSelect && SelectedIndex == 7 && FPlatformTime::Seconds() - QuitArmedAt < 3.0;
+	return Screen == EChaosImpactScreen::ModeSelect && Entries.IsValidIndex(SelectedIndex) && Entries[SelectedIndex].Detail == TEXT("quit")
+		&& FPlatformTime::Seconds() - QuitArmedAt < 3.0;
+}
+
+TArray<AChaosImpactPlayerState*> UChaosImpactMenuWidget::GetCardMembers() const
+{
+	TArray<AChaosImpactPlayerState*> Out;
+	if (const AChaosImpactGameState* Room = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr)
+	{
+		for (AChaosImpactPlayerState* Member : Room->GetMembersInJoinOrder())
+		{
+			if (Member && !Member->IsABot())
+			{
+				Out.Add(Member);
+			}
+		}
+	}
+	return Out;
+}
+
+void UChaosImpactMenuWidget::StepMemberCard(const int32 Step)
+{
+	const int32 Count = GetCardMembers().Num();
+	if (Count <= 1)
+	{
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiDeny);
+		return;
+	}
+	MemberCardIndex = (MemberCardIndex + Step + Count) % Count;
+	MemberCardAt = FPlatformTime::Seconds();
+	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiSelect);
+}
+
+bool UChaosImpactMenuWidget::HandleMemberCardsKey(const FKeyEvent& InKeyEvent)
+{
+	const FKey Key = ChaosImpactSettings::ToMenuKey(InKeyEvent.GetKey(), InKeyEvent.GetInputDeviceId().GetId());
+	if (Key == EKeys::Left || Key == EKeys::A || Key == EKeys::Gamepad_DPad_Left || Key == EKeys::Gamepad_LeftShoulder || Key == EKeys::Q)
+	{
+		StepMemberCard(-1);
+		return true;
+	}
+	if (Key == EKeys::Right || Key == EKeys::D || Key == EKeys::Gamepad_DPad_Right || Key == EKeys::Gamepad_RightShoulder || Key == EKeys::E)
+	{
+		StepMemberCard(1);
+		return true;
+	}
+	if (!InKeyEvent.IsRepeat() && (Key == EKeys::Escape || Key == EKeys::BackSpace || Key == EKeys::Gamepad_FaceButton_Right || Key == EKeys::P
+		|| Key == EKeys::Enter || Key == EKeys::Gamepad_FaceButton_Bottom))
+	{
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiBack);
+		if (AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(GetOwningPlayer()))
+		{
+			Controller->CloseMemberCards();
+		}
+		return true;
+	}
+	return false;
+}
+
+int32 UChaosImpactMenuWidget::PaintMemberCards(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer, const float T) const
+{
+	namespace CP = ChaosImpactPaint;
+	const TArray<AChaosImpactPlayerState*> Members = GetCardMembers();
+	const float In = EaseOut(T / 0.25f);
+	const CP::FPainter Dim{Design, Elements, Layer, In};
+	Dim.Box(-600.0f, -400.0f, 2800.0f, 2400.0f, FLinearColor(0.0f, 0.005f, 0.02f, 0.72f));
+	PaintHeader(Design, Elements, Layer + 1, TEXT("MEMBERS"), T);
+	const bool bUpright = IsPortraitCanvas();
+	const float Now = static_cast<float>(FPlatformTime::Seconds());
+	if (Members.IsEmpty())
+	{
+		CP::FPainter{Design, Elements, Layer + 2, In}.Text(TEXT("メンバーがいません"), bUpright ? 450.0f : 800.0f, bUpright ? 700.0f : 420.0f, 28.0f, Paper,
+			CP::ETextAlign::Center, TEXT("Black"));
+		return Layer + 10;
+	}
+	const int32 Index = FMath::Clamp(MemberCardIndex, 0, Members.Num() - 1);
+	const AChaosImpactPlayerState* Member = Members[Index];
+	FChaosImpactProfileCard Card = Member->ProfileCard;
+	if (!Card.bValid)
+	{
+		// A game without cards: a plain one from what the room knows.
+		ChaosImpactCollectionPaint::FIcon Face;
+		Face.Index = FMath::Clamp(Member->CharacterIndex, 0, ChaosImpactRecords::CharacterCount() - 1);
+		Card.bValid = true;
+		Card.Icon = Face.Pack();
+		Card.Favorite = static_cast<uint8>(Face.Index);
+	}
+	Card.Name = Member->GetPlayerName();
+	// The card, big, sliding in as it changes.
+	const float Slide = EaseOut(static_cast<float>(FPlatformTime::Seconds() - MemberCardAt) / 0.22f);
+	const FBox2D Box = bUpright ? FBox2D(FVector2D(40.0, 640.0), FVector2D(860.0, 1050.0)) : FBox2D(FVector2D(300.0, 190.0), FVector2D(1300.0, 690.0));
+	const FVector2D Offset((1.0f - Slide) * 40.0f, 0.0f);
+	ChaosImpactProfileCard::Paint(CP::FPainter{Design, Elements, Layer + 4, In * Slide}, FBox2D(Box.Min + Offset, Box.Max + Offset), Card, Now);
+	// Who it is in the room, and how many there are.
+	const CP::FPainter Words{Design, Elements, Layer + 120, In};
+	const FString Count = FString::Printf(TEXT("%d / %d"), Index + 1, Members.Num());
+	const float WordsY = bUpright ? 590.0f : 712.0f;
+	Words.Text(Count, bUpright ? 450.0f : 800.0f, WordsY, 22.0f, Gold, CP::ETextAlign::Center, TEXT("Black"));
+	FString Tags;
+	if (Member->bRoomHost) { Tags += TEXT("ホスト"); }
+	if (GetOwningPlayer() && Member == GetOwningPlayer()->PlayerState) { Tags += Tags.IsEmpty() ? TEXT("あなた") : TEXT(" ・ あなた"); }
+	if (!Tags.IsEmpty())
+	{
+		Words.Text(Tags, bUpright ? 450.0f : 800.0f, WordsY - 30.0f, 17.0f, WithAlpha(Paper, 0.7f), CP::ETextAlign::Center, TEXT("Bold"));
+	}
+	// The buttons: ◀ ▶ (by mouse and touch; the keys flip too) and とじる.
+	for (int32 Button = 0; Button < Entries.Num(); ++Button)
+	{
+		const FMenuEntry& Entry = Entries[Button];
+		const bool bOn = Button == SelectedIndex;
+		const float X = Entry.Rect.Left, Y = Entry.Rect.Top, W = Entry.Rect.Right - Entry.Rect.Left, H = Entry.Rect.Bottom - Entry.Rect.Top;
+		const CP::FPainter B{Design, Elements, Layer + 130 + Button * 4, In};
+		const bool bArrow = Entry.Detail != TEXT("mc_close");
+		if (bArrow && Members.Num() <= 1)
+		{
+			continue;
+		}
+		CP::RoundedBox(B, X, Y, W, H, 14.0f, bOn ? Gold : FLinearColor(0.08f, 0.1f, 0.2f, 0.95f));
+		CP::HudAbove(B, 1).Outline(X, Y, W, H, WithAlpha(Paper, 0.2f), 1.5f);
+		if (bArrow)
+		{
+			const FVector2D C(X + W * 0.5f, Y + H * 0.5f);
+			const float Dir = Entry.Detail == TEXT("mc_prev") ? -1.0f : 1.0f;
+			CP::HudPoly(CP::HudAbove(B, 2), {C + FVector2D(Dir * 16.0f, 0.0), C + FVector2D(-Dir * 12.0f, -22.0f), C + FVector2D(-Dir * 12.0f, 22.0f)},
+				CP::SolidFill(bOn ? Ink : Paper), 1);
+		}
+		else
+		{
+			CP::HudAbove(B, 2).Text(Entry.Title, X + W * 0.5f, Y + (H - 26.0f * 1.35f) * 0.5f, 26.0f, bOn ? Ink : Paper, CP::ETextAlign::Center, TEXT("Black"));
+		}
+	}
+	// The keys, by the device in use.
+	const EChaosImpactDevice Device = ChaosImpactHints::GetDevice(GetOwningPlayer());
+	const FString Keys = ChaosImpactHints::Text(Device, Members.Num() > 1 ? TEXT("{DPad}  ほかのメンバー　{Back}  とじる") : TEXT("{Back}  とじる"));
+	Words.Text(Keys, bUpright ? 450.0f : 800.0f, bUpright ? 1560.0f : 846.0f, CP::HudFit(Keys, 18.0f, 800.0f, TEXT("Bold")), WithAlpha(Paper, 0.7f),
+		CP::ETextAlign::Center, TEXT("Bold"));
+	return Layer + 200;
+}
+
+int32 UChaosImpactMenuWidget::PaintMovieRoom(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer, const float T) const
+{
+	namespace CP = ChaosImpactPaint;
+	using ChaosImpactMovies::EMovie;
+	PaintHeader(Design, Elements, Layer, TEXT("MOVIE"), T);
+	const float Now = static_cast<float>(FPlatformTime::Seconds());
+	int32 Open = 0;
+	for (int32 Index = 0; Index < Entries.Num(); ++Index)
+	{
+		const FMenuEntry& Entry = Entries[Index];
+		const float X = Entry.Rect.Left, Y = Entry.Rect.Top, W = Entry.Rect.Right - Entry.Rect.Left, H = Entry.Rect.Bottom - Entry.Rect.Top;
+		const bool bOn = Index == SelectedIndex;
+		const float In = EaseOut((T - Index * 0.05f) / 0.3f);
+		const CP::FPainter C{Design, Elements, Layer + 10 + Index * 30, In};
+		if (Entry.Detail == TEXT("back"))
+		{
+			CP::RoundedBox(C, X, Y, W, H, 12.0f, bOn ? Paper : FLinearColor(0.08f, 0.1f, 0.18f, 0.95f));
+			CP::HudAbove(C, 1).Text(Entry.Title, X + W * 0.5f, Y + (H - 24.0f * 1.35f) * 0.5f, 24.0f, bOn ? Ink : Paper, CP::ETextAlign::Center, TEXT("Black"));
+			continue;
+		}
+		const bool bOpen = !Entry.bDisabled;
+		Open += bOpen ? 1 : 0;
+		const EMovie Movie = static_cast<EMovie>(FCString::Atoi(*Entry.Detail.RightChop(6)));
+		// A film frame: the picture (dark until seen), sprocket holes along its top and bottom, its title on a band.
+		if (bOn)
+		{
+			const float Pulse = 0.6f + 0.4f * FMath::Sin(Now * 5.0f);
+			CP::RoundedBox(C, X - 7.0f, Y - 7.0f, W + 14.0f, H + 14.0f, 14.0f, WithAlpha(Gold, 0.5f + 0.4f * Pulse));
+		}
+		CP::RoundedBox(CP::HudAbove(C, 1), X, Y, W, H, 10.0f, FLinearColor(0.02f, 0.02f, 0.04f, 1.0f));
+		const float Hole = 20.0f;
+		const FBox2D Picture(FVector2D(X + 10.0f, Y + Hole + 6.0f), FVector2D(X + W - 10.0f, Y + H - Hole - 6.0f));
+		if (const FSlateBrush* Brush = ChaosImpactCollectionPaint::GetPicture(ChaosImpactMovies::GetPicture(Movie)))
+		{
+			const FVector2f Size(Picture.GetSize());
+			FSlateDrawElement::MakeBox(Elements, C.Layer + 2, Design.ToPaintGeometry(Size, FSlateLayoutTransform(FVector2f(Picture.Min))), Brush,
+				ESlateDrawEffect::None, WithAlpha(bOpen ? FLinearColor::White : FLinearColor(0.04f, 0.04f, 0.06f, 1.0f), In));
+		}
+		for (int32 Sprocket = 0; Sprocket < static_cast<int32>(W / 34.0f); ++Sprocket)
+		{
+			const float SX = X + 14.0f + Sprocket * 34.0f;
+			CP::RoundedBox(CP::HudAbove(C, 3), SX, Y + 5.0f, 18.0f, 11.0f, 3.0f, FLinearColor(0.85f, 0.85f, 0.9f, 0.85f));
+			CP::RoundedBox(CP::HudAbove(C, 3), SX, Y + H - 16.0f, 18.0f, 11.0f, 3.0f, FLinearColor(0.85f, 0.85f, 0.9f, 0.85f));
+		}
+		const CP::FPainter Band = CP::HudAbove(C, 4);
+		Band.Box(X + 10.0f, Y + H - Hole - 64.0f, W - 20.0f, 58.0f, FLinearColor(0.0f, 0.0f, 0.03f, 0.72f));
+		const FString Title = bOpen ? Entry.Title : FString(TEXT("？？？"));
+		CP::HudAbove(Band, 1).Text(Title, X + 24.0f, Y + H - Hole - 62.0f, CP::HudFit(Title, 24.0f, W - 48.0f, TEXT("Black")), Paper, CP::ETextAlign::Left, TEXT("Black"));
+		const FString Line = bOpen ? FString(ChaosImpactMovies::GetBlurb(Movie)) : FString(TEXT("アドベンチャーで見ると追加されます"));
+		CP::HudAbove(Band, 1).Text(Line, X + 24.0f, Y + H - Hole - 30.0f, CP::HudFit(Line, 15.0f, W - 48.0f, TEXT("Bold")), WithAlpha(Paper, 0.7f), CP::ETextAlign::Left, TEXT("Bold"));
+		if (bOpen)
+		{
+			// A play mark in the middle.
+			const FVector2D Mid(X + W * 0.5f, Y + (H - Hole - 64.0f) * 0.5f + Hole * 0.5f);
+			const float R = bOn ? 34.0f : 28.0f;
+			CP::HudAbove(Band, 2).Disc(Mid, R, FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
+			CP::HudPoly(CP::HudAbove(Band, 3), {Mid + FVector2D(-R * 0.35f, -R * 0.5f), Mid + FVector2D(R * 0.55f, 0.0), Mid + FVector2D(-R * 0.35f, R * 0.5f)},
+				CP::SolidFill(bOn ? Gold : Paper), 1);
+		}
+		else
+		{
+			CP::HudAbove(Band, 2).Text(TEXT("LOCK"), X + W * 0.5f, Y + H * 0.32f, 26.0f, WithAlpha(Paper, 0.4f), CP::ETextAlign::Center, TEXT("BlackItalic"));
+		}
+	}
+	const FString Count = FString::Printf(TEXT("見られるムービー  %d / %d"), Open, static_cast<int32>(EMovie::Count));
+	CP::FPainter{Design, Elements, Layer + 300}.Text(Count, IsPortraitCanvas() ? 840.0f : 1490.0f, IsPortraitCanvas() ? 1400.0f : 740.0f, 20.0f, Gold,
+		CP::ETextAlign::Right, TEXT("Black"));
+	return Layer + 320;
+}
+
+int32 UChaosImpactMenuWidget::SpatialMove(const int32 From, const bool bLeft, const bool bRight, const bool bUp, const bool bDown) const
+{
+	if (!Entries.IsValidIndex(From) || !(bLeft || bRight || bUp || bDown))
+	{
+		return From;
+	}
+	const FVector2D Way(bRight ? 1.0 : bLeft ? -1.0 : 0.0, bDown ? 1.0 : bUp ? -1.0 : 0.0);
+	const FSlateRect& Here = Entries[From].Rect;
+	const FVector2D At((Here.Left + Here.Right) * 0.5, (Here.Top + Here.Bottom) * 0.5);
+	int32 Best = From;
+	double BestScore = TNumericLimits<double>::Max();
+	for (int32 Index = 0; Index < Entries.Num(); ++Index)
+	{
+		if (Index == From)
+		{
+			continue;
+		}
+		const FSlateRect& There = Entries[Index].Rect;
+		// From this tile's edge toward the other's nearest point (a tall tile beside two short ones reaches both).
+		const FVector2D Near(FMath::Clamp(At.X, static_cast<double>(There.Left), static_cast<double>(There.Right)),
+			FMath::Clamp(At.Y, static_cast<double>(There.Top), static_cast<double>(There.Bottom)));
+		const FVector2D Centre((There.Left + There.Right) * 0.5, (There.Top + There.Bottom) * 0.5);
+		const FVector2D To = (Near - At).IsNearlyZero() ? Centre - At : Near - At;
+		const double Along = FVector2D::DotProduct(To, Way);
+		if (Along <= 1.0)
+		{
+			continue;
+		}
+		const double Across = FMath::Abs(FVector2D::CrossProduct(To, Way));
+		const double Score = Along + Across * 2.2;
+		if (Score < BestScore)
+		{
+			BestScore = Score;
+			Best = Index;
+		}
+	}
+	return Best;
 }
 
 bool UChaosImpactMenuWidget::IsPhoneBuild()
@@ -4288,9 +4880,11 @@ bool UChaosImpactMenuWidget::HasPortraitLayout(const EChaosImpactScreen Which)
 {
 	// The screens laid out upright too (the rest stay landscape, letterboxed, until they are).
 	return Which == EChaosImpactScreen::Title || Which == EChaosImpactScreen::ModeSelect || Which == EChaosImpactScreen::VSSelect
+		|| Which == EChaosImpactScreen::PracticeSelect || Which == EChaosImpactScreen::MyRoom || Which == EChaosImpactScreen::MovieRoom
 		|| Which == EChaosImpactScreen::TrainingSetup || Which == EChaosImpactScreen::CharacterSelect || Which == EChaosImpactScreen::MatchRules
 		|| Which == EChaosImpactScreen::StageSelect || Which == EChaosImpactScreen::Pause || Which == EChaosImpactScreen::Settings
-		|| Which == EChaosImpactScreen::ColourEdit || Which == EChaosImpactScreen::DojoSelect || Which == EChaosImpactScreen::TourneyEntry
+		|| Which == EChaosImpactScreen::ColourEdit || Which == EChaosImpactScreen::MyCharaMaker || Which == EChaosImpactScreen::DojoSelect
+		|| Which == EChaosImpactScreen::TourneyEntry
 		|| Which == EChaosImpactScreen::TourneySeat || Which == EChaosImpactScreen::MatchEnd || IsOnlineMenuScreen(Which);
 }
 
@@ -4341,7 +4935,44 @@ void UChaosImpactMenuWidget::NativeTick(const FGeometry& MyGeometry, const float
 	}
 	// Slate continues to animate while the gameplay world is paused.
 	const double Now = FPlatformTime::Seconds();
+	// The title's arrival waits behind a loading screen (it starts from the top once that has gone), and runs on a clock
+	// whose steps are kept short: the first frames after a level loads come slowly, and it was seen from its middle.
+	if (Screen == EChaosImpactScreen::Title)
+	{
+		if (const UChaosImpactLoadingSubsystem* Loading = UChaosImpactLoadingSubsystem::Get(this); Loading && Loading->IsShowing())
+		{
+			ScreenStartedAt = Now;
+		}
+		else if (Now - ScreenStartedAt < ChaosImpactTitleIntro::SettledAt + 0.5)
+		{
+			const double Shown = FMath::Min(static_cast<double>(AnimationSeconds) + FMath::Min(static_cast<double>(InDeltaTime), 1.0 / 30.0),
+				Now - ScreenStartedAt);
+			ScreenStartedAt = Now - Shown;
+		}
+	}
 	AnimationSeconds = static_cast<float>(Now - ScreenStartedAt);
+	// The title's arrival: each moment's sound as it comes (from the top again whenever the title opens again).
+	if (Screen == EChaosImpactScreen::Title)
+	{
+		if (AChaosImpactPlayerController* Owner = Cast<AChaosImpactPlayerController>(GetOwningPlayer()))
+		{
+			if (AChaosImpactTitleDemo* Demo = Owner->GetTitleDemo())
+			{
+				// (The camera pulls back from the landing, as the dark parts.)
+				Demo->SetIntroTime(AnimationSeconds - ChaosImpactTitleIntro::ImpactAt);
+			}
+		}
+		if (AnimationSeconds < TitleSoundsAt)
+		{
+			TitleSoundsAt = -1.0f;
+		}
+		ChaosImpactTitleIntro::PlaySounds(this, TitleSoundsAt, AnimationSeconds);
+		TitleSoundsAt = AnimationSeconds;
+	}
+	else
+	{
+		TitleSoundsAt = -1.0f;
+	}
 	// The cursor moved to another entry (keys, stick or mouse): a tick. A new screen starting on its first does not.
 	if (Screen == SoundScreen && SelectedIndex != SoundSelectedIndex && SoundSelectedIndex != INDEX_NONE && Entries.IsValidIndex(SelectedIndex))
 	{
@@ -4419,6 +5050,10 @@ void UChaosImpactMenuWidget::NativeTick(const FGeometry& MyGeometry, const float
 	{
 		ColourEdit->Tick(InDeltaTime);
 	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker)
+	{
+		MyCharaMaker->Tick(InDeltaTime);
+	}
 	if (Screen == EChaosImpactScreen::Gallery && Gallery)
 	{
 		Gallery->Tick(InDeltaTime);
@@ -4427,6 +5062,17 @@ void UChaosImpactMenuWidget::NativeTick(const FGeometry& MyGeometry, const float
 			if (AChaosImpactPlayerController* Owner = Cast<AChaosImpactPlayerController>(GetOwningPlayer()))
 			{
 				Owner->ShowMenuScreen(EChaosImpactScreen::MultiReady);
+			}
+		}
+	}
+	if (Screen == EChaosImpactScreen::Collection && CollectionBoard)
+	{
+		CollectionBoard->Tick(InDeltaTime);
+		if (CollectionBoard->ConsumeLeave())
+		{
+			if (AChaosImpactPlayerController* Owner = Cast<AChaosImpactPlayerController>(GetOwningPlayer()))
+			{
+				Owner->ShowMenuScreen(CollectionReturnScreen);
 			}
 		}
 	}
@@ -4502,6 +5148,7 @@ void UChaosImpactMenuWidget::NativeTick(const FGeometry& MyGeometry, const float
 #endif
 		const bool bHideLevel = (bPhoneMenu || (Screen == EChaosImpactScreen::CharacterSelect && CharacterSelect && CharacterSelect->IsOpen())
 			|| (Screen == EChaosImpactScreen::ColourEdit && ColourEdit && ColourEdit->IsOpen())
+			|| (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen())
 			|| (Screen == EChaosImpactScreen::Gallery && Gallery && Gallery->IsOpen())
 			|| (IsBoardScreen() && RecordBoards && RecordBoards->IsOpen())
 			|| (Screen == EChaosImpactScreen::TourneyEntry && TourneyEntry && TourneyEntry->IsOpen()))
@@ -4724,7 +5371,8 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 			DemoBrush.ImageSize = FVector2D(AChaosImpactTitleDemo::PictureWidth, AChaosImpactTitleDemo::PictureHeight);
 			DemoBrush.DrawAs = ESlateBrushDrawType::Image;
 		}
-		PaintBackdrop(DesignGeometry, OutDrawElements, BaseLayer + 1, T, DemoAlpha > 0.0f ? &DemoBrush : nullptr, DemoAlpha);
+		PaintBackdrop(DesignGeometry, OutDrawElements, BaseLayer + 1, T, DemoAlpha > 0.0f ? &DemoBrush : nullptr, DemoAlpha,
+			Screen == EChaosImpactScreen::Title ? ChaosImpactTitleIntro::GetOpen(T) : 1.0f);
 	}
 
 	if (Screen == EChaosImpactScreen::CharacterSelect && CharacterSelect)
@@ -4739,6 +5387,12 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 		PaintEnterWipe(DesignGeometry, OutDrawElements, EditLayer + 1, T);
 		return EditLayer + 2;
 	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker)
+	{
+		const int32 MakerLayer = MyCharaMaker->Paint(DesignGeometry, OutDrawElements, BaseLayer + 2);
+		PaintEnterWipe(DesignGeometry, OutDrawElements, MakerLayer + 1, T);
+		return MakerLayer + 2;
+	}
 	if (Screen == EChaosImpactScreen::Gallery && Gallery)
 	{
 		const int32 GalleryLayer = Gallery->Paint(DesignGeometry, OutDrawElements, BaseLayer + 2);
@@ -4751,6 +5405,23 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 		PaintEnterWipe(DesignGeometry, OutDrawElements, BoardLayer + 1, T);
 		return BoardLayer + 2;
 	}
+	if (Screen == EChaosImpactScreen::MemberCards)
+	{
+		return PaintMemberCards(DesignGeometry, OutDrawElements, BaseLayer + 2, T);
+	}
+	if (Screen == EChaosImpactScreen::MovieRoom)
+	{
+		return PaintMovieRoom(DesignGeometry, OutDrawElements, BaseLayer + 2, T);
+	}
+	if (Screen == EChaosImpactScreen::Collection && CollectionBoard)
+	{
+		PaintHeader(DesignGeometry, OutDrawElements, BaseLayer + 2, CollectionBoard->GetPageTitle(), T);
+		// (Upright: the board's 1600 x 900 page across the narrow screen, in its middle.)
+		const int32 BoardLayer = CollectionBoard->Paint(IsPortraitCanvas() ? DesignGeometry.MakeChild(FVector2f(1600.0f, 900.0f),
+			FSlateLayoutTransform(CollectionUprightScale, FVector2f(0.0f, CollectionUprightTop))) : DesignGeometry, OutDrawElements, BaseLayer + 4);
+		PaintEnterWipe(DesignGeometry, OutDrawElements, BoardLayer + 1, T);
+		return BoardLayer + 2;
+	}
 	if (Screen == EChaosImpactScreen::DojoSelect && DojoMenu)
 	{
 		const int32 ListLayer = DojoMenu->Paint(DesignGeometry, OutDrawElements, BaseLayer + 2);
@@ -4758,14 +5429,14 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 		return ListLayer + 2;
 	}
 	const bool bPhoneLocal = Screen == EChaosImpactScreen::TrainingSetup && Entries.Num() == 3 && Entries[0].Detail == TEXT("play");
-	if ((Screen == EChaosImpactScreen::ModeSelect && Entries.Num() >= 7) || (Screen == EChaosImpactScreen::VSSelect && Entries.Num() == 4) || bPhoneLocal)
+	const bool bKindTiles = Screen == EChaosImpactScreen::ModeSelect || Screen == EChaosImpactScreen::PracticeSelect || Screen == EChaosImpactScreen::MyRoom;
+	if (bKindTiles || (Screen == EChaosImpactScreen::VSSelect && Entries.Num() == 4) || bPhoneLocal)
 	{
 		// The online menu's tiles: the chosen one drawn last (its glow over its neighbours), the bar along the bottom.
 		const bool bMode = Screen == EChaosImpactScreen::ModeSelect;
 		ChaosImpactModeMenu::SetPhone(IsPhoneLayout());
-		PaintHeader(DesignGeometry, OutDrawElements, BaseLayer + 2, bMode ? TEXT("MODE SELECT") : bPhoneLocal ? TEXT("VS LOCAL") : TEXT("VS MODE"), T);
-		static const TCHAR* ModeKinds[] = {TEXT("solo"), TEXT("vs"), TEXT("training"), TEXT("back"), TEXT("settings"), TEXT("colour"), TEXT("dojo"),
-			TEXT("quit")};
+		PaintHeader(DesignGeometry, OutDrawElements, BaseLayer + 2, bMode ? TEXT("MODE SELECT") : Screen == EChaosImpactScreen::PracticeSelect ? TEXT("PRACTICE")
+			: Screen == EChaosImpactScreen::MyRoom ? TEXT("MY ROOM") : bPhoneLocal ? TEXT("VS LOCAL") : TEXT("VS MODE"), T);
 		static const TCHAR* VersusKinds[] = {TEXT("local"), TEXT("online"), TEXT("vsback"), TEXT("tourney")};
 		static const TCHAR* LocalKinds[] = {TEXT("cpuvs"), TEXT("watch"), TEXT("localback")};
 		const auto TileOf = [&](const int32 Index, const FSlateRect& At)
@@ -4773,7 +5444,8 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 			ChaosImpactModeMenu::FTile Tile;
 			Tile.Rect = At;
 			Tile.Name = Entries[Index].Title;
-			Tile.Kind = bMode ? (Index == 7 && IsQuitArmed() ? TEXT("quitarmed") : ModeKinds[Index]) : bPhoneLocal ? LocalKinds[Index] : VersusKinds[Index];
+			Tile.Kind = bKindTiles ? (Entries[Index].Detail == TEXT("quit") && IsQuitArmed() ? FString(TEXT("quitarmed")) : Entries[Index].Detail)
+				: bPhoneLocal ? FString(LocalKinds[Index]) : FString(VersusKinds[Index]);
 			Tile.Big = Entries[Index].Number;
 			Tile.Accent = Entries[Index].Accent;
 			Tile.bDisabled = Entries[Index].bDisabled;
@@ -4803,13 +5475,18 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 			const bool bTouchKeys = IsPhoneLayout() && !ChaosImpactHints::IsPad(Device);
 			ChaosImpactModeMenu::PaintInfoBar(DesignGeometry, OutDrawElements, TileLayer, TileOf(SelectedIndex, Entries[SelectedIndex].Rect),
 				IsPortraitCanvas() ? FSlateRect(60.0f + (1.0f - BarIn) * 60.0f, 1290.0f, 840.0f, 1400.0f)
-					: FSlateRect((Entries.Num() > 7 ? 730.0f : 430.0f) + (1.0f - BarIn) * 80.0f, 718.0f, 1490.0f, 790.0f),
+					: FSlateRect((bMode ? (Entries.Num() > 6 ? 1075.0f : 600.0f) : 430.0f) + (1.0f - BarIn) * 80.0f, 718.0f, 1490.0f, 790.0f),
 				bTouchKeys ? FString() : ChaosImpactHints::Confirm(Device), bTouchKeys ? FString() : ChaosImpactHints::Back(Device), BarIn, T);
 		}
 		if (bDojoInvite)
 		{
 			PaintDojoInvite(DesignGeometry, OutDrawElements, TileLayer + 4, static_cast<float>(FPlatformTime::Seconds() - DojoInviteAt));
 			TileLayer += 160;
+		}
+		if (bMode && bPhonePanel)
+		{
+			PaintPhonePanel(DesignGeometry, OutDrawElements, TileLayer + 4);
+			TileLayer += 80;
 		}
 		PaintEnterWipe(DesignGeometry, OutDrawElements, TileLayer + 10, T);
 		return TileLayer + 12;
@@ -4834,66 +5511,28 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 
 	if (Screen == EChaosImpactScreen::Title)
 	{
-		const float ImpactAt = 0.84f;
-		const float Arrival = FMath::Clamp((T - 0.12f) / 0.72f, 0.0f, 1.0f);
-		const float Ease = Arrival * Arrival * Arrival;
-		const float Zoom = FMath::Lerp(1.9f, 1.0f, Ease) + 0.008f * FMath::Sin(T * 2.2f);
-		const float Shake = T > ImpactAt && T < 1.2f
-			? FMath::Sin(T * 80.0f) * (1.2f - T) * 26.0f : 0.0f;
+		// (2026-11-26) The arrival: the dark parting (the backdrop's slabs running in, bits off their edges), a ball flying in
+		// onto the logo's own ball, the logo landing; then the logo living while it waits. ChaosImpactTitleIntro.
 		const bool bUprightTitle = IsPortraitCanvas();
-		const FVector2D LogoAt = bUprightTitle ? FVector2D(450.0, 620.0) : FVector2D(800.0, 408.0);
-		const float Width = (bUprightTitle ? 800.0f : 1080.0f) * Zoom;
-		const float Height = Width * LogoBrush.ImageSize.Y / FMath::Max(LogoBrush.ImageSize.X, 1.0f);
-
-		// Incoming slashes converge on the logo right before it lands.
-		if (T < ImpactAt + 0.1f)
+		if (!bUprightTitle)
 		{
-			const float Slash = EaseOut(T / ImpactAt);
-			const FGeometry Slant = MakeSkewed(DesignGeometry, 0, 0, static_cast<float>(GMenuCanvas.X), static_cast<float>(GMenuCanvas.Y),
-				bUprightTitle ? -0.12f : -0.36f);
-			const FMenuPainter S{Slant, OutDrawElements, BaseLayer + 2, 1.0f - FMath::Max(0.0f, T - ImpactAt) * 10.0f};
-			const float SlashY = static_cast<float>(LogoAt.Y) - 28.0f;
-			const float Mid = static_cast<float>(LogoAt.X);
-			S.Box(FMath::Lerp(-700.0f, Mid - 240.0f, Slash), SlashY, 520, 14, Ice);
-			S.Box(FMath::Lerp(static_cast<float>(GMenuCanvas.X) + 180.0f, Mid - 280.0f, Slash), SlashY + 52.0f, 520, 14, Fire);
+			ChaosImpactTitleIntro::PaintOpening(DesignGeometry, OutDrawElements, BaseLayer + 2, T);
 		}
-		if (T > ImpactAt && T < ImpactAt + 0.8f)
-		{
-			const float Wave = (T - ImpactAt) / 0.8f;
-			const FMenuPainter Rings{DesignGeometry, OutDrawElements, BaseLayer + 2, 1.0f - Wave};
-			Rings.Ring(LogoAt, 120.0f + 820.0f * EaseOut(Wave), Paper, 3.0f + 12.0f * (1.0f - Wave), 96);
-			Rings.Ring(LogoAt, 60.0f + 560.0f * EaseOut(Wave), Fire, 6.0f, 96);
-			Rings.Ring(LogoAt, 30.0f + 380.0f * EaseOut(Wave), Ice, 6.0f, 96);
-		}
-
 		if (LogoTexture)
 		{
-			FSlateDrawElement::MakeBox(OutDrawElements, BaseLayer + 3,
-				DesignGeometry.ToPaintGeometry(FVector2f(Width, Height),
-					FSlateLayoutTransform(FVector2f(static_cast<float>(LogoAt.X) - Width * 0.5f + Shake, static_cast<float>(LogoAt.Y) - Height * 0.5f))),
-				&LogoBrush, ESlateDrawEffect::None, FLinearColor(1, 1, 1, FMath::Clamp(Arrival * 1.6f, 0.0f, 1.0f)));
+			ChaosImpactTitleIntro::FLook Look;
+			Look.Logo = &LogoBrush;
+			Look.White = LogoWhiteTexture ? &LogoWhiteBrush : nullptr;
+			Look.Glow = LogoGlowTexture ? &LogoGlowBrush : nullptr;
+			Look.LogoAt = bUprightTitle ? FVector2D(450.0, 620.0) : FVector2D(800.0, 408.0);
+			Look.Width = bUprightTitle ? 800.0f : 1080.0f;
+			Look.bUpright = bUprightTitle;
+			Look.bTouch = IsPhoneLayout();
+			ChaosImpactTitleIntro::Paint(DesignGeometry, OutDrawElements, BaseLayer + 4, T, Look);
 		}
 		else
 		{
-			P.Text(TEXT("カオスインパクト"), static_cast<float>(LogoAt.X) + Shake, static_cast<float>(LogoAt.Y) - 78.0f, 96, Paper, ETextAlign::Center);
-		}
-
-		if (T > ImpactAt && T < ImpactAt + 0.3f)
-		{
-			const FMenuPainter Flash{AllottedGeometry, OutDrawElements, BaseLayer + 4};
-			Flash.Box(0, 0, AllottedGeometry.GetLocalSize().X, AllottedGeometry.GetLocalSize().Y,
-				WithAlpha(Paper, 0.8f * (1.0f - (T - ImpactAt) / 0.3f)));
-		}
-
-		const float PromptIn = EaseOut((T - 1.25f) / 0.35f);
-		if (PromptIn > 0.0f)
-		{
-			const float Blink = 0.4f + 0.6f * (0.5f + 0.5f * FMath::Cos((T - 1.25f) * 4.2f));
-			const FGeometry Prompt = bUprightTitle ? MakeSkewed(DesignGeometry, 170, 1200, 560, 70, -0.25f) : MakeSkewed(DesignGeometry, 520, 716, 560, 70, -0.25f);
-			const FMenuPainter Row{Prompt, OutDrawElements, BaseLayer + 3, PromptIn};
-			Row.Box(280.0f - 260.0f * PromptIn, 28, 80, 12, Ice);
-			Row.Box(200.0f + 260.0f * PromptIn, 28, 80, 12, Fire);
-			Row.Text(IsPhoneLayout() ? TEXT("TAP TO START") : TEXT("PRESS START"), 280, 4, 44, WithAlpha(Paper, Blink), ETextAlign::Center);
+			P.Text(TEXT("カオスインパクト"), 800.0f, 330.0f, 96, Paper, ETextAlign::Center);
 		}
 	}
 	else if (Screen == EChaosImpactScreen::ModeSelect)
@@ -4924,8 +5563,16 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 				const bool bJoined = bRequired && Controller->IsInputAssignedToPlayer(PlayerIndex) && JoinAge >= 0.0f;
 				const bool bNext = bRequired && !Controller->IsInputAssignedToPlayer(PlayerIndex)
 					&& PlayerIndex == ReadyPlayers;
+				bool bPhoneSlot = false;
+				if (const UChaosImpactPhonePadSubsystem* Pads = UChaosImpactPhonePadSubsystem::Get(this))
+				{
+					for (int32 Phone = 0; Phone < UChaosImpactPhonePadSubsystem::MaxPhones; ++Phone)
+					{
+						bPhoneSlot |= Pads->GetPhone(Phone).bInUse && Pads->GetPhone(Phone).PlayerIndex == PlayerIndex;
+					}
+				}
 				PaintJoinSlot(DesignGeometry, OutDrawElements, BaseLayer + 3, Rect, PlayerIndex, bRequired,
-					bNext, bJoined, Controller->IsKeyboardMouseAssignedToPlayer(PlayerIndex), JoinAge, T, SlotIn);
+					bNext, bJoined, Controller->IsKeyboardMouseAssignedToPlayer(PlayerIndex), JoinAge, T, SlotIn, bPhoneSlot);
 				if (bJoined)
 				{
 					PaintJoinBurst(DesignGeometry, OutDrawElements, BaseLayer + 5, Rect, PlayerIndex, JoinAge);
@@ -4938,7 +5585,7 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 		const float E = EaseOut(T / 0.45f);
 		const FGeometry Title = MakeSkewed(DesignGeometry, 0, 240, 1600, 320, -0.2f, FMath::Lerp(1.25f, 1.0f, E));
 		const FMenuPainter Big{Title, OutDrawElements, BaseLayer + 3, E};
-		Big.Text(TEXT("SOLO"), 800, 0, 150, Paper, ETextAlign::Center, TEXT("Black"), 5.0f, Ice);
+		Big.Text(TEXT("ADVENTURE"), 800, 0, 150, Paper, ETextAlign::Center, TEXT("Black"), 5.0f, Ice);
 		Big.Text(TEXT("COMING SOON"), 800, 226, 38, Ice, ETextAlign::Center, TEXT("BlackItalic"));
 	}
 	else if (Screen == EChaosImpactScreen::SoloStageSelect)
@@ -4974,6 +5621,11 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 			Note.Text(How, MidX, IsPortraitCanvas() ? 624.0f : 386.0f, ChaosImpactPaint::HudFit(How, IsPhoneLayout() ? 24.0f : 20.0f, Room, TEXT("Bold")), Muted,
 				ETextAlign::Center, TEXT("Bold"));
 		}
+	}
+	// 人数選択: the スマホをつなぐ panel over it all.
+	if (Screen == EChaosImpactScreen::ControllerAssignment && bPhonePanel)
+	{
+		PaintPhonePanel(DesignGeometry, OutDrawElements, BaseLayer + 60);
 	}
 	if (Screen == EChaosImpactScreen::TourneyList)
 	{
@@ -5268,8 +5920,8 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 			// How the rows change, beside the title.
 			const bool bUprightPage = IsPortraitCanvas();
 			// (Upright: the rows end lower; the count and the card go under them, moved and sized as they are drawn.)
-			const int32 RuleRows = Controller->CanChooseFusionRule() ? 5 : 4;
-			const float RowsBottom = 236.0f + RuleRows * 94.0f;
+			const int32 RuleRows = Controller->CanChooseFusionRule() ? 6 : 4;
+			const float RowsBottom = 236.0f + RuleRows * (RuleRows > 4 ? 88.0f : 94.0f);
 			const FGeometry SumSide = bUprightPage ? MoveDesign(DesignGeometry, FVector2D(62.0, 578.0), FVector2D(40.0, RowsBottom + 18.0f), 0.96f) : DesignGeometry;
 			const FGeometry RuleSide = bUprightPage ? MoveDesign(DesignGeometry, FVector2D(920.0, 196.0), FVector2D(450.0 - 570.0 * 0.82 * 0.5, RowsBottom + 160.0f),
 				0.82f) : DesignGeometry;
@@ -5348,9 +6000,7 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 					CP::MakeFill(FMath::Lerp(ModeColor, Paper, 0.35f), ModeColor));
 				CU.Outline(0.0f, 0.0f, CW, CH, WithAlpha(Paper, 0.12f), 1.0f);
 				const CP::FPainter CT = CP::HudAbove(C, 3);
-				const FString English = Rules.IsRubyRush() ? TEXT("RUBY RUSH") : Rules.IsCrownKeep() ? TEXT("CROWN KEEP")
-					: Rules.bTournament ? TEXT("TOURNAMENT") : Rules.bDuel ? TEXT("DUEL") : Rules.bBattleRoyale ? TEXT("BATTLE ROYALE")
-					: Rules.IsTeamBattle() ? TEXT("TEAM BATTLE") : TEXT("FREE FOR ALL");
+				const FString English = ChaosImpactRuleCard::GetEnglish(Rules);
 				CT.Text(English, 34.0f, 26.0f, 18.0f, ModeColor, CP::ETextAlign::Left, TEXT("BlackItalic"));
 				const FString Kind = ChaosImpactMatch::DescribeRule(Rules).Replace(TEXT("  "), TEXT(" "));
 				CP::HudText3D(CP::HudAbove(CT, 1), Kind, 34.0f, 52.0f, CP::HudFit(Kind, 44.0f, CW - 68.0f), Paper, CP::ETextAlign::Left, TEXT("Black"), 3.0f);
@@ -5419,7 +6069,7 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 					Head.Text(ChaosImpactHints::Text(GetOwningPlayer(), TEXT("{DPad|矢印}：えらぶ　　{Confirm}：決定　　{Back}：もどる")), 1490.0f, 128.0f, 17.0f,
 						Muted, CP::ETextAlign::Right, TEXT("Bold"));
 				}
-				const TCHAR* Kinds[] = {TEXT("バトル"), TEXT("バトルロイヤル"), TEXT("そのほか"), TEXT("パーティ")};
+				const TCHAR* Kinds[] = {TEXT("バトル"), TEXT("バトルロイヤル"), TEXT("そのほか"), TEXT("パーティ"), TEXT("大会")};
 				static_assert(UE_ARRAY_COUNT(Kinds) == ModePickerRows);
 				for (int32 GridRow = 0; GridRow < ModePickerRows; ++GridRow)
 				{
@@ -5609,7 +6259,7 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 		{
 			PaintBar(DesignGeometry, OutDrawElements, BaseLayer + 9, Rect, Entry.Title, Entry.Accent, Blend, bPressed, Entry.bDisabled, 1.0f, T);
 		}
-		else if (Screen == EChaosImpactScreen::MatchRules && (Index < 4 || Index == 7))
+		else if (Screen == EChaosImpactScreen::MatchRules && (Index < 4 || Index == 7 || Index == 8))
 		{
 			PaintRuleRow(DesignGeometry, OutDrawElements, BaseLayer + 4, Rect, Entry.Title, Entry.Number, Entry.Accent, Blend, bPressed,
 				Entry.bDisabled, Entry.Detail == TEXT("fixed"), EntryIn, T);
@@ -5760,6 +6410,11 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 
 void UChaosImpactMenuWidget::Navigate(const FKey Key)
 {
+	// (Nothing moves under モード選択's スマホをつなぐ panel.)
+	if (Screen == EChaosImpactScreen::ModeSelect && bPhonePanel)
+	{
+		return;
+	}
 	if (Entries.IsEmpty())
 	{
 		return;
@@ -5813,24 +6468,60 @@ void UChaosImpactMenuWidget::Navigate(const FKey Key)
 		}
 		return;
 	}
-	if (Screen == EChaosImpactScreen::MatchRules && bModePicker && Key != EKeys::Tab)
+	if (Screen == EChaosImpactScreen::MatchRules && bModePicker && Key != EKeys::Tab && Entries.IsValidIndex(SelectedIndex))
 	{
-		// Rows of 4 tiles (the party row has 2), then もどる (index 14).
+		// The tiles as they stand on the screen (rows by their height; whatever the rows hold, upright or not, もどる its own
+		// row): sideways within the row (round), up and down to the row above or below (round), to the tile nearest across.
+		// (2026-11-23: the rows were counted by hand and fell out of step when 大会 came in: ルビーラッシュ could not be reached.)
 		const bool bUp = Key == EKeys::Up || Key == EKeys::Gamepad_DPad_Up;
-		const int32 RowStarts[] = {0, 4, 8, 12, 14};
-		const int32 RowLengths[] = {4, 4, 4, 2, 1};
-		int32 GridRow = SelectedIndex >= 14 ? 4 : SelectedIndex >= 12 ? 3 : SelectedIndex >= 8 ? 2 : SelectedIndex >= 4 ? 1 : 0;
-		int32 Column = SelectedIndex - RowStarts[GridRow];
+		TArray<float> RowTops;
+		for (const FMenuEntry& Entry : Entries)
+		{
+			if (!RowTops.ContainsByPredicate([&Entry](const float Top) { return FMath::Abs(Top - Entry.Rect.Top) < 20.0f; }))
+			{
+				RowTops.Add(Entry.Rect.Top);
+			}
+		}
+		RowTops.Sort();
+		const auto RowOf = [&RowTops](const FMenuEntry& Entry)
+		{
+			for (int32 Row = 0; Row < RowTops.Num(); ++Row)
+			{
+				if (FMath::Abs(RowTops[Row] - Entry.Rect.Top) < 20.0f) { return Row; }
+			}
+			return 0;
+		};
+		const auto InRow = [&](const int32 Row)
+		{
+			TArray<int32> Out;
+			for (int32 Index = 0; Index < Entries.Num(); ++Index)
+			{
+				if (RowOf(Entries[Index]) == Row) { Out.Add(Index); }
+			}
+			Out.Sort([this](const int32 A, const int32 B) { return Entries[A].Rect.Left < Entries[B].Rect.Left; });
+			return Out;
+		};
+		const FMenuEntry& From = Entries[SelectedIndex];
+		const int32 Row = RowOf(From);
 		if (bLeft || bRight)
 		{
-			Column = (Column + (bRight ? 1 : -1) + RowLengths[GridRow]) % RowLengths[GridRow];
+			const TArray<int32> Here = InRow(Row);
+			const int32 At = FMath::Max(0, Here.IndexOfByKey(SelectedIndex));
+			SelectedIndex = Here[(At + (bRight ? 1 : Here.Num() - 1)) % Here.Num()];
 		}
 		else
 		{
-			GridRow = (GridRow + (bUp ? -1 : 1) + 5) % 5;
-			Column = FMath::Min(Column, RowLengths[GridRow] - 1);
+			const TArray<int32> There = InRow((Row + (bUp ? RowTops.Num() - 1 : 1)) % RowTops.Num());
+			const float Across = (From.Rect.Left + From.Rect.Right) * 0.5f;
+			int32 Best = There.IsEmpty() ? SelectedIndex : There[0];
+			for (const int32 Index : There)
+			{
+				const float Centre = (Entries[Index].Rect.Left + Entries[Index].Rect.Right) * 0.5f;
+				const float BestCentre = (Entries[Best].Rect.Left + Entries[Best].Rect.Right) * 0.5f;
+				Best = FMath::Abs(Centre - Across) < FMath::Abs(BestCentre - Across) ? Index : Best;
+			}
+			SelectedIndex = Best;
 		}
-		SelectedIndex = RowStarts[GridRow] + Column;
 		return;
 	}
 	if (AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
@@ -5847,13 +6538,13 @@ void UChaosImpactMenuWidget::Navigate(const FKey Key)
 			}
 			return;
 		}
-		if (Screen == EChaosImpactScreen::MatchRules && !bModePicker && !bBallSwitch && (SelectedIndex <= 3 || SelectedIndex == 7))
+		if (Screen == EChaosImpactScreen::MatchRules && !bModePicker && !bBallSwitch && (SelectedIndex <= 3 || SelectedIndex == 7 || SelectedIndex == 8))
 		{
 			if (Entries[SelectedIndex].bDisabled)
 			{
 				return;
 			}
-			Controller->AdjustMatchRule(SelectedIndex == 7 ? 4 : SelectedIndex, bRight ? 1 : -1);
+			Controller->AdjustMatchRule(SelectedIndex == 7 ? 4 : SelectedIndex == 8 ? 5 : SelectedIndex, bRight ? 1 : -1);
 			ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiValue);
 			BuildEntries();
 			return;
@@ -5905,40 +6596,23 @@ void UChaosImpactMenuWidget::Navigate(const FKey Key)
 	{
 		NavigateResults(Key);
 	}
-	else if (Screen == EChaosImpactScreen::ModeSelect && Key != EKeys::Tab && Entries.Num() >= 7)
+	else if ((Screen == EChaosImpactScreen::ModeSelect || Screen == EChaosImpactScreen::PracticeSelect || Screen == EChaosImpactScreen::MyRoom
+		|| Screen == EChaosImpactScreen::MovieRoom) && Key != EKeys::Tab)
 	{
-		// The mosaic: ソロ (0) VS (1) 訓練場 (6) / トレーニング (2) カラーエディット (5) 設定 (4) / タイトルへ (3) ゲーム終了 (7, PC版).
+		// (2026-11-25) Laid out freely: to the nearest tile the way pressed.
 		const bool bUp = Key == EKeys::Up || Key == EKeys::Gamepad_DPad_Up;
 		const bool bDown = Key == EKeys::Down || Key == EKeys::Gamepad_DPad_Down;
-		const bool bQuit = Entries.Num() > 7;
-		const int32 ToRight[] = {1, 6, 5, bQuit ? 7 : 3, 2, 4, 0, 7};
-		const int32 ToLeft[] = {6, 0, 4, 3, 5, 2, 1, 3};
-		const int32 Down[] = {2, 5, 3, 0, 3, 3, 4, 1};
-		const int32 Up[] = {3, 3, 0, 2, 6, 1, 3, 3};
-		const int32 From = FMath::Clamp(SelectedIndex, 0, Entries.Num() - 1);
-		if (bUp && (From == 3 || From == 7))
-		{
-			// Up from タイトルへ: back to the tile last left for it.
-			SelectedIndex = LastModeBottom >= 0 && LastModeBottom <= 6 && LastModeBottom != 3 ? LastModeBottom : 2;
-		}
-		else
-		{
-			if ((bDown && Down[From] == 3) || (bUp && Up[From] == 3))
-			{
-				LastModeBottom = From;
-			}
-			SelectedIndex = bRight ? ToRight[From] : bLeft ? ToLeft[From] : bUp ? Up[From] : bDown ? Down[From] : From;
-		}
+		SelectedIndex = SpatialMove(SelectedIndex, bLeft, bRight, bUp, bDown);
 	}
-	else if (Screen == EChaosImpactScreen::MultiReady && Key != EKeys::Tab && Entries.Num() == 11)
+	else if (Screen == EChaosImpactScreen::MultiReady && Key != EKeys::Tab && Entries.Num() == 12)
 	{
-		// Rows: 8人 (0), 1v1 (1), 合言葉 (2) over トーナメント (6) / 戦績 (3), ランキング (10), みんなのカラー (9) /
+		// Rows: 8人 (0), 1v1 (1), 合言葉 (2) over トーナメント (6) / 戦績 (3), ランキング (10), みんなのカラー (9), プロフィール (11) /
 		// 戻る (5), カラーエディット (7), 回線チェック (8), なまえ (4).
 		const bool bUp = Key == EKeys::Up || Key == EKeys::Gamepad_DPad_Up;
-		const int32 ToRight[] = {1, 2, 0, 10, 5, 7, 0, 8, 4, 3, 9};
-		const int32 ToLeft[] = {2, 0, 1, 9, 8, 4, 1, 5, 7, 10, 3};
-		const int32 Down[] = {3, 10, 6, 5, 2, 0, 9, 0, 1, 4, 8};
-		const int32 Up[] = {5, 8, 4, 0, 9, 3, 2, 10, 10, 6, 1};
+		const int32 ToRight[] = {1, 2, 0, 10, 5, 7, 0, 8, 4, 11, 9, 3};
+		const int32 ToLeft[] = {2, 0, 1, 11, 8, 4, 1, 5, 7, 10, 3, 9};
+		const int32 Down[] = {3, 10, 6, 5, 2, 0, 11, 0, 1, 8, 7, 4};
+		const int32 Up[] = {5, 8, 4, 0, 11, 3, 2, 10, 9, 1, 1, 6};
 		SelectedIndex = bRight ? ToRight[SelectedIndex] : bLeft ? ToLeft[SelectedIndex] : bUp ? Up[SelectedIndex] : Down[SelectedIndex];
 	}
 	else if (Screen == EChaosImpactScreen::LineCheck && Key != EKeys::Tab)
@@ -6025,14 +6699,20 @@ void UChaosImpactMenuWidget::Navigate(const FKey Key)
 		const int32 BottomAt = SelectedIndex == 5 ? 0 : SelectedIndex == 6 ? 1 : SelectedIndex == 4 ? 2 : INDEX_NONE;
 		// The rows top to bottom: 0 to 3, then 合体ボール (entry 7) where it is shown. From is a place in that order (-1: above
 		// them all; Order.Num(): below).
-		TArray<int32, TInlineAllocator<5>> Order = {0, 1, 2, 3};
+		TArray<int32, TInlineAllocator<7>> Order = {0, 1, 2, 3};
 		if (Entries.IsValidIndex(7))
 		{
 			Order.Add(7);
 		}
+		// (The BGM row and its 試聴, under it in the order.)
+		if (Entries.IsValidIndex(9))
+		{
+			Order.Add(8);
+			Order.Add(9);
+		}
 		const auto NextRow = [this, &Order](const int32 FromEntry, const int32 Step)
 		{
-			int32 From = FromEntry < 0 ? -1 : FromEntry >= 4 && FromEntry != 7 ? Order.Num() : Order.IndexOfByKey(FromEntry);
+			int32 From = FromEntry < 0 ? -1 : FromEntry >= 4 && FromEntry != 7 && FromEntry != 8 && FromEntry != 9 ? Order.Num() : Order.IndexOfByKey(FromEntry);
 			for (int32 Tries = 0; Tries < Order.Num(); ++Tries)
 			{
 				From += Step;
@@ -6251,7 +6931,8 @@ FString UChaosImpactMenuWidget::GetPauseContext() const
 			return TEXT("ランクマッチ");
 		}
 		const FString Name = Room->RoomName.IsEmpty() ? FString::Printf(TEXT("あいことば %s"), *Room->RoomPassword) : Room->RoomName;
-		return FString::Printf(TEXT("%s  ・  %s"), Room->bPublicTournament || Room->IsTournament() ? TEXT("トーナメント") : TEXT("合言葉マッチ"), *Name);
+		return FString::Printf(TEXT("%s  ・  %s"), Room->IsTournament() && Room->Tournament.IsLeague() ? TEXT("リーグ戦")
+			: Room->bPublicTournament || Room->IsTournament() ? TEXT("トーナメント") : TEXT("合言葉マッチ"), *Name);
 	}
 	if (Controller->IsSearchingForRoom())
 	{
@@ -6259,11 +6940,11 @@ FString UChaosImpactMenuWidget::GetPauseContext() const
 	}
 	if (Controller->IsSoloWorldMap())
 	{
-		return TEXT("ソロ  ・  ワールドマップ");
+		return TEXT("アドベンチャー  ・  ワールドマップ");
 	}
 	if (Controller->IsSoloMode())
 	{
-		return TEXT("ソロ");
+		return TEXT("アドベンチャー");
 	}
 	if (Controller->IsTrainingMode())
 	{
@@ -6354,8 +7035,8 @@ void UChaosImpactMenuWidget::CloseDojoInvite(const bool bGo)
 	}
 	else
 	{
-		// Left on the mode select, on 訓練場.
-		SelectedIndex = 6;
+		// Left on the mode select, on 練習 (where 訓練場 is).
+		SelectedIndex = FMath::Max(0, Entries.IndexOfByPredicate([](const FMenuEntry& Entry) { return Entry.Detail == TEXT("practice"); }));
 	}
 }
 
@@ -6557,6 +7238,24 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 	{
 		return;
 	}
+	// モード選択's スマホをつなぐ panel: 決定 is its とじる.
+	if (Screen == EChaosImpactScreen::ModeSelect && bPhonePanel)
+	{
+		SetPhonePanel(false);
+		return;
+	}
+	// The title still arriving: a press skips to its end (and does not go on yet).
+	if (Screen == EChaosImpactScreen::Title && AnimationSeconds < ChaosImpactTitleIntro::SettledAt)
+	{
+		ScreenStartedAt = FPlatformTime::Seconds() - ChaosImpactTitleIntro::SettledAt;
+		AnimationSeconds = ChaosImpactTitleIntro::SettledAt;
+		TitleSoundsAt = ChaosImpactTitleIntro::SettledAt;
+		if (AChaosImpactTitleDemo* Demo = Controller->GetTitleDemo())
+		{
+			Demo->SkipIntro();
+		}
+		return;
+	}
 	ChaosImpactSfx::Play2D(this, Entries[SelectedIndex].bDisabled ? EChaosImpactSfx::UiDeny
 		: Screen == EChaosImpactScreen::Title ? EChaosImpactSfx::UiStart : EChaosImpactSfx::UiConfirm);
 	switch (Screen)
@@ -6565,17 +7264,19 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		Controller->ShowMenuScreen(EChaosImpactScreen::ModeSelect);
 		break;
 	case EChaosImpactScreen::ModeSelect:
-		if (SelectedIndex == 0)
+	{
+		const FString Kind = Entries[SelectedIndex].Detail;
+		if (Kind == TEXT("adventure"))
 		{
-			// ソロは専用のタイトル（ファイル選択）から。
+			// アドベンチャー (ソロ) starts from its own title (the file select).
 			Controller->OpenSoloFromMenu();
 		}
-		else if (SelectedIndex == 1) { Controller->ShowMenuScreen(EChaosImpactScreen::VSSelect); }
-		else if (SelectedIndex == 2) { Controller->BeginTrainingSetup(); }
-		else if (SelectedIndex == 4) { Controller->OpenSettings(); }
-		else if (SelectedIndex == 5) { Controller->OpenColourEdit(EChaosImpactScreen::ModeSelect); }
-		else if (SelectedIndex == 6) { Controller->OpenDojo(); }
-		else if (SelectedIndex == 7)
+		else if (Kind == TEXT("vs")) { Controller->ShowMenuScreen(EChaosImpactScreen::VSSelect); }
+		else if (Kind == TEXT("practice")) { Controller->ShowMenuScreen(EChaosImpactScreen::PracticeSelect); }
+		else if (Kind == TEXT("myroom")) { Controller->ShowMenuScreen(EChaosImpactScreen::MyRoom); }
+		else if (Kind == TEXT("settingsbar")) { Controller->OpenSettings(); }
+		else if (Kind == TEXT("phone")) { SetPhonePanel(true); }
+		else if (Kind == TEXT("quit"))
 		{
 			// ゲーム終了: once more within a few seconds to really quit.
 			if (IsQuitArmed())
@@ -6589,6 +7290,57 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		}
 		else { Controller->ShowMenuScreen(EChaosImpactScreen::Title); }
 		break;
+	}
+	case EChaosImpactScreen::MovieRoom:
+	{
+		const FString Kind = Entries[SelectedIndex].Detail;
+		if (Kind.StartsWith(TEXT("movie_")))
+		{
+			if (!Entries[SelectedIndex].bDisabled)
+			{
+				Controller->OpenMovie(FCString::Atoi(*Kind.RightChop(6)));
+			}
+		}
+		else
+		{
+			GoBack();
+		}
+		break;
+	}
+	case EChaosImpactScreen::MemberCards:
+	{
+		const FString Kind = Entries[SelectedIndex].Detail;
+		if (Kind == TEXT("mc_prev")) { StepMemberCard(-1); }
+		else if (Kind == TEXT("mc_next")) { StepMemberCard(1); }
+		else { Controller->CloseMemberCards(); }
+		break;
+	}
+	case EChaosImpactScreen::PracticeSelect:
+	{
+		const FString Kind = Entries[SelectedIndex].Detail;
+		if (Kind == TEXT("training")) { Controller->BeginTrainingSetup(); }
+		else if (Kind == TEXT("dojo")) { Controller->OpenDojo(); }
+		else { GoBack(); }
+		break;
+	}
+	case EChaosImpactScreen::MyRoom:
+	{
+		const FString Kind = Entries[SelectedIndex].Detail;
+		MyRoomReturnTile = SelectedIndex;
+		if (Kind == TEXT("colour")) { Controller->OpenColourEdit(EChaosImpactScreen::MyRoom); }
+		else if (Kind == TEXT("movie")) { Controller->ShowMenuScreen(EChaosImpactScreen::MovieRoom); }
+		else if (Kind == TEXT("mychara")) { Controller->ShowMenuScreen(EChaosImpactScreen::MyCharaMaker); }
+		else if (Kind == TEXT("profile") || Kind == TEXT("trophy") || Kind == TEXT("dex") || Kind == TEXT("mastery") || Kind == TEXT("shop"))
+		{
+			using ETab = UChaosImpactCollectionBoard::ETab;
+			PendingCollectionTab = static_cast<int32>(Kind == TEXT("profile") ? ETab::Profile : Kind == TEXT("trophy") ? ETab::Achievements
+				: Kind == TEXT("dex") ? ETab::CharacterDex : Kind == TEXT("shop") ? ETab::Shop : ETab::Mastery);
+			CollectionReturnScreen = EChaosImpactScreen::MyRoom;
+			Controller->ShowMenuScreen(EChaosImpactScreen::Collection);
+		}
+		else { GoBack(); }
+		break;
+	}
 
 	case EChaosImpactScreen::SoloStageSelect:
 		if (SelectedIndex == 0)
@@ -6643,7 +7395,15 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		else { Controller->CancelOnlineConnection(); }
 		break;
 	case EChaosImpactScreen::ControllerAssignment:
-		if (SelectedIndex == 0)
+		if (Entries.IsValidIndex(SelectedIndex) && Entries[SelectedIndex].Detail == TEXT("phone"))
+		{
+			SetPhonePanel(true);
+		}
+		else if (Entries.IsValidIndex(SelectedIndex) && Entries[SelectedIndex].Detail == TEXT("phone_close"))
+		{
+			SetPhonePanel(false);
+		}
+		else if (SelectedIndex == 0)
 		{
 			Controller->ConfirmControllerAssignments();
 		}
@@ -6692,6 +7452,13 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		else if (SelectedIndex == 10)
 		{
 			Controller->OpenOnlineRanking();
+		}
+		else if (SelectedIndex == 11)
+		{
+			// The プロフィールカード's page, back to here after.
+			PendingCollectionTab = static_cast<int32>(UChaosImpactCollectionBoard::ETab::Profile);
+			CollectionReturnScreen = EChaosImpactScreen::MultiReady;
+			Controller->ShowMenuScreen(EChaosImpactScreen::Collection);
 		}
 		else if (SelectedIndex == 8)
 		{
@@ -6863,16 +7630,31 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 			// The kind of match: every one listed to pick from.
 			OpenModePicker(true);
 		}
-		else if (SelectedIndex <= 3 || SelectedIndex == 7)
+		else if (SelectedIndex <= 3 || SelectedIndex == 7 || SelectedIndex == 8)
 		{
 			if (!Entries[SelectedIndex].bDisabled)
 			{
-				Controller->AdjustMatchRule(SelectedIndex == 7 ? 4 : SelectedIndex, 1);
+				Controller->AdjustMatchRule(SelectedIndex == 7 ? 4 : SelectedIndex == 8 ? 5 : SelectedIndex, 1);
 				BuildEntries();
 			}
 		}
+		else if (SelectedIndex == 9)
+		{
+			// 試聴: the song shown plays (ランダム: one of them, a different one each time), or stops.
+			const int32 Chosen = Controller->GetPendingMatchRules().BattleSong;
+			if (UChaosImpactMusic::GetBattlePreview(Controller) >= 0)
+			{
+				UChaosImpactMusic::SetBattlePreview(Controller, INDEX_NONE);
+			}
+			else
+			{
+				UChaosImpactMusic::SetBattlePreview(Controller, Chosen >= 0 ? Chosen : UChaosImpactMusic::PickNextBattleSong());
+			}
+			BuildEntries();
+		}
 		else if (SelectedIndex == 4)
 		{
+			UChaosImpactMusic::SetBattlePreview(Controller, INDEX_NONE);
 			Controller->OpenStageSelect();
 		}
 		else if (SelectedIndex == 6)
@@ -7049,6 +7831,10 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		{
 			Controller->BeginRoomPlayerRename();
 		}
+		else if (Entries[SelectedIndex].Detail == TEXT("member_cards"))
+		{
+			Controller->OpenMemberCards(true);
+		}
 		else if (Entries[SelectedIndex].Detail == TEXT("leave"))
 		{
 			Controller->LeaveOnlineRoom();
@@ -7189,6 +7975,12 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 
 void UChaosImpactMenuWidget::GoBack()
 {
+	// モード選択's スマホをつなぐ panel: もどる closes it (and stays on the mode menu).
+	if (Screen == EChaosImpactScreen::ModeSelect && bPhonePanel)
+	{
+		SetPhonePanel(false);
+		return;
+	}
 	// A back pressed on the screen before this one (closing it) can arrive here too, through the other way keys come
 	// in: it must not go back a second time (the settings to the mode select, then on to the title).
 	if (FPlatformTime::Seconds() - ScreenStartedAt < 0.2)
@@ -7220,6 +8012,12 @@ void UChaosImpactMenuWidget::GoBack()
 		}
 		switch (Screen)
 		{
+		case EChaosImpactScreen::MemberCards:
+			Controller->CloseMemberCards();
+			break;
+		case EChaosImpactScreen::MovieRoom:
+			Controller->ShowMenuScreen(EChaosImpactScreen::MyRoom);
+			break;
 		case EChaosImpactScreen::Pause:
 			if (!PauseConfirm.IsEmpty())
 			{
@@ -7248,11 +8046,16 @@ void UChaosImpactMenuWidget::GoBack()
 			break;
 		case EChaosImpactScreen::SoloReady:
 		case EChaosImpactScreen::VSSelect:
+		case EChaosImpactScreen::PracticeSelect:
+		case EChaosImpactScreen::MyRoom:
 			Controller->ShowMenuScreen(EChaosImpactScreen::ModeSelect);
+			break;
+		case EChaosImpactScreen::Collection:
+			Controller->ShowMenuScreen(CollectionReturnScreen);
 			break;
 		case EChaosImpactScreen::TrainingSetup:
 			Controller->ShowMenuScreen(Controller->GetPlayFlow() == EChaosImpactPlayFlow::VersusLocal
-				? EChaosImpactScreen::VSSelect : EChaosImpactScreen::ModeSelect);
+				? EChaosImpactScreen::VSSelect : EChaosImpactScreen::PracticeSelect);
 			break;
 		case EChaosImpactScreen::OnlinePlayers:
 			Controller->ShowMenuScreen(EChaosImpactScreen::VSSelect);
@@ -7264,6 +8067,11 @@ void UChaosImpactMenuWidget::GoBack()
 			Controller->ShowMenuScreen(EChaosImpactScreen::OnlinePlayers);
 			break;
 		case EChaosImpactScreen::ControllerAssignment:
+			if (bPhonePanel)
+			{
+				SetPhonePanel(false);
+				break;
+			}
 			Controller->ShowMenuScreen(Controller->GetControllerAssignmentReturnScreen());
 			break;
 		case EChaosImpactScreen::OnlineName:
@@ -7362,6 +8170,17 @@ FReply UChaosImpactMenuWidget::NativeOnKeyDown(const FGeometry& InGeometry, cons
 	// (The 訓練場 invitation answers its keys itself, through HandleAnyUserKeyDown: nothing moves under it.)
 	if (Screen == EChaosImpactScreen::ModeSelect && bDojoInvite)
 	{
+		return FReply::Handled();
+	}
+	// モード選択's スマホをつなぐ panel: 決定 or もどる closes it; nothing under it moves.
+	if (Screen == EChaosImpactScreen::ModeSelect && bPhonePanel)
+	{
+		const FKey PanelKey = ChaosImpactSettings::ToMenuKey(InKeyEvent.GetKey(), InKeyEvent.GetInputDeviceId().GetId());
+		if (!InKeyEvent.IsRepeat() && (PanelKey == EKeys::Enter || PanelKey == EKeys::SpaceBar || PanelKey == EKeys::Escape || PanelKey == EKeys::BackSpace
+			|| PanelKey == EKeys::Gamepad_FaceButton_Bottom || PanelKey == EKeys::Gamepad_FaceButton_Right))
+		{
+			SetPhonePanel(false);
+		}
 		return FReply::Handled();
 	}
 	const FKey Key = ChaosImpactSettings::ToMenuKey(InKeyEvent.GetKey(), InKeyEvent.GetInputDeviceId().GetId());
@@ -7554,6 +8373,10 @@ FReply UChaosImpactMenuWidget::NativeOnKeyChar(const FGeometry& InGeometry, cons
 	{
 		return FReply::Handled();
 	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen() && MyCharaMaker->HandleCharacter(InCharEvent.GetCharacter()))
+	{
+		return FReply::Handled();
+	}
 	if (Screen == EChaosImpactScreen::Gallery && Gallery && Gallery->IsOpen() && Gallery->HandleCharacter(InCharEvent.GetCharacter()))
 	{
 		return FReply::Handled();
@@ -7579,6 +8402,22 @@ FReply UChaosImpactMenuWidget::NativeOnMouseWheel(const FGeometry& InGeometry, c
 	if (IsBoardScreen() && RecordBoards && RecordBoards->IsOpen())
 	{
 		RecordBoards->HandleWheel(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()), InMouseEvent.GetWheelDelta());
+		return FReply::Handled();
+	}
+	if (Screen == EChaosImpactScreen::DojoSelect && DojoMenu && DojoMenu->IsOpen())
+	{
+		DojoMenu->HandleWheel(InMouseEvent.GetWheelDelta());
+		return FReply::Handled();
+	}
+	if (Screen == EChaosImpactScreen::Collection && CollectionBoard && CollectionBoard->IsOpen())
+	{
+		CollectionBoard->HandleWheel(ToCollectionPoint(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition())), InMouseEvent.GetWheelDelta());
+		return FReply::Handled();
+	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen()
+		&& MyCharaMaker->HandleWheel(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()), InMouseEvent.GetWheelDelta(),
+			InMouseEvent.IsControlDown()))
+	{
 		return FReply::Handled();
 	}
 	if (Screen == EChaosImpactScreen::ColourEdit && ColourEdit
@@ -7982,10 +8821,20 @@ FReply UChaosImpactMenuWidget::NativeOnMouseMove(const FGeometry& InGeometry, co
 		RecordBoards->HandleMouseMove(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()));
 		return FReply::Handled();
 	}
+	if (Screen == EChaosImpactScreen::Collection && CollectionBoard && CollectionBoard->IsOpen())
+	{
+		CollectionBoard->HandleMouseMove(ToCollectionPoint(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition())));
+		return FReply::Handled();
+	}
 	if (Screen == EChaosImpactScreen::ColourEdit && ColourEdit && ColourEdit->IsOpen())
 	{
 		ColourEdit->HandleMouseMove(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()),
 			InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton));
+	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen())
+	{
+		MyCharaMaker->HandleMouseMove(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()),
+			InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) || InMouseEvent.IsTouchEvent());
 	}
 	if (Screen == EChaosImpactScreen::DojoSelect && DojoMenu && DojoMenu->IsOpen() && !InMouseEvent.GetCursorDelta().IsNearlyZero())
 	{
@@ -8025,8 +8874,26 @@ FReply UChaosImpactMenuWidget::NativeOnMouseMove(const FGeometry& InGeometry, co
 	return FReply::Handled();
 }
 
+UChaosImpactPaintStudio* UChaosImpactMenuWidget::GetActiveStudio() const
+{
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker)
+	{
+		return MyCharaMaker->GetStudio();
+	}
+	return ColourEdit ? ColourEdit->GetStudio() : nullptr;
+}
+
+bool UChaosImpactMenuWidget::IsMyCharaMakerTouch() const
+{
+	return IsPhoneBuild() && Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen() && !MyCharaMaker->IsPainting();
+}
+
 bool UChaosImpactMenuWidget::IsPaintStudioTouch() const
 {
+	if (IsPhoneBuild() && Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker && MyCharaMaker->IsOpen() && MyCharaMaker->IsPainting())
+	{
+		return true;
+	}
 	return IsPhoneBuild() && Screen == EChaosImpactScreen::ColourEdit && ColourEdit && ColourEdit->IsOpen() && ColourEdit->IsPainting()
 		&& ColourEdit->GetStudio();
 }
@@ -8036,7 +8903,10 @@ bool UChaosImpactMenuWidget::HasTouchBackButton() const
 	const AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
 	return Controller && Controller->ShouldUseTouchControls() && Screen != EChaosImpactScreen::Title && Screen != EChaosImpactScreen::Playing
 		&& Screen != EChaosImpactScreen::ModeSelect && Screen != EChaosImpactScreen::VSSelect && Screen != EChaosImpactScreen::TrainingSetup
-		&& Screen != EChaosImpactScreen::CharacterSelect && Screen != EChaosImpactScreen::Settings && Screen != EChaosImpactScreen::ColourEdit && SecretChoice == INDEX_NONE
+		&& Screen != EChaosImpactScreen::PracticeSelect && Screen != EChaosImpactScreen::MyRoom && Screen != EChaosImpactScreen::Collection
+		&& Screen != EChaosImpactScreen::MovieRoom
+		&& Screen != EChaosImpactScreen::CharacterSelect && Screen != EChaosImpactScreen::Settings && Screen != EChaosImpactScreen::ColourEdit
+		&& Screen != EChaosImpactScreen::MyCharaMaker && SecretChoice == INDEX_NONE
 		&& !IsBoardScreen() && Screen != EChaosImpactScreen::Gallery && Screen != EChaosImpactScreen::DojoSelect
 		&& Screen != EChaosImpactScreen::TourneyEntry && Screen != EChaosImpactScreen::TourneySeat && Screen != EChaosImpactScreen::MatchEnd
 		&& !Entries.ContainsByPredicate([](const FMenuEntry& Entry)
@@ -8062,6 +8932,15 @@ FReply UChaosImpactMenuWidget::NativeOnMouseButtonDown(const FGeometry& InGeomet
 			bEditorMousePress = true;
 		}
 		return FReply::Handled().CaptureMouse(TakeWidget());
+	}
+	if (Screen == EChaosImpactScreen::ModeSelect && bPhonePanel)
+	{
+		if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton
+			&& FSlateRect(1074, 710, 1336, 782).ContainsPoint(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition())))
+		{
+			SetPhonePanel(false);
+		}
+		return FReply::Handled();
 	}
 	if (HasTouchBackButton() && TouchBackRect.ExpandBy(10.0).IsInside(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition())))
 	{
@@ -8099,6 +8978,20 @@ FReply UChaosImpactMenuWidget::NativeOnMouseButtonDown(const FGeometry& InGeomet
 	if (IsBoardScreen() && RecordBoards)
 	{
 		RecordBoards->HandleMouseDown(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()), InMouseEvent.GetEffectingButton());
+		return FReply::Handled().CaptureMouse(TakeWidget());
+	}
+	if (Screen == EChaosImpactScreen::Collection && CollectionBoard && CollectionBoard->IsOpen())
+	{
+		if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
+		{
+			CollectionBoard->HandleMouseDown(ToCollectionPoint(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition())));
+		}
+		return FReply::Handled();
+	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker)
+	{
+		MyCharaMaker->HandleMouseDown(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()), InMouseEvent.GetEffectingButton(),
+			InMouseEvent.IsAltDown());
 		return FReply::Handled().CaptureMouse(TakeWidget());
 	}
 	if (Screen == EChaosImpactScreen::ColourEdit && ColourEdit)
@@ -8255,6 +9148,11 @@ FReply UChaosImpactMenuWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry
 		Gallery->HandleMouseUp(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()), InMouseEvent.GetEffectingButton());
 		return FReply::Handled();
 	}
+	if (Screen == EChaosImpactScreen::MyCharaMaker && MyCharaMaker)
+	{
+		MyCharaMaker->HandleMouseUp(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()), InMouseEvent.GetEffectingButton());
+		return InMouseEvent.GetPressedButtons().Num() == 0 ? FReply::Handled().ReleaseMouseCapture() : FReply::Handled();
+	}
 	if (Screen == EChaosImpactScreen::ColourEdit && ColourEdit && ColourEdit->IsPainting())
 	{
 		ColourEdit->HandleMouseUp(ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition()), InMouseEvent.GetEffectingButton());
@@ -8277,7 +9175,7 @@ FReply UChaosImpactMenuWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry
 		PressedIndex = INDEX_NONE;
 		// A rules row: a click on its left half (the ◀ side of its value) goes back a step, on its right half on.
 		AChaosImpactPlayerController* RulesController = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
-		if (bActivate && Screen == EChaosImpactScreen::MatchRules && !bModePicker && !bBallSwitch && (Released <= 3 || Released == 7) && Released != 1
+		if (bActivate && Screen == EChaosImpactScreen::MatchRules && !bModePicker && !bBallSwitch && (Released <= 3 || Released == 7 || Released == 8) && Released != 1
 			&& Entries.IsValidIndex(Released) && RulesController)
 		{
 			SelectedIndex = Released;
@@ -8286,7 +9184,7 @@ FReply UChaosImpactMenuWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry
 				const FSlateRect& Row = Entries[Released].Rect;
 				const float ValueMid = Row.Left + (Row.Right - Row.Left) * 0.3f + (Row.Right - Row.Left) * 0.7f * 0.5f;
 				const FVector2D Point = ToDesignPoint(InGeometry, InMouseEvent.GetScreenSpacePosition());
-				RulesController->AdjustMatchRule(Released == 7 ? 4 : Released, Point.X < ValueMid ? -1 : 1);
+				RulesController->AdjustMatchRule(Released == 7 ? 4 : Released == 8 ? 5 : Released, Point.X < ValueMid ? -1 : 1);
 				ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiValue);
 				BuildEntries();
 			}
@@ -8306,4 +9204,108 @@ void UChaosImpactMenuWidget::NativeOnMouseCaptureLost(const FCaptureLostEvent& C
 {
 	Super::NativeOnMouseCaptureLost(CaptureLostEvent);
 	PressedIndex = INDEX_NONE;
+}
+
+// ---------------------------------------------------------------------------------------------------- スマホをつなぐ
+
+void UChaosImpactMenuWidget::SetPhonePanel(const bool bOpen)
+{
+	if (bOpen)
+	{
+		if (UChaosImpactPhonePadSubsystem* Pads = UChaosImpactPhonePadSubsystem::Get(this))
+		{
+			Pads->Start();
+		}
+		PhonePanelAt = FPlatformTime::Seconds();
+	}
+	bPhonePanel = bOpen;
+	RefreshEntries();
+	SelectedIndex = bOpen && Screen != EChaosImpactScreen::ModeSelect ? 0
+		: FMath::Max(0, Entries.IndexOfByPredicate([](const FMenuEntry& Entry) { return Entry.Detail == TEXT("phone"); }));
+	ChaosImpactSfx::Play2D(GetOwningPlayer(), bOpen ? EChaosImpactSfx::UiSelect : EChaosImpactSfx::UiBack);
+}
+
+void UChaosImpactMenuWidget::PaintPhonePanel(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer) const
+{
+	namespace CP = ChaosImpactPaint;
+	const UChaosImpactPhonePadSubsystem* Pads = UChaosImpactPhonePadSubsystem::Get(this);
+	const float In = EaseOut(static_cast<float>(FPlatformTime::Seconds() - PhonePanelAt) / 0.25f);
+	const CP::FPainter Veil{Design, Elements, Layer, In};
+	Veil.Box(0.0f, 0.0f, 1600.0f, 900.0f, FLinearColor(0.0f, 0.004f, 0.02f, 0.86f));
+	const CP::FPainter P{Design, Elements, Layer + 1, In};
+	const CP::FPainter Up = CP::HudAbove(P, 1);
+	const float X0 = 200.0f, Y0 = 96.0f, W = 1200.0f, H = 710.0f;
+	CP::RoundedBox(P, X0, Y0 + (1.0f - In) * 30.0f, W, H, 26.0f, FLinearColor(0.012f, 0.02f, 0.05f, 0.97f));
+	P.Box(X0 + 30.0f, Y0, W - 60.0f, 4.0f, Ice);
+	CP::HudText3D(Up, TEXT("スマホをコントローラーにする"), X0 + 40.0f, Y0 + 24.0f, 40.0f, Paper, CP::ETextAlign::Left);
+	Up.Text(TEXT("3台まで・アプリは要りません（ブラウザで動きます）"), X0 + 40.0f, Y0 + 92.0f, 19.0f, WithAlpha(Paper, 0.7f), CP::ETextAlign::Left, TEXT("Bold"));
+	// The QR code: white round it (a reader needs the quiet edge), dark modules square.
+	const float QrSide = 400.0f;
+	const float QrX = X0 + 50.0f, QrY = Y0 + 130.0f;
+	CP::RoundedBox(Up, QrX, QrY, QrSide, QrSide, 18.0f, FLinearColor::White);
+	if (Pads && Pads->IsRunning() && Pads->GetQr().Size > 0)
+	{
+		const ChaosImpactQr::FCode& Code = Pads->GetQr();
+		const float Quiet = 4.0f;
+		const float Module = QrSide / (Code.Size + Quiet * 2.0f);
+		const CP::FPainter Dots = CP::HudAbove(P, 2);
+		for (int32 Y = 0; Y < Code.Size; ++Y)
+		{
+			for (int32 X = 0; X < Code.Size; ++X)
+			{
+				if (Code.IsDark(X, Y))
+				{
+					// (A hair over each module's size: no seams between neighbours.)
+					Dots.Box(QrX + (Quiet + X) * Module, QrY + (Quiet + Y) * Module, Module + 0.6f, Module + 0.6f, FLinearColor::Black);
+				}
+			}
+		}
+		const FString Url = Pads->GetJoinUrl();
+		Up.Text(Url, QrX + QrSide * 0.5f, QrY + QrSide + 14.0f, CP::HudFit(Url, 18.0f, QrSide + 40.0f, TEXT("Bold")), Ice, CP::ETextAlign::Center, TEXT("Bold"));
+		// For a phone already on another PC: its 「別のPCにつなげる」 takes this code.
+		const FString CodeLine = FString::Printf(TEXT("接続コード %s"), *Pads->GetConnectCode());
+		Up.Text(CodeLine, QrX + QrSide * 0.5f, QrY + QrSide + 42.0f, CP::HudFit(CodeLine, 20.0f, QrSide + 40.0f, TEXT("Black")), Gold, CP::ETextAlign::Center, TEXT("Black"));
+	}
+	else
+	{
+		CP::HudAbove(P, 2).Text(TEXT("ネットワークが見つかりません"), QrX + QrSide * 0.5f, QrY + QrSide * 0.5f - 14.0f, 22.0f, Ink, CP::ETextAlign::Center, TEXT("Black"));
+	}
+	// How: three steps.
+	const float TX = X0 + 500.0f;
+	const bool bOnModeMenu = Screen == EChaosImpactScreen::ModeSelect;
+	const TCHAR* Steps[] = {TEXT("スマホをこのPCと同じWi-Fiにつなぐ"), TEXT("スマホのカメラでQRコードを読み取る"),
+		bOnModeMenu ? TEXT("「タップしてはじめる」→ 人数選択でどれかボタンを押して参加") : TEXT("「タップしてはじめる」→ どれかボタンで参加")};
+	for (int32 Step = 0; Step < 3; ++Step)
+	{
+		const float Y = Y0 + 140.0f + Step * 58.0f;
+		Up.Disc(FVector2D(TX + 18.0f, Y + 16.0f), 17.0f, Gold);
+		CP::HudAbove(P, 2).Text(FString::FromInt(Step + 1), TX + 18.0f, Y + 3.0f, 21.0f, Ink, CP::ETextAlign::Center, TEXT("Black"));
+		Up.Text(Steps[Step], TX + 48.0f, Y + 2.0f, CP::HudFit(Steps[Step], 23.0f, W - 560.0f, TEXT("Bold")), Paper, CP::ETextAlign::Left, TEXT("Bold"));
+	}
+	// The three phones' places.
+	const float RowY = Y0 + 330.0f;
+	Up.Text(TEXT("つないだスマホ"), TX, RowY, 20.0f, WithAlpha(Paper, 0.75f), CP::ETextAlign::Left, TEXT("Black"));
+	for (int32 PhoneSlot = 0; PhoneSlot < UChaosImpactPhonePadSubsystem::MaxPhones; ++PhoneSlot)
+	{
+		const UChaosImpactPhonePadSubsystem::FPhoneStatus Phone = Pads ? Pads->GetPhone(PhoneSlot) : UChaosImpactPhonePadSubsystem::FPhoneStatus();
+		const float Y = RowY + 36.0f + PhoneSlot * 62.0f;
+		const bool bOn = Phone.bInUse && Phone.bConnected;
+		CP::RoundedBox(Up, TX, Y, W - 560.0f, 52.0f, 12.0f, bOn ? FLinearColor(0.05f, 0.12f, 0.22f, 1.0f) : FLinearColor(0.03f, 0.04f, 0.08f, 1.0f));
+		const CP::FPainter Row = CP::HudAbove(P, 2);
+		Row.Box(TX, Y + 8.0f, 5.0f, 36.0f, bOn ? Ice : Muted);
+		Row.Text(FString::Printf(TEXT("スマホ %d"), PhoneSlot + 1), TX + 22.0f, Y + 12.0f, 21.0f, bOn ? Paper : Muted, CP::ETextAlign::Left, TEXT("Black"));
+		const FString State = !Phone.bInUse ? FString(TEXT("まだつながっていません"))
+			: !Phone.bConnected ? FString(TEXT("つなぎ直し待ち"))
+			: Phone.PlayerIndex >= 0 && Phone.PlayerIndex < (Cast<AChaosImpactPlayerController>(GetOwningPlayer()) ? Cast<AChaosImpactPlayerController>(GetOwningPlayer())->GetRequestedLocalPlayerCount() : 4) ? FString::Printf(TEXT("%dP として参加中"), Phone.PlayerIndex + 1)
+			: bOnModeMenu ? FString(TEXT("つながりました"))
+			: FString(TEXT("つながりました・ボタンを押すと参加"));
+		Row.Text(State, TX + W - 580.0f, Y + 14.0f, CP::HudFit(State, 19.0f, W - 760.0f, TEXT("Bold")), bOn ? Gold : Muted, CP::ETextAlign::Right, TEXT("Bold"));
+	}
+	const FString Note = TEXT("はじめてのときにWindowsのファイアウォールの確認が出たら「アクセスを許可する」を押してください");
+	Up.Text(Note, X0 + 40.0f, Y0 + H - 70.0f, CP::HudFit(Note, 16.0f, 780.0f, TEXT("Bold")), WithAlpha(Paper, 0.6f), CP::ETextAlign::Left, TEXT("Bold"));
+	// とじる (its entry lies under the panel: drawn here, lit as the one choice).
+	const float Pulse = 0.6f + 0.4f * FMath::Sin(static_cast<float>(FPlatformTime::Seconds()) * 5.0f);
+	CP::RoundedBox(Up, 1080.0f, 716.0f, 250.0f, 60.0f, 14.0f, FLinearColor(0.07f, 0.1f, 0.2f, 1.0f));
+	CP::HudAbove(P, 2).Outline(1080.0f, 716.0f, 250.0f, 60.0f, WithAlpha(Gold, Pulse), 3.0f);
+	CP::HudAbove(P, 2).Text(TEXT("とじる"), 1205.0f, 730.0f, 26.0f, Paper, CP::ETextAlign::Center, TEXT("Black"));
 }

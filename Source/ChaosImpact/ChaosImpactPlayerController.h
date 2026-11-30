@@ -8,6 +8,7 @@
 #include "ChaosImpactBall.h"
 #include "ChaosImpactScreen.h"
 #include "ChaosImpactMatchTypes.h"
+#include "ChaosImpactProfileCard.h"
 #include "ChaosImpactPlayerController.generated.h"
 
 enum class EChaosImpactSfx : uint8;
@@ -103,6 +104,19 @@ public:
 	bool IsTrainingOverlayOpen() const { return CurrentScreen == EChaosImpactScreen::TrainingOverlay; }
 	bool IsPrimaryLocalPlayerController() const;
 	int32 GetRequestedLocalPlayerCount() const { return RequestedLocalPlayerCount; }
+	/** 人数選択: the player (0-based) a device took with its press (INDEX_NONE: none yet). */
+	int32 FindJoinedPlayerForDevice(const int32 InputDeviceId) const
+	{
+		for (int32 Seat = 0; Seat < RequestedLocalPlayerCount; ++Seat)
+		{
+			const int32 Pad = Seat == RequestedKeyboardPlayerIndex ? INDEX_NONE : GetPadIndexForPlayer(Seat);
+			if (Pad >= 0 && JoinedInputDeviceIds.IsValidIndex(Pad) && JoinedInputDeviceIds[Pad] == InputDeviceId)
+			{
+				return Seat;
+			}
+		}
+		return INDEX_NONE;
+	}
 	bool AreTrainingTargetsEnabled() const { return bTrainingTargetsEnabled; }
 	bool IsTrainingCPUEnabled() const { return TrainingCPUCount > 0; }
 	int32 GetTrainingCPUCount() const { return TrainingCPUCount; }
@@ -228,16 +242,22 @@ public:
 	 * The rules screen's kinds of match, by number: 0 個人戦, 1-3 チーム戦 2-4チーム, 4 クラッシュボール, 5 1対1,
 	 * 6 バトルロイヤル 個人, 7-9 バトルロイヤル 2-4チーム, 10 トーナメント, 11 ルビーラッシュ, 12 クラウンキープ.
 	 */
-	static constexpr int32 MatchModeCount = 13;
+	static constexpr int32 MatchModeCount = 15;
 	static void ApplyMatchMode(FChaosImpactMatchRules& Rules, int32 Mode);
 	int32 GetMatchMode() const;
 	/** Why a kind cannot be chosen here (empty: it can). */
 	FString GetMatchModeBlocker(int32 Mode) const;
 	void SetMatchMode(int32 Mode);
-	/** The rules screen's list also offers トーナメント's two ways to run as two choices: 13 is トーナメント 同時進行. */
-	static constexpr int32 TournamentAllAtOnceChoice = 13;
-	/** A choice of the rules screen's list as a kind of match (トーナメント 同時進行 is the tournament). */
-	static int32 GetChoiceMode(const int32 Choice) { return Choice == TournamentAllAtOnceChoice ? 10 : Choice; }
+	/** The rules screen's list also offers トーナメント's two ways to run as two choices: 15 is トーナメント 同時進行; and
+	 * リーグ戦 (the tournament's set-up with bLeague) as 16 (1試合ずつ) and 17 (同時進行). */
+	static constexpr int32 TournamentAllAtOnceChoice = 15;
+	static constexpr int32 LeagueOneAtATimeChoice = 16;
+	static constexpr int32 LeagueAllAtOnceChoice = 17;
+	static constexpr int32 LastModeChoice = LeagueAllAtOnceChoice;
+	/** A choice of the rules screen's list as a kind of match (トーナメント 同時進行 and リーグ戦 are the tournament). */
+	static int32 GetChoiceMode(const int32 Choice) { return Choice >= TournamentAllAtOnceChoice && Choice <= LastModeChoice ? 10 : Choice; }
+	/** The rules a choice stands for (its kind, and for a tournament how it runs and whether it is a league). */
+	static void ApplyMatchChoice(FChaosImpactMatchRules& Rules, int32 Choice);
 	int32 GetMatchModeChoice() const;
 	void SetMatchModeChoice(int32 Choice);
 	// ---- ローカルトーナメント (VS モードの「トーナメント」)
@@ -410,6 +430,18 @@ public:
 
 	UFUNCTION(Server, Reliable)
 	void ServerSetPlayerName(const FString& Name);
+	/** (2026-11-25) This machine's プロフィールカード for the room (the name on it is the member's own). */
+	UFUNCTION(Server, Reliable)
+	void ServerSetProfileCard(const FChaosImpactProfileCard& Card);
+	/** Sends this machine's card to the room's host (an online room, the first player only). */
+	void SendProfileCard();
+	/** The room members' cards (from the pause menu: back to it; from the lobby's P: back to play). */
+	void OpenMemberCards(bool bFromPause);
+	/** ムービーモード: play one (ChaosImpactMovies::EMovie), and back to the list after it (or on 戻る). */
+	void OpenMovie(int32 Movie);
+	void ReturnToMovieRoom();
+	void CloseMemberCards();
+	bool AreMemberCardsFromPause() const { return bMemberCardsFromPause; }
 	/** A machine's second player: the nickname they picked (empty: the first player's name with (2)). */
 	UFUNCTION(Server, Reliable)
 	void ServerSetSecondPlayerName(const FString& Name);
@@ -449,11 +481,18 @@ public:
 	void ServerAnswerTournamentCPUMatch(int32 Choice);
 	UFUNCTION(Server, Reliable)
 	void ServerSkipTournamentResults();
+	/** バトルロイヤル with only CPUs left: on to the results (online: the room's host only). */
+	void RequestRoyaleSkip();
+	UFUNCTION(Server, Reliable)
+	void ServerSkipRoyale();
 	class UChaosImpactTournamentWidget* GetTournamentWidget() const { return TournamentWidget; }
 
 	/** The character and colour this player picked on their own machine. */
 	UFUNCTION(Server, Reliable)
 	void ServerSetLoadout(int32 InCharacterIndex, int32 InColour, const TArray<uint8>& InCustomColours);
+	/** マイキャラ: its look (ChaosImpactMyChara::Encode), sent with the loadout when it is the character. */
+	UFUNCTION(Server, Reliable)
+	void ServerSetMyChara(const TArray<uint8>& InLook);
 
 	/**
 	 * ペイント over the network, a piece at a time (each piece asked for once the last has come): this player's own
@@ -489,15 +528,48 @@ public:
 
 	/** When this solo stage was cleared (FPlatformTime seconds; negative before): the HUD's clear presentation. */
 	double GetSoloClearedAt() const { return SoloClearedAt; }
+	/** (2026-11-26) What the stage clear earned: 実績 (ids), 熟練度 (character, level), coins — shown by STAGE CLEAR!. */
+	const TArray<FName>& GetSoloNoticeAchievements() const { return SoloNoticeAchievements; }
+	const TArray<FIntPoint>& GetSoloNoticeLevels() const { return SoloNoticeLevels; }
+	int32 GetSoloNoticeCoins() const { return SoloNoticeCoins; }
 	/** How long after the clear it goes back to the world map (real seconds). */
 	static constexpr float SoloClearSeconds = 5.5f;
+
+	// ---- ソロの残機 (2026-11-24, ChaosImpactSoloLives.cpp): ×5 to start (per file), at most 99. A knockout, a minigame's
+	// miss or the crane yard's last health is one gone; with none left it is GAME OVER, off the stage to the world map
+	// (and back to ×5). Lives come from the 1UPボール, a clear without a miss and every eighth kill of a combo.
+	/** A life lost. True: that was the last one (GAME OVER, the way back to the map begun). */
+	bool NotifySoloLifeLost(const TCHAR* Why);
+	/** Lives gained (at most ChaosImpactSolo::MaxLives); Reason on the 1UP card under the count. */
+	void AddSoloLives(int32 Count, const FString& Reason);
+	/** The file's lives now (solo stages and the world map). */
+	int32 GetSoloLives() const { return SoloLives; }
+	bool IsSoloGameOver() const { return SoloGameOverAt >= 0.0; }
+	/** When GAME OVER came up (FPlatformTime seconds; negative: not). */
+	double GetSoloGameOverAt() const { return SoloGameOverAt; }
+	/** The last change of the count (FPlatformTime seconds) and which way (+n / -1): the HUD's bump. */
+	double GetSoloLivesChangedAt() const { return SoloLivesChangedAt; }
+	int32 GetSoloLivesChange() const { return SoloLivesChange; }
+	/** The last 1UP's reason and when (FPlatformTime seconds; negative: none yet). */
+	const FString& GetSoloOneUpReason() const { return SoloOneUpReason; }
+	double GetSoloOneUpAt() const { return SoloOneUpAt; }
+	/** Kills in a row without being hit, and when it last went up (FPlatformTime seconds). */
+	int32 GetSoloCombo() const { return SoloCombo; }
+	double GetSoloComboAt() const { return SoloComboAt; }
+	/** How long GAME OVER stays up before the world map (real seconds). */
+	static constexpr float SoloGameOverSeconds = 4.6f;
+	/** Kills in a row for a life. */
+	static constexpr int32 SoloComboForLife = 8;
+	/** Tests: the count set (and saved). */
+	void SetSoloLivesForTests(const int32 Lives) { SoloLives = Lives; SetSoloLivesSaved(Lives); }
 
 	/** Solo mode's world map (1: 占領された世界, 2: デットボール合衆国), the player standing on a node (a stage or a gate). */
 	UFUNCTION(BlueprintCallable, Category = "Chaos Impact|Solo")
 	/** bLoadingScreen: false for the gate between the two maps (just a warp). */
 	void OpenSoloWorldMap(int32 Map, int32 AtNode, bool bLoadingScreen = true);
 	/** Solo mode's own title (its three files): /Game/ChaosImpact/solo/Title/Lvl_SoloTitle?CISoloTitle=1. */
-	void OpenSoloTitle();
+	/** Solo mode's title (bLoadingScreen false: straight from the dark, as after the ending). */
+	void OpenSoloTitle(bool bLoadingScreen = true);
 	/** Plays a file (1-3) from solo mode's title: a new one starts on the first map, one begun goes back where it was. */
 	void StartSoloFile(int32 Slot);
 	/** On solo mode's title (?CISoloTitle=1). */
@@ -587,6 +659,9 @@ protected:
 	/** Each player's character, filmed for their place on the VS card. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AChaosImpactCharacterPreview>> VersusCardPreviews;
+	/** Each preview's ペイント still to come (its key, and the card's loading mark for it; 0 / null: nothing waited for). */
+	TArray<int32> VersusCardPaintKeys;
+	TArray<TSharedPtr<bool>> VersusCardPaintLoading;
 	/** A local VS level opens dark and opens from the middle as the match's opening starts. */
 	TSharedPtr<SChaosImpactVersusReveal> VersusReveal;
 	FTimerHandle VersusRevealTimer;
@@ -614,6 +689,12 @@ protected:
 	bool bRPGAssignmentConfirmed = false;
 	FString RPGAssignmentOptions;
 	bool bSpectateTimeStopped = false;
+	bool bMemberCardsFromPause = false;
+	/** ムービーモード in a boss stage: its steps (the room started, the boss beaten for an after-scene) and since when. */
+	int32 MovieStep = 0;
+	bool bMovieRoomShown = false;
+	double MovieStepAt = 0.0;
+	void UpdateMovie();
 	bool bTrainingMode = false;
 	bool bTrainingShoulderCamera = false;
 	int32 RequestedLocalPlayerCount = 1;
@@ -849,6 +930,27 @@ protected:
 	int32 CurrentSoloStage = 1;
 
 	double SoloClearedAt = -1.0;
+	TArray<FName> SoloNoticeAchievements;
+	TArray<FIntPoint> SoloNoticeLevels;
+	int32 SoloNoticeCoins = 0;
+	/** 残機 (ChaosImpactSoloLives.cpp). */
+	void BeginSoloLives();
+	void EndSoloLives();
+	void HandleSoloDamage(class AChaosImpactCharacter* Victim, float Amount, AActor* Causer, APawn* Source);
+	void FinishSoloGameOver();
+	void SetSoloLivesSaved(int32 Lives);
+	int32 SoloLives = 5;
+	int32 SoloLivesChange = 0;
+	double SoloLivesChangedAt = -1.0;
+	double SoloGameOverAt = -1.0;
+	FString SoloOneUpReason;
+	double SoloOneUpAt = -1.0;
+	int32 SoloCombo = 0;
+	double SoloComboAt = -1.0;
+	/** Lives lost in this visit to the stage (none at the clear: ノーミスクリア). */
+	int32 SoloMissesHere = 0;
+	FDelegateHandle SoloDamageHandle;
+	FTimerHandle SoloGameOverTimer;
 	/** The clear's celebration round the player: a pillar of light, a ring and fireworks bursting overhead. */
 	void PlaySoloClearFireworks();
 

@@ -2,6 +2,7 @@
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "ChaosImpactMusic.h"
 #include "ChaosImpactParty.h"
+#include "ChaosImpactPartyTag.h"
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactBallSwitch.h"
 #include "ChaosImpactSettings.h"
@@ -228,6 +229,70 @@ void UChaosImpactMatchAnnouncerWidget::PaintClockSlab(const FGeometry& TopCenter
 	HudPoly(HudAbove(OnSlab, 1), HudClip(Blade, -90.0f + 184.0f * FMath::Clamp(BladeFill, 0.0f, 1.0f), false, true), BladeStyle, 2);
 	const FPainter Digits{MakeSkewed(TopCenter, -120.0f, 2.0f, 240.0f, 66.0f, -0.12f), OutDrawElements, BaseLayer + 9};
 	HudText3D(Digits, Text, 120.0f, -6.0f, 46.0f, TextColor, ETextAlign::Center);
+}
+
+void UChaosImpactMatchAnnouncerWidget::PaintZombiePanel(const FGeometry& TopCenter, FSlateWindowElementList& OutDrawElements,
+	const int32 BaseLayer, const AChaosImpactGameState& Match, const double ServerNow, const float Time) const
+{
+	using namespace ChaosImpactPaint;
+	int32 Humans = 0;
+	int32 Zombies = 0;
+	double LastTurn = -100.0;
+	for (const AChaosImpactPlayerState* Member : Match.GetCompetitors(true))
+	{
+		(Member->bPartyZombie ? Zombies : Humans) += 1;
+		LastTurn = FMath::Max(LastTurn, Member->PartyZombieSince);
+	}
+	const AChaosImpactPlayerState* Own = GetOwningPlayer() ? GetOwningPlayer()->GetPlayerState<AChaosImpactPlayerState>() : nullptr;
+	const bool bOwnZombie = Own && Own->bPartyZombie;
+	const bool bShared = GetGameInstance() && GetGameInstance()->GetLocalPlayers().Num() > 1;
+	// Either side of the clock (nothing under it): the humans left on the left, the zombies on the right, each lit when it is
+	// this player's own side; the zombies' plate flares when someone turns.
+	const float Turned = LastTurn > 0.0 ? FMath::Clamp(1.0f - static_cast<float>(ServerNow - LastTurn) / 0.6f, 0.0f, 1.0f) : 0.0f;
+	const float Breath = 0.5f + 0.5f * FMath::Sin(Time * 3.0f);
+	const auto Side = [&](const bool bZombieSide)
+	{
+		constexpr float W = 190.0f;
+		constexpr float H = 58.0f;
+		constexpr float Top = 16.0f;
+		const float Left = bZombieSide ? 150.0f : -150.0f - W;
+		const FLinearColor Accent = bZombieSide ? ChaosImpactPartyTag::ZombieColor : Ice;
+		const bool bOwnSide = Own && !bShared && bOwnZombie == bZombieSide;
+		const float Flare = bZombieSide ? Turned : 0.0f;
+		const FPainter Plate{TopCenter, OutDrawElements, BaseLayer + 2};
+		if (Flare > 0.0f)
+		{
+			RoundedBox(Plate, Left - 7.0f * Flare, Top - 7.0f * Flare, W + 14.0f * Flare, H + 14.0f * Flare, H * 0.5f + 7.0f * Flare,
+				WithAlpha(Accent, 0.45f * Flare));
+		}
+		RoundedBox(Plate, Left - 2.0f, Top - 2.0f, W + 4.0f, H + 4.0f, H * 0.5f + 2.0f, WithAlpha(Accent, bOwnSide ? 0.75f + 0.2f * Breath : 0.35f));
+		const FPainter Face = HudAbove(Plate, 1);
+		RoundedBox(Face, Left, Top, W, H, H * 0.5f, bZombieSide ? FLinearColor(0.02f, 0.06f, 0.03f, 0.92f) : FLinearColor(0.02f, 0.025f, 0.06f, 0.92f));
+		const FPainter Front = HudAbove(Face, 1);
+		const FVector2D IconAt(Left + 34.0f, Top + H * 0.5f);
+		if (bZombieSide)
+		{
+			ChaosImpactPartyTag::PaintZombie(Front, IconAt, 17.0f * (1.0f + 0.25f * Flare), Time);
+		}
+		else
+		{
+			Front.Disc(IconAt + FVector2D(0.0, -8.0), 8.0f, Ice);
+			RoundedBox(Front, static_cast<float>(IconAt.X) - 12.0f, static_cast<float>(IconAt.Y) + 1.0f, 24.0f, 15.0f, 7.0f, Ice);
+		}
+		HudText3D(HudAbove(Front, 2), bZombieSide ? TEXT("ゾンビ") : TEXT("人間"), Left + 62.0f, Top + 6.0f, 14.0f, WithAlpha(Accent, 0.95f),
+			ETextAlign::Left, TEXT("Black"), 1.0f);
+		const int32 Count = bZombieSide ? Zombies : Humans;
+		HudText3D(HudAbove(Front, 2), FString::FromInt(Count), Left + W - 22.0f, Top + 6.0f, 40.0f,
+			!bZombieSide && Count <= 1 ? FireFill.Top : bZombieSide ? FMath::Lerp(Paper, Accent, 0.3f + 0.5f * Flare) : Paper, ETextAlign::Right,
+			TEXT("BlackItalic"), 2.0f);
+		if (bOwnSide)
+		{
+			// (A small mark under this player's own side.)
+			Front.Box(Left + 62.0f, Top + H - 12.0f, 54.0f, 3.0f, WithAlpha(Accent, 0.8f));
+		}
+	};
+	Side(false);
+	Side(true);
 }
 
 void UChaosImpactMatchAnnouncerWidget::PaintCrownPanel(const FGeometry& TopCenter, FSlateWindowElementList& OutDrawElements,
@@ -564,7 +629,7 @@ int32 UChaosImpactMatchAnnouncerWidget::NativePaint(const FPaintArgs& Args, cons
 		return BaseLayer + 7;
 	}
 
-	if (Match->Phase == EChaosImpactOnlinePhase::Match && Match->Rules.bBattleRoyale)
+	if (Match->Phase == EChaosImpactOnlinePhase::Match && Match->UsesSurvival())
 	{
 		PaintRoyaleHUD(AllottedGeometry, OutDrawElements, BaseLayer + 1, *Match);
 		const auto& Royale = Match->Royale;
@@ -584,6 +649,29 @@ int32 UChaosImpactMatchAnnouncerWidget::NativePaint(const FPaintArgs& Args, cons
 		{
 			PaintCallout(TEXT("GO!"), 150.0f, FMath::Lerp(2.0f, 1.0f, EaseOut(Elapsed / 0.18f)),
 				1.0f - FMath::Clamp((Elapsed - 0.7f) / 0.4f, 0.0f, 1.0f), Paper, BaseLayer + 12);
+		}
+		// 爆弾ドッジ: a new bomb dropping on someone (this player reads it as their own).
+		if (Match->IsBombDodge() && Elapsed >= 1.1f)
+		{
+			const AChaosImpactPartyBomb* Fresh = nullptr;
+			for (const AChaosImpactPartyBomb* Bomb : Match->PartyBombs)
+			{
+				if (IsValid(Bomb) && Bomb->IsNewBomb() && Bomb->GetHolder() && (!Fresh || Bomb->GetGivenAt() > Fresh->GetGivenAt()))
+				{
+					Fresh = Bomb;
+				}
+			}
+			const float Age = Fresh ? static_cast<float>(ServerNow - Fresh->GetGivenAt()) - 0.6f : 100.0f;
+			if (Age >= 0.0f && Age < 1.3f)
+			{
+				const bool bShared = GetGameInstance() && GetGameInstance()->GetLocalPlayers().Num() > 1;
+				const APlayerState* Holder = Fresh->GetHolder()->GetPlayerState();
+				const bool bMine = !bShared && GetOwningPlayer() && GetOwningPlayer()->PlayerState == Holder;
+				const FString Word = bMine ? FString(TEXT("爆弾がきた！")) : FString::Printf(TEXT("%sに爆弾！"), *GetAnnouncerName(Holder));
+				PaintCallout(Word, HudFit(Word, 76.0f, 1500.0f, TEXT("BlackItalic")), 1.0f + 0.3f * FMath::Exp(-11.0f * Age),
+					EaseOut(Age / 0.1f) * (1.0f - FMath::Clamp((Age - 0.9f) / 0.4f, 0.0f, 1.0f)),
+					FMath::Lerp(ChaosImpactPartyTag::BombColor, Paper, 0.2f), BaseLayer + 12);
+			}
 		}
 		const float SuddenAge = static_cast<float>(ServerNow - Royale.SuddenDeathStartedAt);
 		const float LastTwoAge = static_cast<float>(Now - RoyaleLastTwoAt);
@@ -856,6 +944,71 @@ int32 UChaosImpactMatchAnnouncerWidget::NativePaint(const FPaintArgs& Args, cons
 							EaseOut(Age / 0.1f) * (1.0f - FMath::Clamp((Age - 0.8f) / 0.4f, 0.0f, 1.0f)), FireFill.Top, BaseLayer + 12);
 					}
 				}
+			}
+		}
+		if (Match->Rules.IsZombieDodge())
+		{
+			PaintZombiePanel(TopCenter, OutDrawElements, BaseLayer, *Match, ServerNow, Time);
+			const UGameInstance* GameInstance = GetGameInstance();
+			const bool bShared = GameInstance && GameInstance->GetLocalPlayers().Num() > 1;
+			const AChaosImpactPlayerState* Own = GetOwningPlayer() ? GetOwningPlayer()->GetPlayerState<AChaosImpactPlayerState>() : nullptr;
+			TArray<const AChaosImpactPlayerState*> First;
+			const AChaosImpactPlayerState* Latest = nullptr;
+			const AChaosImpactPlayerState* LastHuman = nullptr;
+			int32 Humans = 0;
+			for (const AChaosImpactPlayerState* Member : Match->GetCompetitors(true))
+			{
+				if (!Member->bPartyZombie)
+				{
+					++Humans;
+					LastHuman = Member;
+				}
+				else if (Member->PartyZombieSince <= 0.0)
+				{
+					First.Add(Member);
+				}
+				else if (!Latest || Member->PartyZombieSince > Latest->PartyZombieSince)
+				{
+					Latest = Member;
+				}
+			}
+			const float TurnAge = Latest ? static_cast<float>(ServerNow - Latest->PartyZombieSince) : 100.0f;
+			if (Humans == 1 && LastHuman && TurnAge >= 0.0f && TurnAge < 2.0f)
+			{
+				// Down to one: who it is (they read it as their own).
+				const FString Word = !bShared && Own == LastHuman ? FString(TEXT("のこりはあなただけ！"))
+					: FString::Printf(TEXT("のこり1人！ %s"), *GetAnnouncerName(LastHuman));
+				PaintCallout(Word, HudFit(Word, 84.0f, 1500.0f, TEXT("BlackItalic")), 1.0f + 0.35f * FMath::Exp(-11.0f * TurnAge),
+					EaseOut(TurnAge / 0.1f) * (1.0f - FMath::Clamp((TurnAge - 1.6f) / 0.4f, 0.0f, 1.0f)), FireFill.Top, BaseLayer + 12);
+			}
+			else if (Latest && TurnAge >= 0.0f && TurnAge < 1.4f)
+			{
+				const FString Word = !bShared && Own == Latest ? FString(TEXT("ゾンビになった！"))
+					: FString::Printf(TEXT("%sがゾンビに！"), *GetAnnouncerName(Latest));
+				PaintCallout(Word, HudFit(Word, 76.0f, 1500.0f, TEXT("BlackItalic")), 1.0f + 0.3f * FMath::Exp(-11.0f * TurnAge),
+					EaseOut(TurnAge / 0.1f) * (1.0f - FMath::Clamp((TurnAge - 1.0f) / 0.4f, 0.0f, 1.0f)),
+					FMath::Lerp(ChaosImpactPartyTag::ZombieColor, Paper, 0.2f), BaseLayer + 12);
+			}
+			else if (!First.IsEmpty() && Elapsed >= 1.1f && Elapsed < 3.4f)
+			{
+				// Right after GO: who the first zombies are.
+				const float Age = Elapsed - 1.1f;
+				FString Word;
+				if (!bShared && Own && First.Contains(Own))
+				{
+					Word = TEXT("あなたがゾンビ！");
+				}
+				else
+				{
+					for (const AChaosImpactPlayerState* Zombie : First)
+					{
+						Word += (Word.IsEmpty() ? TEXT("") : TEXT("・")) + GetAnnouncerName(Zombie);
+					}
+					Word = FString::Printf(TEXT("ゾンビは %s！"), *Word);
+				}
+				PaintCallout(Word, HudFit(Word, 80.0f, 1500.0f, TEXT("BlackItalic")), 1.0f + 0.3f * FMath::Exp(-11.0f * Age),
+					EaseOut(Age / 0.12f) * (1.0f - FMath::Clamp((Age - 1.9f) / 0.4f, 0.0f, 1.0f)),
+					FMath::Lerp(ChaosImpactPartyTag::ZombieColor, Paper, 0.15f), BaseLayer + 12);
 			}
 		}
 		if (bMinuteCall)

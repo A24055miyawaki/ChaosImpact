@@ -1,4 +1,5 @@
 #include "ChaosImpactLoadoutSubsystem.h"
+#include "ChaosImpactSoloStages.h"
 
 #include "ChaosImpactCharacterRoster.h"
 #include "ChaosImpactSettings.h"
@@ -21,6 +22,8 @@ UChaosImpactLoadoutSubsystem* UChaosImpactLoadoutSubsystem::Get(const UObject* W
 void UChaosImpactLoadoutSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	// (2026-11-24) Solo progress from before the reset generation goes on the first start (ChaosImpactSoloStages.cpp).
+	ChaosImpactSolo::EnsureProgressGeneration();
 	for (int32 Index = 0; Index < MaxLocalPlayers; ++Index)
 	{
 		// First run: P1 red, P2 blue, P3 yellow, P4 green.

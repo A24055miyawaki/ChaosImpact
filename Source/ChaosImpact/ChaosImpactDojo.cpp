@@ -96,7 +96,16 @@ namespace
 	bool IsBack(const APlayerController* PC)
 	{
 		const bool bSwap = IsPadSwapped(PC);
-		return PC->WasInputKeyJustPressed(EKeys::BackSpace) || PC->WasInputKeyJustPressed(EKeys::RightMouseButton)
+		// (Right click goes back only while it is no play action of the player's: set as dash, tackle or the like, it
+		// would send them back to the slides the moment they tried the lesson's move.)
+		bool bRightIsPlay = false;
+		for (const EChaosImpactAction Action : {EChaosImpactAction::Throw, EChaosImpactAction::CancelThrow, EChaosImpactAction::Dash,
+			EChaosImpactAction::Jump, EChaosImpactAction::SwapBall, EChaosImpactAction::DropBall, EChaosImpactAction::Tackle,
+			EChaosImpactAction::FuseBalls, EChaosImpactAction::OverviewMap})
+		{
+			bRightIsPlay = bRightIsPlay || ChaosImpactSettings::IsActionKey(PC, Action, EKeys::RightMouseButton);
+		}
+		return PC->WasInputKeyJustPressed(EKeys::BackSpace) || (!bRightIsPlay && PC->WasInputKeyJustPressed(EKeys::RightMouseButton))
 			|| PC->WasInputKeyJustPressed(bSwap ? EKeys::Gamepad_FaceButton_Bottom : EKeys::Gamepad_FaceButton_Right);
 	}
 }
@@ -1926,7 +1935,8 @@ void AChaosImpactDojo::TickGoal(const float DeltaSeconds)
 		}
 		break;
 	case EGoal::Swap:
-		if (Balls == 2 && LastBalls == 2 && Types != LastTypes && !bCharging)
+		// (Swapped while charging a throw counts as well.)
+		if (Balls == 2 && LastBalls == 2 && Types != LastTypes)
 		{
 			Count();
 		}

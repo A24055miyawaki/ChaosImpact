@@ -208,14 +208,48 @@ EChaosImpactBallType ChaosImpactFusion::PickPrimary(const EChaosImpactBallType A
 
 FString ChaosImpactFusion::GetFusionName(const EChaosImpactBallType A, const EChaosImpactBallType B)
 {
+	// (2026-11-26, the user: no names of their own (特異点 and the like): the two balls, 〇〇×〇〇, in the table's order.)
 	for (const FFusionNameEntry& Entry : FusionNames)
 	{
 		if ((Entry.A == A && Entry.B == B) || (Entry.A == B && Entry.B == A))
 		{
-			return Entry.Name;
+			return FString::Printf(TEXT("%s×%s"), ChaosImpactBallTypes::GetDisplayName(Entry.A), ChaosImpactBallTypes::GetDisplayName(Entry.B));
 		}
 	}
-	return FString::Printf(TEXT("%s＋%s"), ChaosImpactBallTypes::GetDisplayName(A), ChaosImpactBallTypes::GetDisplayName(B));
+	return FString::Printf(TEXT("%s×%s"), ChaosImpactBallTypes::GetDisplayName(A), ChaosImpactBallTypes::GetDisplayName(B));
+}
+
+int32 ChaosImpactFusion::GetFusionCount()
+{
+	return UE_ARRAY_COUNT(FusionNames);
+}
+
+int32 ChaosImpactFusion::GetFusionIndex(const EChaosImpactBallType A, const EChaosImpactBallType B)
+{
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(FusionNames); ++Index)
+	{
+		const FFusionNameEntry& Entry = FusionNames[Index];
+		if ((Entry.A == A && Entry.B == B) || (Entry.A == B && Entry.B == A))
+		{
+			return Index;
+		}
+	}
+	return INDEX_NONE;
+}
+
+void ChaosImpactFusion::GetFusionPair(const int32 Index, EChaosImpactBallType& OutA, EChaosImpactBallType& OutB)
+{
+	const FFusionNameEntry& Entry = FusionNames[FMath::Clamp(Index, 0, static_cast<int32>(UE_ARRAY_COUNT(FusionNames)) - 1)];
+	OutA = Entry.A;
+	OutB = Entry.B;
+}
+
+const TArray<EChaosImpactBallType>& ChaosImpactFusion::GetFusionKinds()
+{
+	static const TArray<EChaosImpactBallType> Kinds = {EType::Fire, EType::Ice, EType::Thunder, EType::Black, EType::Wind, EType::Smoke,
+		EType::Beam, EType::Snow, EType::Simae, EType::Drive, EType::Hook, EType::Anchor, EType::Swap, EType::Mine, EType::Prison,
+		EType::Barrier, EType::Nova};
+	return Kinds;
 }
 
 FString ChaosImpactFusion::GetFusionLabel(const EChaosImpactBallType Primary, const EChaosImpactBallType Secondary)

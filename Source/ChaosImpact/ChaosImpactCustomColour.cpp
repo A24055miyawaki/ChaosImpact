@@ -28,6 +28,9 @@ namespace
 			{TEXT("髪"), TEXT("はだ"), TEXT("ズボン"), TEXT("シャツ"), TEXT("くつ"), TEXT("目")},
 			{TEXT("体の毛"), TEXT("顔・手足の先・もよう"), TEXT("耳"), TEXT("目・鼻・口")},
 			{TEXT("体"), TEXT("くちばし・足"), TEXT("目・頭の毛")},
+			// (2026-11-23) 元ドッチ・ボール大統領 (Scripts/Characters/CustomColour/parts.py; the shirt's logo is kept as it is).
+			{TEXT("シャツ"), TEXT("ズボン"), TEXT("はだ"), TEXT("かみ・ひげ"), TEXT("くつ・小物"), TEXT("目・まゆ")},
+			{TEXT("シャツ"), TEXT("ズボン"), TEXT("はだ"), TEXT("かみ"), TEXT("くつ"), TEXT("そで")},
 		};
 		return Names;
 	}

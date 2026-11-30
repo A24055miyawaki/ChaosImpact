@@ -622,16 +622,16 @@ void AChaosImpactWhiteHall::Build()
 				const ELook Art = static_cast<ELook>(static_cast<int32>(ELook::Painting0) + (Painting++ % 3));
 				const FVector Face(PX, WallY - Side * 34.0f, 560.0f);
 				Panel(H.Get(Art), Face, FVector(Side * 120.0f, 0.0f, 0.0f) * -1.0f, FVector(0.0f, 0.0f, 160.0f), In);
-				FHallBatch& Gold = H.Get(ELook::Gold);
-				Box(Gold, Face + FVector(0.0f, Side * 4.0f, 172.0f), FVector(268.0f, 14.0f, 24.0f), UvGold);
-				Box(Gold, Face + FVector(0.0f, Side * 4.0f, -172.0f), FVector(268.0f, 14.0f, 24.0f), UvGold);
-				Box(Gold, Face + FVector(-132.0f, Side * 4.0f, 0.0f), FVector(24.0f, 14.0f, 368.0f), UvGold);
-				Box(Gold, Face + FVector(132.0f, Side * 4.0f, 0.0f), FVector(24.0f, 14.0f, 368.0f), UvGold);
+				FHallBatch& GoldBatch = H.Get(ELook::Gold);
+				Box(GoldBatch, Face + FVector(0.0f, Side * 4.0f, 172.0f), FVector(268.0f, 14.0f, 24.0f), UvGold);
+				Box(GoldBatch, Face + FVector(0.0f, Side * 4.0f, -172.0f), FVector(268.0f, 14.0f, 24.0f), UvGold);
+				Box(GoldBatch, Face + FVector(-132.0f, Side * 4.0f, 0.0f), FVector(24.0f, 14.0f, 368.0f), UvGold);
+				Box(GoldBatch, Face + FVector(132.0f, Side * 4.0f, 0.0f), FVector(24.0f, 14.0f, 368.0f), UvGold);
 				for (const float Off : {-190.0f, 190.0f})
 				{
 					const FVector Arm(PX + Off, WallY - Side * 30.0f, 700.0f);
-					Box(Gold, Arm, FVector(10.0f, 40.0f, 10.0f), UvGold);
-					Lathe(Gold, {{0, 0}, {9, 0}, {12, 6}, {6, 14}, {0, 14}}, At(Arm + FVector(0.0f, -Side * 24.0f, 0.0f)), 12, UvGold);
+					Box(GoldBatch, Arm, FVector(10.0f, 40.0f, 10.0f), UvGold);
+					Lathe(GoldBatch, {{0, 0}, {9, 0}, {12, 6}, {6, 14}, {0, 14}}, At(Arm + FVector(0.0f, -Side * 24.0f, 0.0f)), 12, UvGold);
 					Sphere(H.Get(ELook::Bulb), Arm + FVector(0.0f, -Side * 24.0f, 26.0f), 10.0f, UvGold, 10, 6, 1.4f);
 				}
 			}
@@ -852,20 +852,20 @@ void AChaosImpactWhiteHall::Build()
 				FVector(-1.0f, 0.0f, 0.0f), FVector2D(0.0, 0.0), FVector2D(1.0, 0.1));
 		}
 		const FVector Seat(ThroneX, 0.0f, DaisTop);
-		FHallBatch& Gold = H.Get(ELook::Gold);
+		FHallBatch& GoldBatch = H.Get(ELook::Gold);
 		FHallBatch& Marble = H.Get(ELook::Marble);
 		// Its plinth, the seat and its cushion.
 		Box(Marble, Seat + FVector(0.0f, 0.0f, 50.0f), FVector(560.0f, 860.0f, 100.0f), UvMarble);
-		Moulding(Gold, {{0, 0}, {5, 0}, {7, 4}, {5, 8}, {0, 8}}, Seat + FVector(-280.0f, -430.0f, 92.0f), Seat + FVector(-280.0f, 430.0f, 92.0f),
+		Moulding(GoldBatch, {{0, 0}, {5, 0}, {7, 4}, {5, 8}, {0, 8}}, Seat + FVector(-280.0f, -430.0f, 92.0f), Seat + FVector(-280.0f, 430.0f, 92.0f),
 			FVector(-1.0f, 0.0f, 0.0f), UvGold);
-		Box(Gold, Seat + FVector(0.0f, 0.0f, 150.0f), FVector(440.0f, 700.0f, 100.0f), UvGold);
+		Box(GoldBatch, Seat + FVector(0.0f, 0.0f, 150.0f), FVector(440.0f, 700.0f, 100.0f), UvGold);
 		Box(H.Get(ELook::Velvet), Seat + FVector(-20.0f, 0.0f, 225.0f), FVector(400.0f, 640.0f, 50.0f), 1.0f / 200.0f);
 		// The arms: gold posts with ball finials.
 		for (const float Side : {-1.0f, 1.0f})
 		{
-			Lathe(Gold, {{0, 0}, {40, 0}, {40, 14}, {30, 20}, {24, 60}, {30, 150}, {36, 170}, {36, 186}, {0, 186}}, At(Seat + FVector(-160.0f, Side * 360.0f, 200.0f)), 24, UvGold);
+			Lathe(GoldBatch, {{0, 0}, {40, 0}, {40, 14}, {30, 20}, {24, 60}, {30, 150}, {36, 170}, {36, 186}, {0, 186}}, At(Seat + FVector(-160.0f, Side * 360.0f, 200.0f)), 24, UvGold);
 			Sphere(Marble, Seat + FVector(-160.0f, Side * 360.0f, 440.0f), 52.0f, UvMarble, 20, 12);
-			Box(Gold, Seat + FVector(20.0f, Side * 360.0f, 360.0f), FVector(360.0f, 50.0f, 30.0f), UvGold);
+			Box(GoldBatch, Seat + FVector(20.0f, Side * 360.0f, 360.0f), FVector(360.0f, 50.0f, 30.0f), UvGold);
 		}
 		// The back: a fan of balls, white marble and gold, stacked up behind the seat; a great gold ball on top.
 		const FVector Back = Seat + FVector(220.0f, 0.0f, 250.0f);
@@ -879,17 +879,17 @@ void AChaosImpactWhiteHall::Build()
 			{
 				const float A = FMath::DegreesToRadians(20.0f + 140.0f * Index / FMath::Max(Balls - 1, 1));
 				const FVector Pos = Back + FVector(10.0f + Row * 14.0f, -FMath::Cos(A) * Radius, FMath::Sin(A) * Radius * 1.15f + 80.0f);
-				Sphere((Count++ % 3 == 0) ? Gold : Marble, Pos, 54.0f - Row * 3.0f, UvMarble, 18, 10);
+				Sphere((Count++ % 3 == 0) ? GoldBatch : Marble, Pos, 54.0f - Row * 3.0f, UvMarble, 18, 10);
 			}
 		}
-		Sphere(Gold, Back + FVector(70.0f, 0.0f, 1130.0f), 150.0f, UvGold, 32, 18);
-		Ring(Gold, Back + FVector(70.0f, 0.0f, 1130.0f), FVector(1.0f, 0.0f, 0.4f), 190.0f, 12.0f, UvGold, 64, 10);
+		Sphere(GoldBatch, Back + FVector(70.0f, 0.0f, 1130.0f), 150.0f, UvGold, 32, 18);
+		Ring(GoldBatch, Back + FVector(70.0f, 0.0f, 1130.0f), FVector(1.0f, 0.0f, 0.4f), 190.0f, 12.0f, UvGold, 64, 10);
 		Sphere(H.Get(ELook::Bulb), Back + FVector(-60.0f, 0.0f, 1130.0f), 26.0f, UvGold, 12, 8);
 		// Tall candelabra either side of the dais.
 		for (const float Side : {-1.0f, 1.0f})
 		{
 			const FVector Foot(DaisX + 450.0f, Side * 1050.0f, DaisTop * 0.75f);
-			Lathe(Gold, {{0, 0}, {60, 0}, {60, 12}, {40, 24}, {18, 60}, {14, 400}, {24, 420}, {14, 440}, {12, 620}, {40, 640}, {50, 660}, {0, 660}}, At(Foot), 24, UvGold);
+			Lathe(GoldBatch, {{0, 0}, {60, 0}, {60, 12}, {40, 24}, {18, 60}, {14, 400}, {24, 420}, {14, 440}, {12, 620}, {40, 640}, {50, 660}, {0, 660}}, At(Foot), 24, UvGold);
 			for (int32 Candle = 0; Candle < 5; ++Candle)
 			{
 				const float A = UE_TWO_PI * Candle / 5;
@@ -897,7 +897,7 @@ void AChaosImpactWhiteHall::Build()
 				Lathe(Marble, {{0, 0}, {7, 0}, {7, 40}, {0, 40}}, At(Wick - FVector(0.0f, 0.0f, 30.0f)), 10, UvMarble);
 				Sphere(H.Get(ELook::Bulb), Wick + FVector(0.0f, 0.0f, 22.0f), 7.0f, UvGold, 8, 6, 1.8f);
 			}
-			Ring(Gold, Foot + FVector(0.0f, 0.0f, 660.0f), FVector::UpVector, 60.0f, 6.0f, UvGold, 32, 8);
+			Ring(GoldBatch, Foot + FVector(0.0f, 0.0f, 660.0f), FVector::UpVector, 60.0f, 6.0f, UvGold, 32, 8);
 			OtherLights.Add(AddPoint(Foot + FVector(0.0f, 0.0f, 720.0f), FLinearColor(1.0f, 0.75f, 0.5f), 160.0f, 1400.0f));
 		}
 	}
@@ -905,15 +905,15 @@ void AChaosImpactWhiteHall::Build()
 	// ---- The ceiling (the scenes'): coffers between gold ribs, a rosette over each chandelier.
 	{
 		FHallBatch& Ceiling = H.Get(ELook::Ceiling, EGroup::Cinematic);
-		FHallBatch& Gold = H.Get(ELook::Gold, EGroup::Cinematic);
+		FHallBatch& GoldBatch = H.Get(ELook::Gold, EGroup::Cinematic);
 		Box(Ceiling, FVector(HallX0 + HallLength * 0.5f, 0.0f, HallHeight + 30.0f), FVector(HallLength, HallHalfWidth * 2.0f, 60.0f), UvPaper, 0.0f, true);
 		for (float X = HallX0 + 320.0f; X < HallX1; X += 640.0f)
 		{
-			Box(Gold, FVector(X, 0.0f, HallHeight - 20.0f), FVector(40.0f, HallHalfWidth * 2.0f, 40.0f), UvGold, 0.0f, true);
+			Box(GoldBatch, FVector(X, 0.0f, HallHeight - 20.0f), FVector(40.0f, HallHalfWidth * 2.0f, 40.0f), UvGold, 0.0f, true);
 		}
 		for (float Y = -HallHalfWidth + 500.0f; Y < HallHalfWidth; Y += 1000.0f)
 		{
-			Box(Gold, FVector(HallX0 + HallLength * 0.5f, Y, HallHeight - 20.0f), FVector(HallLength, 40.0f, 40.0f), UvGold, 0.0f, true);
+			Box(GoldBatch, FVector(HallX0 + HallLength * 0.5f, Y, HallHeight - 20.0f), FVector(HallLength, 40.0f, 40.0f), UvGold, 0.0f, true);
 		}
 	}
 
@@ -924,22 +924,22 @@ void AChaosImpactWhiteHall::Build()
 		const FVector Hang(ChandelierXs[Index], 0.0f, 2350.0f);
 		ChandelierSpots.Add(Hang);
 		const EGroup Group = static_cast<EGroup>(static_cast<int32>(EGroup::Chandelier0) + Index);
-		FHallBatch& Gold = H.Get(ELook::Gold, EGroup::Cinematic);
-		Lathe(Gold, ChandelierBody(), At(Hang, 0.0f, 1.6f), 32, UvGold);
-		Lathe(Gold, {{0, 0}, {5, 0}, {5, HallHeight - Hang.Z - 270.0f}, {0, HallHeight - Hang.Z - 270.0f}}, At(Hang + FVector(0.0f, 0.0f, 270.0f)), 10, UvGold);
+		FHallBatch& GoldBatch = H.Get(ELook::Gold, EGroup::Cinematic);
+		Lathe(GoldBatch, ChandelierBody(), At(Hang, 0.0f, 1.6f), 32, UvGold);
+		Lathe(GoldBatch, {{0, 0}, {5, 0}, {5, HallHeight - Hang.Z - 270.0f}, {0, HallHeight - Hang.Z - 270.0f}}, At(Hang + FVector(0.0f, 0.0f, 270.0f)), 10, UvGold);
 		for (int32 Tier = 0; Tier < 2; ++Tier)
 		{
 			const float Radius = Tier == 0 ? 300.0f : 190.0f;
 			const float Z = Tier == 0 ? 20.0f : 150.0f;
 			const int32 Arms = Tier == 0 ? 16 : 10;
-			Ring(Gold, Hang + FVector(0.0f, 0.0f, Z), FVector::UpVector, Radius, 7.0f, UvGold, 64, 8);
+			Ring(GoldBatch, Hang + FVector(0.0f, 0.0f, Z), FVector::UpVector, Radius, 7.0f, UvGold, 64, 8);
 			for (int32 Arm = 0; Arm < Arms; ++Arm)
 			{
 				const float A = UE_TWO_PI * (Arm + Tier * 0.5f) / Arms;
 				const FVector Way(FMath::Cos(A), FMath::Sin(A), 0.0f);
 				const FVector Tip = Hang + Way * Radius + FVector(0.0f, 0.0f, Z);
-				Box(Gold, Hang + Way * Radius * 0.5f + FVector(0.0f, 0.0f, Z - 10.0f), FVector(Radius, 6.0f, 6.0f), UvGold, FMath::RadiansToDegrees(A));
-				Lathe(Gold, {{0, 0}, {10, 0}, {14, 8}, {8, 14}, {0, 14}}, At(Tip), 10, UvGold);
+				Box(GoldBatch, Hang + Way * Radius * 0.5f + FVector(0.0f, 0.0f, Z - 10.0f), FVector(Radius, 6.0f, 6.0f), UvGold, FMath::RadiansToDegrees(A));
+				Lathe(GoldBatch, {{0, 0}, {10, 0}, {14, 8}, {8, 14}, {0, 14}}, At(Tip), 10, UvGold);
 				Lathe(H.Get(ELook::Marble, EGroup::Cinematic), {{0, 0}, {5, 0}, {5, 30}, {0, 30}}, At(Tip + FVector(0.0f, 0.0f, 12.0f)), 8, UvMarble);
 				Sphere(H.Get(ELook::Bulb, Group), Tip + FVector(0.0f, 0.0f, 52.0f), 8.0f, UvGold, 8, 6, 1.6f);
 				// Crystal drops strung under the arm.

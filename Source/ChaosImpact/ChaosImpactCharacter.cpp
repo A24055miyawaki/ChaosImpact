@@ -1,8 +1,12 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ChaosImpactCharacter.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactSoloGimmick.h"
+#include "ChaosImpactMyChara.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "ChaosImpactParty.h"
+#include "ChaosImpactPartyTag.h"
 #include "ChaosImpactPaintCache.h"
 #include "ChaosImpactHook.h"
 #include "ChaosImpactGadget.h"
@@ -27,6 +31,7 @@
 #include "ChaosImpactNovaParts.h"
 #include "ChaosImpactSfx.h"
 #include "ChaosImpactGameState.h"
+#include "ChaosImpactSuddenDeathZone.h"
 #include "ChaosImpactHazardZone.h"
 #include "ChaosImpactDuelBallBalance.h"
 #include "ChaosImpactSimaeBird.h"
@@ -41,6 +46,7 @@
 #include "NiagaraComponent.h"
 #include "ProceduralMeshComponent.h"
 #include "ChaosImpactPlayerController.h"
+#include "ChaosImpactPhonePad.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
 #include "Net/UnrealNetwork.h"
@@ -340,6 +346,8 @@ void AChaosImpactCharacter::BeginPlay()
 	ClearCarriedBalls();
 	NovaParts = 0;
 	NextDashAvailableAtSeconds = 0.0f;
+	DashChain = 0;
+	bDashQueued = false;
 	// Restored when leaving frozen ground.
 	DefaultGroundFriction = GetCharacterMovement()->GroundFriction;
 	DefaultBrakingFriction = GetCharacterMovement()->BrakingFriction;
@@ -428,10 +436,53 @@ FRotator AChaosImpactCharacter::GetTopDownCameraRotation() const
 	return View;
 }
 
+bool AChaosImpactCharacter::IsSoloPlayer() const
+{
+	const AChaosImpactPlayerController* PC = Cast<AChaosImpactPlayerController>(GetController());
+	return PC && IsPlayerControlled() && PC->IsSoloMode() && !PC->IsSoloWorldMap() && !PC->IsSoloTitle();
+}
+
+void AChaosImpactCharacter::UpdateSoloHitBlink()
+{
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	const bool bSoloGuard = SoloHitGuardUntil > 0.0 && Now < SoloHitGuardUntil;
+	const bool bRespawnGuard = RespawnGuardUntil > 0.0 && Now < RespawnGuardUntil;
+	const bool bGuarded = (bSoloGuard || bRespawnGuard) && !bEliminated && !IsInBallForm();
+	const double GuardStarted = bRespawnGuard ? RespawnGuardUntil - RespawnGuardSeconds : SoloHitGuardUntil - SoloHitGuardSeconds;
+	// Blinking fast while it lasts (shown a little longer than hidden, so the player is never lost).
+	const bool bHide = bGuarded && FMath::Frac(static_cast<float>(Now - GuardStarted) * 14.0f) > 0.62f;
+	if (bHide == bSoloBlinkHidden)
+	{
+		return;
+	}
+	bSoloBlinkHidden = bHide;
+	if (ToonCharacter)
+	{
+		ToonCharacter->SetPartsVisible(!bHide);
+	}
+	else
+	{
+		GetMesh()->SetVisibility(!bHide, false);
+	}
+}
+
 void AChaosImpactCharacter::Tick(const float DeltaSeconds)
 {
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(CICharacterTick);
 	Super::Tick(DeltaSeconds);
+	if (SoloHitGuardUntil > 0.0 || RespawnGuardUntil > 0.0 || bSoloBlinkHidden)
+	{
+		UpdateSoloHitBlink();
+	}
+	UpdatePartyTagLook();
+	// 爆弾ドッジ: the bomb sits in its holder's hand in place of the ball they throw it with.
+	if (HeldBallMesh && HeldBallMesh->IsVisible())
+	{
+		if (const AChaosImpactPartyBomb* Bomb = ChaosImpactPartyTag::FindBombOf(this); Bomb && Bomb->GetState() == EChaosImpactBombState::Held)
+		{
+			HeldBallMesh->SetVisibility(false, true);
+		}
+	}
 	LogLagProbe();
 	if (HasAuthority() && !IsPlayerControlled() && GetNetMode() != NM_Standalone && GetWorld())
 	{
@@ -774,7 +825,8 @@ void AChaosImpactCharacter::UpdateBoundControls()
 				}
 			}
 		}
-		if (!Movement.IsNearlyZero())
+		MapMoveInput = Movement;
+		if (!Movement.IsNearlyZero() && !bMapNodeTravel)
 		{
 			DoMove(static_cast<float>(Movement.X), static_cast<float>(Movement.Y));
 		}
@@ -788,6 +840,7 @@ void AChaosImpactCharacter::UpdateBoundControls()
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	// スマホ版: the fingers first (left half the body, right half the ball); keys and pads still work beside them.
 	UpdateTouchControls(PlayerController, Now);
+	UpdatePhoneOneHand(PlayerController, Now);
 	if (Tackle->HandleInput()) { return; }
 	if (BallForm->HandleInput()) { return; }
 	if (bPointerDropActive)
@@ -1174,6 +1227,21 @@ bool AChaosImpactCharacter::UpdateTouchControls(const APlayerController* PlayerC
 	const FVector Right = FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y);
 	const auto ToWorld = [&Forward, &Right](const FVector2D& Way) { return (Forward * Way.Y + Right * Way.X).GetSafeNormal2D(); };
 
+	// 片手モード (2026-11-24, every mode): empty-handed, a ball lying ahead pulls the walk a little; a ball about to hit
+	// is dodged by itself now and then.
+	if (IsTouchOneHand())
+	{
+		Frame.Move = BendTouchMoveToBall(Frame.Move, Forward, Right);
+		if (!Frame.bDash)
+		{
+			TryTouchAutoDodge(Now);
+		}
+		// (And a step in the way that a jump gets up: jumped by itself.)
+		if (!Frame.bJump && Frame.Move.Size() > 0.5)
+		{
+			TryTouchAutoJump(ToWorld(Frame.Move), Now);
+		}
+	}
 	if (!Frame.Move.IsNearlyZero())
 	{
 		DoMove(static_cast<float>(Frame.Move.X), static_cast<float>(Frame.Move.Y));
@@ -1306,9 +1374,293 @@ bool AChaosImpactCharacter::UpdateTouchControls(const APlayerController* PlayerC
 	{
 		RequestDropBall();
 	}
-	// (片手モード charges by a held thumb now, not by itself: UpdateOneHandThrow is not used.)
-	bOneHandCharging = false;
+	// (片手モード, 2026-11-24 later: throws are the 投げる button's alone, as the ボタン方式's: nothing charges by walking.)
+	UpdateTouchBuzz();
 	return true;
+}
+
+void AChaosImpactCharacter::UpdatePhoneOneHand(const APlayerController* PlayerController, const double Now)
+{
+	UChaosImpactPhonePadSubsystem::FOneHand Hand;
+	if (!PlayerController || IsTouchControlled() || !UChaosImpactPhonePadSubsystem::TakeOneHand(PlayerController, Hand))
+	{
+		bPhoneOneHand = false;
+		return;
+	}
+	bPhoneOneHand = true;
+	// A tap's throw goes the frame after it began (as the touch one does).
+	if (bPhoneQuickRelease)
+	{
+		bPhoneQuickRelease = false;
+		if (bIsChargingThrow)
+		{
+			AimDirection = PhoneQuickAim;
+			SetActorRotation(PhoneQuickAim.Rotation());
+			ReleaseChargedThrow();
+		}
+	}
+	// (Throws are its 投げる button's, as a pad's; a tap on 投げる the page sends as "ot": at whoever is near at once.)
+	if (Hand.bTap && CarriedBallCount > 0 && !bIsChargingThrow)
+	{
+		// A tap: at whoever is near at once (a little ahead of where they run).
+		FVector Way = AimDirection.GetSafeNormal2D();
+		FindTouchTarget(Way, 3200.0f, true);
+		if (Way.IsNearlyZero())
+		{
+			Way = GetActorForwardVector().GetSafeNormal2D();
+		}
+		AimDirection = Way;
+		SetActorRotation(Way.Rotation());
+		PhoneQuickAim = Way;
+		StartChargingThrow();
+		bPhoneQuickRelease = bIsChargingThrow;
+	}
+	TryTouchAutoDodge(Now);
+	if (Hand.bThumbDown && GetCharacterMovement() && GetCharacterMovement()->GetCurrentAcceleration().Size2D() > 1.0)
+	{
+		TryTouchAutoJump(LastMoveDirection, Now);
+	}
+}
+
+void AChaosImpactCharacter::UpdateOneHandCharge(const FChaosImpactTouchFrame& Frame, const double Now)
+{
+	FVector Way = FVector::ZeroVector;
+	const bool bTarget = FindTouchTarget(Way, OneHandReach, true);
+	if (bOneHandCharging && !bIsChargingThrow)
+	{
+		// (Thrown or stopped some other way.)
+		bOneHandCharging = false;
+	}
+	// A flick (a dash) puts the charge away; so does a tap (that throws at once instead).
+	if (bOneHandCharging && (Frame.bDash || Frame.bQuickThrow))
+	{
+		RequestCancelThrow();
+		bOneHandCharging = false;
+	}
+	if (Frame.bOneHandLift && bOneHandCharging)
+	{
+		// Let go: at whoever is near (put away when nobody is).
+		if (bTarget)
+		{
+			TouchAimWorld = Way;
+			AimDirection = Way;
+			bTouchAimActive = true;
+			SetActorRotation(Way.Rotation());
+			ReleaseChargedThrow();
+		}
+		else
+		{
+			RequestCancelThrow();
+		}
+		bOneHandCharging = false;
+		return;
+	}
+	if (!Frame.bThumbDown)
+	{
+		if (bOneHandCharging)
+		{
+			// (The thumb went some other way, a lift too short to throw: put away.)
+			RequestCancelThrow();
+			bOneHandCharging = false;
+		}
+		return;
+	}
+	if (!bOneHandCharging && !bIsChargingThrow && !bTouchQuickRelease && CarriedBallCount > 0 && bTarget
+		&& Frame.ThumbHeldSeconds >= 0.18)
+	{
+		TouchAimWorld = Way;
+		AimDirection = Way;
+		bTouchAimActive = true;
+		bTouchAimDragged = false;
+		StartChargingThrow();
+		bOneHandCharging = bIsChargingThrow;
+	}
+	if (bOneHandCharging && bTarget)
+	{
+		// Kept on whoever is near as it charges (they turn to them while walking).
+		TouchAimWorld = Way;
+		AimDirection = Way;
+		bTouchAimActive = true;
+	}
+}
+
+bool AChaosImpactCharacter::TryTouchAutoJump(const FVector& Walk, const double Now)
+{
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+	UWorld* World = GetWorld();
+	if (!World || !Movement || !Movement->IsMovingOnGround() || Walk.IsNearlyZero() || Now - TouchAutoJumpAt < 0.6 || bIsDashing
+		|| Tackle->IsBusy() || bEliminated || IsMatchInputLocked())
+	{
+		return false;
+	}
+	const float Radius = GetCapsuleComponent()->GetScaledCapsuleRadius();
+	const float Half = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector Feet = GetActorLocation() - FVector(0.0f, 0.0f, Half);
+	// How high a jump gets them (a little under, to land on it): v^2 / 2g.
+	const float Gravity = FMath::Max(FMath::Abs(World->GetGravityZ() * Movement->GravityScale), 1.0f);
+	const float Reachable = FMath::Square(Movement->JumpZVelocity) / (2.0f * Gravity) * 0.85f;
+	const float Step = Movement->MaxStepHeight;
+	if (Reachable <= Step + 10.0f)
+	{
+		return false;
+	}
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(ChaosImpactAutoJump), false, this);
+	// Something in the way just ahead, over what a step walks up...
+	const FVector Low = Feet + FVector(0.0f, 0.0f, Step + 8.0f);
+	FHitResult Wall;
+	if (!World->SweepSingleByChannel(Wall, Low, Low + Walk * (Radius + 45.0f), FQuat::Identity, ECC_Visibility,
+		FCollisionShape::MakeSphere(12.0f), Query) || Wall.bStartPenetrating || Wall.ImpactNormal.Z > 0.6f
+		|| FVector::DotProduct(Wall.ImpactNormal.GetSafeNormal2D(), Walk) > -0.5f)
+	{
+		return false;
+	}
+	// ...with a top within a jump, and room for them on it.
+	const FVector Over = Wall.ImpactPoint + Walk * (Radius + 10.0f);
+	FHitResult Top;
+	if (!World->LineTraceSingleByChannel(Top, FVector(Over.X, Over.Y, Feet.Z + Reachable + 20.0f), FVector(Over.X, Over.Y, Feet.Z + Step),
+		ECC_Visibility, Query) || Top.bStartPenetrating || Top.ImpactNormal.Z < 0.7f)
+	{
+		return false;
+	}
+	const float Rise = static_cast<float>(Top.ImpactPoint.Z - Feet.Z);
+	if (Rise <= Step || Rise > Reachable)
+	{
+		return false;
+	}
+	if (World->OverlapAnyTestByChannel(Top.ImpactPoint + FVector(0.0f, 0.0f, Half + 6.0f), FQuat::Identity, ECC_Pawn,
+		FCollisionShape::MakeCapsule(Radius * 0.9f, Half), Query))
+	{
+		return false;
+	}
+	TouchAutoJumpAt = Now;
+	Jump();
+	TouchJumpUntil = Now + 0.15;
+	UE_LOG(LogChaosImpact, Verbose, TEXT("Touch auto jump: a step of %.0f"), Rise);
+	return true;
+}
+
+bool AChaosImpactCharacter::TryTouchAutoDodge(const double Now)
+{
+	if (Now - TouchAutoDodgeAt < TouchAutoDodgeEvery || !CanDashNow() || !GetWorld())
+	{
+		return false;
+	}
+	const FVector Me = GetActorLocation();
+	const float Radius = GetCapsuleComponent()->GetScaledCapsuleRadius();
+	for (TActorIterator<AChaosImpactBall> It(GetWorld()); It; ++It)
+	{
+		AChaosImpactBall* Ball = *It;
+		if (!Ball || Ball->IsPickup() || Ball->GetAttachParentActor() || !Ball->GetThrowingPawn() || Ball->WasThrownBy(this))
+		{
+			continue;
+		}
+		if (AChaosImpactGameState::AreTeammates(GetWorld(), Ball->GetThrowingPawn(), this))
+		{
+			continue;
+		}
+		const FVector Velocity = Ball->GetVelocity();
+		const float Speed = static_cast<float>(Velocity.Size2D());
+		if (Speed < 400.0f)
+		{
+			continue;
+		}
+		// Where it passes nearest, and when: in the next moment, close enough to hit.
+		const FVector Rel = Me - Ball->GetActorLocation();
+		const FVector Flat(Velocity.X, Velocity.Y, 0.0f);
+		const float Along = static_cast<float>(FVector::DotProduct(FVector(Rel.X, Rel.Y, 0.0f), Flat) / (Speed * Speed));
+		if (Along < 0.0f || Along > 0.32f || FMath::Abs(Rel.Z) > 260.0f)
+		{
+			continue;
+		}
+		const FVector Closest = FVector(Rel.X, Rel.Y, 0.0f) - Flat * Along;
+		if (Closest.Size2D() > Radius + 70.0f)
+		{
+			continue;
+		}
+		// Out to the side it is already leaning to (straight on: to the right of its path).
+		FVector Side = FVector::CrossProduct(FVector::UpVector, Flat.GetSafeNormal());
+		if (FVector::DotProduct(Closest, Side) < 0.0f)
+		{
+			Side = -Side;
+		}
+		TouchAutoDodgeAt = Now;
+		RequestDirectionalDash(Side.GetSafeNormal2D());
+		UE_LOG(LogChaosImpact, Log, TEXT("Touch auto dodge: out of the way of %s"), *Ball->GetName());
+		return true;
+	}
+	return false;
+}
+
+FVector2D AChaosImpactCharacter::BendTouchMoveToBall(const FVector2D& Move, const FVector& Forward, const FVector& Right) const
+{
+	if (CarriedBallCount > 0 || Move.IsNearlyZero() || !GetWorld())
+	{
+		return Move;
+	}
+	const FVector Walk = (Forward * Move.Y + Right * Move.X).GetSafeNormal2D();
+	const FVector Me = GetActorLocation();
+	const AChaosImpactBall* Best = nullptr;
+	float BestDistance = 750.0f;
+	for (TActorIterator<AChaosImpactBall> It(GetWorld()); It; ++It)
+	{
+		const AChaosImpactBall* Ball = *It;
+		if (!Ball || !Ball->IsPickup() || Ball->IsPickupTaken() || !Ball->IsPickupAvailable())
+		{
+			continue;
+		}
+		const FVector To = Ball->GetActorLocation() - Me;
+		const float Distance = static_cast<float>(To.Size2D());
+		// (Ahead: within about 60 degrees of the way they walk.)
+		if (Distance < BestDistance && Distance > 30.0f && FVector::DotProduct(To.GetSafeNormal2D(), Walk) > 0.5f && FMath::Abs(To.Z) < 250.0f)
+		{
+			Best = Ball;
+			BestDistance = Distance;
+		}
+	}
+	if (!Best)
+	{
+		return Move;
+	}
+	const FVector Toward = (Best->GetActorLocation() - Me).GetSafeNormal2D();
+	const FVector Bent = FMath::Lerp(Walk, Toward, 0.45f).GetSafeNormal2D();
+	const float Length = static_cast<float>(Move.Size());
+	return FVector2D(FVector::DotProduct(Bent, Right), FVector::DotProduct(Bent, Forward)) * Length;
+}
+
+void AChaosImpactCharacter::TouchBuzz(const int32 Intensity, const int32 Milliseconds) const
+{
+#if PLATFORM_ANDROID && USE_ANDROID_JNI
+	extern void AndroidThunkCpp_Vibrate(int32 Intensity, int32 Duration);
+	AndroidThunkCpp_Vibrate(FMath::Clamp(Intensity, 1, 255), FMath::Max(Milliseconds, 1));
+#else
+	(void)Intensity;
+	(void)Milliseconds;
+#endif
+}
+
+void AChaosImpactCharacter::UpdateTouchBuzz()
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	// A hit taken: a firm buzz; a ball picked up: a light tick; the charge full: a short one.
+	if (TouchBuzzHealth >= 0.0f && Health < TouchBuzzHealth - KINDA_SMALL_NUMBER)
+	{
+		TouchBuzz(230, 70);
+	}
+	else if (TouchBuzzBalls >= 0 && CarriedBallCount > TouchBuzzBalls)
+	{
+		TouchBuzz(120, 18);
+	}
+	const bool bFull = bIsChargingThrow && GetThrowChargeAlpha() >= 0.999f;
+	if (bFull && !bTouchBuzzFull)
+	{
+		TouchBuzz(170, 28);
+	}
+	bTouchBuzzFull = bFull;
+	TouchBuzzHealth = Health;
+	TouchBuzzBalls = CarriedBallCount;
 }
 
 void AChaosImpactCharacter::ResetEasyControls()
@@ -1540,6 +1892,13 @@ void AChaosImpactCharacter::DoMove(float Right, float Forward)
 		const FVector ForwardDirection = FRotationMatrix(CameraYaw).GetUnitAxis(EAxis::X);
 		const FVector RightDirection = FRotationMatrix(CameraYaw).GetUnitAxis(EAxis::Y);
 
+		// (スマホコントローラーの片手モード: empty-handed, bent a little toward a ball lying ahead.)
+		if (bPhoneOneHand && !IsTouchControlled())
+		{
+			const FVector2D Bent = BendTouchMoveToBall(FVector2D(Right, Forward), ForwardDirection, RightDirection);
+			Right = static_cast<float>(Bent.X);
+			Forward = static_cast<float>(Bent.Y);
+		}
 		const FVector DesiredMoveDirection =
 			(ForwardDirection * Forward + RightDirection * Right).GetClampedToMaxSize(1.0f);
 		if (IsDriving())
@@ -1657,10 +2016,17 @@ void AChaosImpactCharacter::StartDash()
 	{
 		EndDriving(true);
 	}
-	if (Tackle->IsBusy() || IsInBallForm() || !GetWorld() || bEliminated || bTrainingMenuFrozen || bDojoRooted || bIsDashing || Stamina + UE_SMALL_NUMBER < DashCost
-		|| GetWorld()->GetTimeSeconds() < NextDashAvailableAtSeconds || IsIceFrozen() || IsMatchInputLocked()
+	const bool bChain = CanChainDash();
+	if (Tackle->IsBusy() || IsInBallForm() || !GetWorld() || bEliminated || bTrainingMenuFrozen || bDojoRooted || Stamina + UE_SMALL_NUMBER < DashCost
+		|| (!bChain && (bIsDashing || GetWorld()->GetTimeSeconds() < NextDashAvailableAtSeconds)) || IsIceFrozen() || IsMatchInputLocked()
 		|| IsChargingNova())
 	{
+		return;
+	}
+	// The second of a run asked for while the first still goes: it goes the moment the first ends (FinishDash).
+	if (bIsDashing)
+	{
+		bDashQueued = true;
 		return;
 	}
 
@@ -1699,13 +2065,28 @@ void AChaosImpactCharacter::StartDash()
 	PerformDash(DashDirection);
 }
 
+bool AChaosImpactCharacter::CanChainDash() const
+{
+	return DashChain == 1 && GetWorld() && GetWorld()->GetTimeSeconds() <= DashChainUntil;
+}
+
 void AChaosImpactCharacter::PerformDash(const FVector& Direction)
 {
-	if (!GetWorld() || bEliminated || bTrainingMenuFrozen || bIsDashing
-		|| Stamina + UE_SMALL_NUMBER < DashCost || GetWorld()->GetTimeSeconds() < NextDashAvailableAtSeconds)
+	const bool bChain = CanChainDash();
+	if (!GetWorld() || bEliminated || bTrainingMenuFrozen
+		|| Stamina + UE_SMALL_NUMBER < DashCost || (!bChain && (bIsDashing || GetWorld()->GetTimeSeconds() < NextDashAvailableAtSeconds)))
 	{
 		return;
 	}
+	if (bIsDashing)
+	{
+		// (The second of a run reaching here while the first still goes, as a host's copy can: the first ends now.)
+		FinishDash();
+	}
+	// Which of the run this is: the second leaves the cooldown to after it; the first opens the second for as long as a
+	// cooldown would have lasted after it.
+	DashChain = bChain ? 2 : 1;
+	DashChainUntil = GetWorld()->GetTimeSeconds() + DashDuration + DashCooldownSeconds;
 	DashDirection = Direction.GetSafeNormal2D();
 	if (DashDirection.IsNearlyZero())
 	{
@@ -1812,7 +2193,20 @@ void AChaosImpactCharacter::FinishDash()
 	{
 		NextDashAvailableAtSeconds = GetWorld()->GetTimeSeconds() + DashCooldownSeconds;
 	}
+	if (DashChain >= 2)
+	{
+		DashChain = 0;
+	}
 	GetCharacterMovement()->SetMovementMode(bWasFallingBeforeDash ? MOVE_Falling : MOVE_Walking);
+	// The second of the run, asked for during the first: away now.
+	if (bDashQueued)
+	{
+		bDashQueued = false;
+		if (IsLocallyControlled())
+		{
+			StartDash();
+		}
+	}
 }
 
 UUserWidget* AChaosImpactCharacter::GetChargeWidgetForTests() const
@@ -1871,6 +2265,16 @@ void AChaosImpactCharacter::ReleaseChargedThrow()
 
 	const float ChargeAlpha = GetThrowChargeAlpha();
 	FeelThrowCharge = ChargeAlpha;
+	// コレクション: this player's throw counted (each kind; 合体: both).
+	if (CarriedBallCount > 0 && IsLocallyControlled() && IsPlayerControlled())
+	{
+		ChaosImpactRecords::NoteThrow(this, GetCarriedBallType(0));
+		if (bBallsFused && IsFusionPairHeld())
+		{
+			ChaosImpactRecords::NoteThrow(this, GetCarriedBallType(1));
+			ChaosImpactRecords::NoteFusionThrow(this, GetCarriedBallType(0), GetCarriedBallType(1));
+		}
+	}
 	bIsChargingThrow = false;
 	OnThrowChargeChanged(0.0f);
 	if (ChargeWidget)
@@ -2272,7 +2676,21 @@ void AChaosImpactCharacter::GetNovaStageView(FVector& OutCenter, FVector2D& OutH
 		Match && Match->bVersusMatch)
 	{
 		OutCenter = FVector(Match->StageCenter);
-		const float HalfExtent = FMath::Max(Match->StageHalfExtent, 500.0f);
+		float HalfExtent = FMath::Max(Match->StageHalfExtent, 500.0f);
+		// バトルロイヤル: the field is too wide to take in at once; the view keeps to the area still in play (a stage's
+		// size at least).
+		if (Match->IsBattleRoyale() && HalfExtent > 4000.0f)
+		{
+			for (TActorIterator<AChaosImpactSuddenDeathZone> It(GetWorld()); It; ++It)
+			{
+				if (It->IsRoyale())
+				{
+					HalfExtent = FMath::Clamp(It->GetRadius(), 3600.0f, HalfExtent);
+					OutCenter = It->GetCenter();
+					break;
+				}
+			}
+		}
 		OutHalfExtent = FVector2D(HalfExtent, HalfExtent);
 		return;
 	}
@@ -2740,13 +3158,26 @@ float AChaosImpactCharacter::TakeDamage(const float DamageAmount, const FDamageE
 {
 	const auto* Prison = Cast<AChaosImpactBuddyBall>(DamageCauser);
 	const bool bPrisonImpact = Prison && BallForm->GetFormBall()==Prison && Prison->IsResolvingPrisonImpact();
-	if (!bApplyingRoyaleElimination && !bPrisonImpact && (BallForm->IsReleaseProtected() || BallForm->IsCaptured())) { return 0.f; }
+	// 爆弾ドッジ: the bomb going off on its holder lands whatever they are doing (in a cage, mid-dash).
+	const bool bBombBlast = Cast<AChaosImpactPartyBomb>(DamageCauser) != nullptr;
+	if (bBombBlast && BallForm->IsCaptured()) { BallForm->Restore(); }
+	if (!bApplyingRoyaleElimination && !bPrisonImpact && !bBombBlast && (BallForm->IsReleaseProtected() || BallForm->IsCaptured())) { return 0.f; }
 	if (const AChaosImpactBall* Ball = Cast<AChaosImpactBall>(DamageCauser);
 		Ball && Ball->WasThrownBy(this))
 	{
 		return 0.0f;
 	}
 	if (!HasAuthority() || bEliminated || DamageAmount <= 0.0f)
+	{
+		return 0.0f;
+	}
+	// Back from a knockout, still blinking: nothing lands (every mode).
+	if (IsRespawnGuarded())
+	{
+		return 0.0f;
+	}
+	// ソロ: just hit, still blinking: nothing more lands for a moment.
+	if (SoloHitGuardUntil > 0.0 && GetWorld() && GetWorld()->GetTimeSeconds() < SoloHitGuardUntil && IsSoloPlayer())
 	{
 		return 0.0f;
 	}
@@ -2775,9 +3206,18 @@ float AChaosImpactCharacter::TakeDamage(const float DamageAmount, const FDamageE
 		return 0.0f;
 	}
 	const bool bNovaHit = SourceZone && SourceZone->GetZoneType() == EChaosImpactBallType::Nova;
-	if (bIsDashing && !bApplyingReportedHit && !bNovaHit)
+	if (bIsDashing && !bApplyingReportedHit && !bNovaHit && !bBombBlast)
 	{
 		return 0.0f;
+	}
+	// ゾンビドッジ / 爆弾ドッジ: a hit turns, stuns or passes the bomb on; nobody is hurt but by the bomb's own blast.
+	if (Match && Match->bVersusMatch && (Match->Rules.IsZombieDodge() || Match->Rules.IsBombDodge()) && !bApplyingRoyaleElimination)
+	{
+		if (AChaosImpactGameMode* TagMode = GetWorld()->GetAuthGameMode<AChaosImpactGameMode>();
+			TagMode && TagMode->HandlePartyTagHit(this, SourcePawn, DamageCauser, bKnockedOutLeavingStage))
+		{
+			return 0.0f;
+		}
 	}
 
 	float AllowedDamage = DamageAmount;
@@ -2797,11 +3237,47 @@ float AChaosImpactCharacter::TakeDamage(const float DamageAmount, const FDamageE
 	const float AppliedDamage = FMath::Min(Health, AllowedDamage);
 	if (AppliedDamage > 0.0f && IsInBallForm()) { BallForm->Restore(); }
 	Health = FMath::Clamp(Health - AppliedDamage, 0.0f, MaxHealth);
+	// (ボールヒストリー: a zone's or a wind's damage counts once in a row, not each burn.)
+	const bool bFreshCause = LastDamageCauser.Get() != DamageCauser;
 	LastDamageCauser = DamageCauser;
 	LastHitSourcePawn = SourcePawn;
 	LastDamagedAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (AppliedDamage > 0.0f && Health > 0.0f && IsSoloPlayer())
+	{
+		SoloHitGuardUntil = LastDamagedAt + SoloHitGuardSeconds;
+	}
 	OnPlayerHit(Health, AppliedDamage);
 	OnAnyDamaged.Broadcast(this, AppliedDamage, DamageCauser, SourcePawn);
+	// ボールヒストリー (2026-11-26): which ball landed this, on the thrower's own records.
+	if (AChaosImpactCharacter* Landed = Cast<AChaosImpactCharacter>(SourcePawn);
+		Landed && Landed != this && AppliedDamage > 0.0f && Landed->IsPlayerControlled())
+	{
+		int32 Kind = INDEX_NONE;
+		// (A 合体ボール (2026-11-26, the user): counted for both the balls it was made of.)
+		int32 Fused = INDEX_NONE;
+		if (DirectBall)
+		{
+			Kind = static_cast<int32>(DirectBall->GetBallType());
+			Fused = DirectBall->IsFused() ? static_cast<int32>(DirectBall->GetFusedType()) : INDEX_NONE;
+		}
+		else if (SourceZone) { Kind = bFreshCause ? static_cast<int32>(SourceZone->GetZoneType()) : INDEX_NONE; }
+		else if (const AChaosImpactHook* HookCauser = Cast<AChaosImpactHook>(DamageCauser))
+		{
+			Kind = static_cast<int32>(EChaosImpactBallType::Hook);
+			Fused = HookCauser->GetFusedType() != EChaosImpactBallType::Normal ? static_cast<int32>(HookCauser->GetFusedType()) : INDEX_NONE;
+		}
+		else if (Cast<AChaosImpactTornado>(DamageCauser)) { Kind = bFreshCause ? static_cast<int32>(EChaosImpactBallType::Wind) : INDEX_NONE; }
+		else if (Cast<AChaosImpactSimaeBird>(DamageCauser)) { Kind = static_cast<int32>(EChaosImpactBallType::Simae); }
+		else if (const AChaosImpactGadget* Gadget = Cast<AChaosImpactGadget>(DamageCauser)) { Kind = static_cast<int32>(Gadget->GetVariant()); }
+		if (Kind != INDEX_NONE)
+		{
+			Landed->NoteBallHitForRecords(static_cast<EChaosImpactBallType>(Kind), Health <= 0.0f);
+		}
+		if (Kind != INDEX_NONE && Fused != INDEX_NONE)
+		{
+			Landed->NoteBallHitForRecords(static_cast<EChaosImpactBallType>(Fused), Health <= 0.0f);
+		}
+	}
 	if (Match && Match->bVersusMatch && SourcePawn && SourcePawn != this)
 	{
 		if (AChaosImpactGameMode* ScoringMode = GetWorld()->GetAuthGameMode<AChaosImpactGameMode>())
@@ -2838,6 +3314,19 @@ float AChaosImpactCharacter::TakeDamage(const float DamageAmount, const FDamageE
 		{
 			PartyMode->NotifyPartyHit(this, DamageCauser, Health <= 0.0f, bKnockedOutLeavingStage);
 		}
+	}
+	// ゾンビドッジ (2026-11-24): a zombie's hits hurt as usual; a human brought all the way to 0 is not knocked out but
+	// gets up a zombie where they stand (health back, though a zombie is never hurt again).
+	if (Health <= 0.0f && Match && Match->bVersusMatch && Match->Rules.IsZombieDodge() && !bApplyingRoyaleElimination
+		&& !bKnockedOutLeavingStage && !ChaosImpactPartyTag::IsZombie(this))
+	{
+		if (AChaosImpactGameMode* ZombieMode = GetWorld()->GetAuthGameMode<AChaosImpactGameMode>())
+		{
+			ZombieMode->TurnZombie(this, Cast<AChaosImpactCharacter>(SourcePawn));
+		}
+		Health = MaxHealth;
+		ForceNetUpdate();
+		return AppliedDamage;
 	}
 
 	if (Health <= 0.0f)
@@ -2947,9 +3436,18 @@ void AChaosImpactCharacter::BeginRespawnCountdown()
 	// A duel: whoever goes down stays down; the next round puts both back (AChaosImpactGameMode::PlaceDuelists).
 	// (A tournament's practice area is not a duel: there everyone comes back as in training.)
 	if (const AChaosImpactGameState* Match = GetWorld()->GetGameState<AChaosImpactGameState>();
-		Match && (Match->IsDuelAt(GetActorLocation()) || Match->IsBattleRoyale()))
+		Match && (Match->IsDuelAt(GetActorLocation()) || Match->UsesSurvival()))
 	{
 		return;
+	}
+	// ソロの残機: a knockout costs a life; with the last one gone (GAME OVER) they stay down and are taken off the stage.
+	if (IsSoloPlayer())
+	{
+		if (AChaosImpactPlayerController* SoloPC = Cast<AChaosImpactPlayerController>(GetController());
+			SoloPC && SoloPC->NotifySoloLifeLost(TEXT("knockout")))
+		{
+			return;
+		}
 	}
 	if (!bRespawnAfterElimination && !IsPlayerControlled())
 	{
@@ -2993,6 +3491,29 @@ void AChaosImpactCharacter::PrepareBattleSuddenDeath()
 	if (!HasAuthority() || bEliminated) { return; }
 	Health = 1.f;
 	Stamina = MaxStamina;
+	ForceNetUpdate();
+}
+
+bool AChaosImpactCharacter::ReassertMatchStart()
+{
+	if (!HasAuthority() || !IsRemotePlayerOnServer() || bEliminated || FVector::Dist2D(GetActorLocation(), InitialSpawnLocation) < 300.0f)
+	{
+		return false;
+	}
+	UE_LOG(LogChaosImpact, Log, TEXT("Match start: %s was at %s, sent to its start %s again"), *GetOverheadDisplayName(),
+		*GetActorLocation().ToCompactString(), *InitialSpawnLocation.ToCompactString());
+	TeleportTo(InitialSpawnLocation, InitialSpawnRotation);
+	NotifyServerTeleport();
+	return true;
+}
+
+void AChaosImpactCharacter::TakeRoyaleZoneDamage(const float Amount)
+{
+	if (!HasAuthority() || bEliminated || Amount <= 0.f) { return; }
+	TGuardValue<bool> Forced(bApplyingRoyaleElimination, true);
+	TGuardValue<bool> NoDodge(bApplyingReportedHit, true);
+	FDamageEvent Damage;
+	TakeDamage(Amount, Damage, nullptr, nullptr);
 	ForceNetUpdate();
 }
 
@@ -3057,6 +3578,8 @@ void AChaosImpactCharacter::ResetAfterElimination()
 	DashElapsedSeconds = 0.0f;
 	DashDistanceApplied = 0.0f;
 	NextDashAvailableAtSeconds = 0.0f;
+	DashChain = 0;
+	bDashQueued = false;
 	bEliminated = false;
 	bKnockedOutLeavingStage = false;
 	EliminationInstigator.Reset();
@@ -3102,12 +3625,32 @@ void AChaosImpactCharacter::CheckLeftStage()
 	// The usual knockout (the effect, the respawn countdown, back on a free spot), with nobody credited.
 	bKnockedOutLeavingStage = true;
 	bIsDashing = false;
+	const float HealthBefore = Health;
 	TakeDamage(FMath::Max(Health, 1.0f), FDamageEvent(), nullptr, this);
 	if (!bEliminated)
 	{
-		// Refused (nothing should refuse it, but a character must never stay stuck out there): straight back.
+		// Refused (ゾンビドッジ / 爆弾ドッジ refuse it: nobody is knocked out over the edge): straight back.
 		bKnockedOutLeavingStage = false;
 		ResetAfterElimination();
+		// (爆弾ドッジ: with the health they had; the bomb's blasts are what count.)
+		if (Match && Match->Rules.IsBombDodge())
+		{
+			Health = HealthBefore;
+		}
+		// (ゾンビドッジ: a human loses 1 for the fall, and at 0 comes back a zombie; a zombie just comes back.)
+		else if (Match && Match->Rules.IsZombieDodge())
+		{
+			Health = ChaosImpactPartyTag::IsZombie(this) ? MaxHealth : FMath::Max(HealthBefore - 1.0f, 0.0f);
+			if (Health <= 0.0f)
+			{
+				if (AChaosImpactGameMode* ZombieMode = World->GetAuthGameMode<AChaosImpactGameMode>())
+				{
+					ZombieMode->TurnZombie(this, nullptr);
+				}
+				Health = MaxHealth;
+			}
+			ForceNetUpdate();
+		}
 	}
 }
 
@@ -3193,9 +3736,15 @@ void AChaosImpactCharacter::StopEliminationEffect()
 	UpdateBallPresentation();
 }
 
+bool AChaosImpactCharacter::IsRespawnGuarded() const
+{
+	return RespawnGuardUntil > 0.0 && GetWorld() && GetWorld()->GetTimeSeconds() < RespawnGuardUntil && !bEliminated;
+}
+
 void AChaosImpactCharacter::StartRespawnEffect()
 {
 	bRespawnEffectActive = true;
+	RespawnGuardUntil = GetWorld() ? GetWorld()->GetTimeSeconds() + RespawnGuardSeconds : -1.0;
 	RespawnEffectTime = 0.0f;
 	ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::CharRespawn, GetActorLocation());
 	GetMesh()->SetVisibility(true, false);
@@ -3451,6 +4000,7 @@ void AChaosImpactCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
 	DOREPLIFETIME_CONDITION(AChaosImpactCharacter, WindCarrier, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(AChaosImpactCharacter, WindCarryStartServerTime, COND_SkipOwner);
 	DOREPLIFETIME(AChaosImpactCharacter, Health);
+	DOREPLIFETIME(AChaosImpactCharacter, MaxHealth);
 	DOREPLIFETIME(AChaosImpactCharacter, NovaParts);
 	DOREPLIFETIME_CONDITION(AChaosImpactCharacter, bReplicatedDashing, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(AChaosImpactCharacter, ReplicatedDashDirection, COND_SkipOwner);
@@ -4170,6 +4720,7 @@ void AChaosImpactCharacter::ClaimPickupFromClient(AChaosImpactBall* Ball, const 
 	// Predicted: the ball is in hand the moment it is touched on this screen.
 	PendingBallActions.Add(static_cast<int8>(1 + static_cast<int32>(Ball->GetBallType())));
 	PendingPickupContested.Add(bContested);
+	PendingPickupTypes.Add(static_cast<uint8>(Ball->GetBallType()));
 	RefreshPredictedBallCount();
 	ServerClaimPickup(Ball);
 }
@@ -4210,6 +4761,15 @@ void AChaosImpactCharacter::ClientPickupResolved_Implementation(const bool bAcce
 	if (!PendingPickupContested.IsEmpty())
 	{
 		PendingPickupContested.RemoveAt(0);
+	}
+	if (!PendingPickupTypes.IsEmpty())
+	{
+		const uint8 Kind = PendingPickupTypes[0];
+		PendingPickupTypes.RemoveAt(0);
+		if (bAccepted)
+		{
+			ChaosImpactRecords::NotePickup(this, static_cast<EChaosImpactBallType>(Kind));
+		}
 	}
 	if (!bAccepted && IsValid(Ball))
 	{
@@ -4859,6 +5419,23 @@ void AChaosImpactCharacter::ClientHitFeed_Implementation(const bool bDealt, cons
 	}
 }
 
+void AChaosImpactCharacter::NoteBallHitForRecords(const EChaosImpactBallType Type, const bool bKnockout)
+{
+	if (IsLocallyControlled())
+	{
+		ChaosImpactRecords::NoteBallHit(this, Type, bKnockout);
+	}
+	else if (IsPlayerControlled())
+	{
+		ClientNoteBallHit(static_cast<uint8>(Type), bKnockout);
+	}
+}
+
+void AChaosImpactCharacter::ClientNoteBallHit_Implementation(const uint8 Type, const bool bKnockout)
+{
+	ChaosImpactRecords::NoteBallHit(this, static_cast<EChaosImpactBallType>(Type), bKnockout);
+}
+
 void AChaosImpactCharacter::ClientShowKnockout_Implementation(const FString& VictimName)
 {
 	TryCreateChargeWidget();
@@ -4953,6 +5530,21 @@ void AChaosImpactCharacter::ResetForOnlineMatch(const FVector& Location, const F
 	NotifyServerTeleport();
 	InitialSpawnLocation = GetActorLocation();
 	InitialSpawnRotation = Rotation;
+	// バトルロイヤル: everyone on ChaosImpactMatch::RoyaleHealth for the match; any other match (or the lobby) puts it back.
+	{
+		const AChaosImpactGameState* Match = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr;
+		const bool bRoyale = Match && Match->IsBattleRoyale();
+		if (bRoyale && NormalMaxHealth < 0.0f)
+		{
+			NormalMaxHealth = MaxHealth;
+			MaxHealth = ChaosImpactMatch::RoyaleHealth;
+		}
+		else if (!bRoyale && NormalMaxHealth > 0.0f)
+		{
+			MaxHealth = NormalMaxHealth;
+			NormalMaxHealth = -1.0f;
+		}
+	}
 	Health = MaxHealth;
 	Stamina = MaxStamina;
 	ClearCarriedBalls();
@@ -4960,6 +5552,8 @@ void AChaosImpactCharacter::ResetForOnlineMatch(const FVector& Location, const F
 	IceFrozenUntilServerTime = 0.0;
 	BlindedUntilServerTime = 0.0;
 	NextDashAvailableAtSeconds = 0.0f;
+	DashChain = 0;
+	bDashQueued = false;
 	UpdateBallPresentation();
 	if (IsRemotePlayerOnServer())
 	{
@@ -5151,8 +5745,19 @@ bool AChaosImpactCharacter::TryPickupBall(AChaosImpactBall* Ball)
 
 	AChaosImpactBuddyBall* Buddy = Cast<AChaosImpactBuddyBall>(Ball);
 	if (Buddy && !Buddy->CanBeCollectedBy(this)) { return false; }
-	// The heal ball is for players: the solo CPUs (their enemies) leave it lying.
-	if (Ball->GetBallType() == EChaosImpactBallType::Heal && !IsPlayerControlled()) { return false; }
+	// ゾンビドッジ: zombies pick nothing up (a ball comes to their hand by itself).
+	if (ChaosImpactPartyTag::IsZombie(this)) { return false; }
+	// The heal ball is for players: the solo CPUs (their enemies) leave it lying. In a バトルロイヤル (2026-11-25, the
+	// user) the CPUs use it too.
+	if (Ball->GetBallType() == EChaosImpactBallType::Heal && !IsPlayerControlled())
+	{
+		const AChaosImpactGameState* Match = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr;
+		if (!Match || !Match->IsBattleRoyale()) { return false; }
+	}
+	if (IsLocallyControlled())
+	{
+		ChaosImpactRecords::NotePickup(this, Ball->GetBallType());
+	}
 	PushCarriedBall(Ball->GetBallType());
 	BallForm->Push(Buddy, CarriedBallCount - 1);
 	UpdateBallPresentation();
@@ -5165,6 +5770,10 @@ bool AChaosImpactCharacter::GiveContestedPickup(const EChaosImpactBallType Type)
 		|| CarriedBallCount >= MaximumCarriedBalls)
 	{
 		return false;
+	}
+	if (IsLocallyControlled())
+	{
+		ChaosImpactRecords::NotePickup(this, Type);
 	}
 	PushCarriedBall(Type);
 	UpdateBallPresentation();
@@ -5565,6 +6174,195 @@ void AChaosImpactCharacter::ServerGiveBallsForTests_Implementation(const EChaosI
 #endif
 }
 
+bool AChaosImpactCharacter::GivePartyBall(const EChaosImpactBallType Type)
+{
+	if (!HasAuthority() || bEliminated || CarriedBallCount >= MaximumCarriedBalls)
+	{
+		return false;
+	}
+	PushCarriedBall(Type);
+	ServerAnsweredBallCount = CarriedBallCount;
+	ServerAnsweredBallTypes = CarriedBallTypes;
+	UpdateBallPresentation();
+	if (IsRemotePlayerOnServer())
+	{
+		ClientBallCountReset(CarriedBallCount, CarriedBallTypes);
+	}
+	ForceNetUpdate();
+	ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::CharPickup, GetActorLocation(), 0.7f);
+	return true;
+}
+
+void AChaosImpactCharacter::TakePartyBalls()
+{
+	if (!HasAuthority() || CarriedBallCount == 0)
+	{
+		return;
+	}
+	RequestCancelThrow();
+	ClearCarriedBalls();
+	ServerAnsweredBallCount = CarriedBallCount;
+	ServerAnsweredBallTypes = CarriedBallTypes;
+	UpdateBallPresentation();
+	if (IsRemotePlayerOnServer())
+	{
+		ClientBallCountReset(CarriedBallCount, CarriedBallTypes);
+	}
+	ForceNetUpdate();
+}
+
+void AChaosImpactCharacter::DropBallsForParty()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	RequestCancelThrow();
+	DropCarriedBalls();
+	ClearCarriedBalls();
+	ServerAnsweredBallCount = CarriedBallCount;
+	ServerAnsweredBallTypes = CarriedBallTypes;
+	UpdateBallPresentation();
+	if (IsRemotePlayerOnServer())
+	{
+		ClientBallCountReset(0, 0);
+	}
+	ForceNetUpdate();
+}
+
+void AChaosImpactCharacter::MulticastPartyTagEvent_Implementation(const uint8 Kind)
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	const FVector At = GetActorLocation();
+	const EChaosImpactPartyTagEvent Event = static_cast<EChaosImpactPartyTagEvent>(Kind);
+	const bool bInfect = Event == EChaosImpactPartyTagEvent::Infected || Event == EChaosImpactPartyTagEvent::ZombieRises;
+	if (Event == EChaosImpactPartyTagEvent::ZombieRises)
+	{
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::PartyZombieStart);
+	}
+	else if (Event == EChaosImpactPartyTagEvent::Infected)
+	{
+		ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PartyZombieInfect, At);
+	}
+	else if (Event == EChaosImpactPartyTagEvent::Stunned)
+	{
+		ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PartyZombieStun, At);
+	}
+	else if (Event == EChaosImpactPartyTagEvent::LastHuman)
+	{
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::PartyLastHuman);
+	}
+	else if (Event == EChaosImpactPartyTagEvent::BombBurnt)
+	{
+		ChaosImpactSfx::PlayAt(this, EChaosImpactSfx::PartyBombBurn, At);
+	}
+	if (AChaosImpactFxKit* Kit = (bInfect || Event == EChaosImpactPartyTagEvent::Stunned || Event == EChaosImpactPartyTagEvent::BombBurnt)
+		? AChaosImpactFxKit::Spawn(this, At) : nullptr)
+	{
+		const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+		const FVector Local = At - Kit->GetActorLocation();
+		if (bInfect)
+		{
+			// A sickly green puff round them and a ring along the floor.
+			FChaosImpactFxPiece Puff;
+			Puff.Look = EChaosImpactFxLook::Flame;
+			Puff.Location = Local;
+			Puff.Life = 0.6f;
+			Puff.SizeFrom = 90.0f;
+			Puff.SizeTo = 260.0f;
+			Puff.Width = 1.6f;
+			Puff.Color = ChaosImpactPartyTag::ZombieColor;
+			Puff.CoreColor = FLinearColor(0.75f, 1.0f, 0.5f);
+			Puff.Intensity = 1.6f;
+			Puff.ErodeTo = 1.0f;
+			Kit->Add(Puff);
+			FChaosImpactFxPiece Ring;
+			Ring.Look = EChaosImpactFxLook::SolidRing;
+			Ring.Location = Local - FVector(0.0f, 0.0f, HalfHeight - 6.0f);
+			Ring.Life = 0.5f;
+			Ring.SizeFrom = 60.0f;
+			Ring.SizeTo = 320.0f;
+			Ring.Color = ChaosImpactPartyTag::ZombieColor;
+			Ring.Intensity = 1.2f;
+			Kit->Add(Ring);
+		}
+		else
+		{
+			// A quick burst of light over the head (stun: pale gold; a fuse burnt: orange sparks).
+			const bool bBurn = Event == EChaosImpactPartyTagEvent::BombBurnt;
+			FChaosImpactFxPiece Burst;
+			Burst.Look = EChaosImpactFxLook::AirRing;
+			Burst.Location = Local + FVector(0.0f, 0.0f, HalfHeight + (bBurn ? 70.0f : 30.0f));
+			Burst.Life = 0.3f;
+			Burst.SizeFrom = 40.0f;
+			Burst.SizeTo = 180.0f;
+			Burst.Color = bBurn ? ChaosImpactPartyTag::BombColor : FLinearColor(1.0f, 0.9f, 0.45f);
+			Burst.Intensity = 3.0f;
+			Kit->Add(Burst);
+			for (int32 Index = 0; Index < 6; ++Index)
+			{
+				FChaosImpactFxPiece Spark;
+				Spark.Look = EChaosImpactFxLook::Streak;
+				Spark.Location = Burst.Location;
+				const float Angle = Index * UE_TWO_PI / 6.0f;
+				Spark.Velocity = FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.6f) * 520.0f;
+				Spark.Gravity = 900.0f;
+				Spark.Life = 0.3f;
+				Spark.SizeFrom = 34.0f;
+				Spark.SizeTo = 10.0f;
+				Spark.Width = 5.0f;
+				Spark.Color = Burst.Color;
+				Spark.Intensity = 4.0f;
+				Kit->Add(Spark);
+			}
+		}
+	}
+}
+
+void AChaosImpactCharacter::UpdatePartyTagLook()
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	// ゾンビドッジ: a zombie wears a sickly green sheen (the ice's own look wins while frozen).
+	const bool bWant = ChaosImpactPartyTag::IsZombie(this) && !bEliminated && IceFrozenUntilServerTime <= 0.0;
+	USkeletalMeshComponent* Body = GetMesh();
+	if (bWant && !ZombieOverlayMaterial)
+	{
+		if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/ChaosImpact/Party/M_CI_ZombieOverlay.M_CI_ZombieOverlay")))
+		{
+			ZombieOverlayMaterial = UMaterialInstanceDynamic::Create(Base, this);
+		}
+	}
+	UMaterialInterface* Wanted = bWant ? ZombieOverlayMaterial.Get() : nullptr;
+	if (bWant == bZombieLookShown && (!Body || !bWant || Body->GetOverlayMaterial() == Wanted))
+	{
+		if (bWant && ZombieOverlayMaterial)
+		{
+			// (Breathing slowly; brighter for a moment just after the turn.)
+			const AChaosImpactPlayerState* Member = GetPlayerState<AChaosImpactPlayerState>();
+			const AChaosImpactGameState* Match = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr;
+			const float Age = Member && Match && Member->PartyZombieSince > 0.0 ? static_cast<float>(Match->GetServerWorldTimeSeconds() - Member->PartyZombieSince) : 10.0f;
+			const float Breath = 0.5f + 0.5f * FMath::Sin(static_cast<float>(GetWorld()->GetTimeSeconds()) * 2.2f);
+			ZombieOverlayMaterial->SetScalarParameterValue(TEXT("Strength"), 1.6f + 0.3f * Breath + 1.2f * FMath::Clamp(1.0f - Age / 0.6f, 0.0f, 1.0f));
+		}
+		return;
+	}
+	bZombieLookShown = bWant;
+	if (Body)
+	{
+		Body->SetOverlayMaterial(Wanted);
+	}
+	if (ToonCharacter)
+	{
+		ToonCharacter->SetPartsOverlayMaterial(Wanted);
+	}
+}
+
 void AChaosImpactCharacter::GiveBallsForTests(const EChaosImpactBallType Front, const EChaosImpactBallType Back)
 {
 	SetBallsFused(false, false);
@@ -5918,6 +6716,12 @@ void AChaosImpactCharacter::UpdateBlackHolePull(const float DeltaSeconds)
 		bRumbleBlackHolePull = true;
 		PreventClientMoveCombining();
 	}
+	// ソロ: a belt, a turning floor or the wind carries whoever is on it.
+	const FVector Push = AChaosImpactSoloGimmick::GetPushOffset(GetWorld(), this, DeltaSeconds);
+	if (!Push.IsNearlyZero())
+	{
+		AddActorWorldOffset(Push, true);
+	}
 }
 
 bool AChaosImpactCharacter::IsMatchInputLocked() const
@@ -5935,7 +6739,8 @@ bool AChaosImpactCharacter::IsMatchInputLocked() const
 		const FChaosImpactDuelState* Duel = Match->FindDuelAt(GetActorLocation());
 		return Duel && !AChaosImpactGameState::IsDuelStepLive(*Duel);
 	}
-	return Match && Match->IsMatchInputLocked();
+	// ゾンビドッジ: a zombie stopped by a human's hit can do nothing for a moment.
+	return (Match && Match->IsMatchInputLocked()) || ChaosImpactPartyTag::IsStunned(this);
 }
 
 void AChaosImpactCharacter::WarpTo(const FVector& Location)
@@ -6072,7 +6877,8 @@ void AChaosImpactCharacter::UpdateIceStatus(const float DeltaSeconds)
 	{
 		const FVector Feet = GetActorLocation()
 			- FVector::UpVector * GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-		const bool bOnIce = !bEliminated && AChaosImpactHazardZone::IsSlipperyAt(GetWorld(), Feet);
+		const bool bOnIce = !bEliminated && (AChaosImpactHazardZone::IsSlipperyAt(GetWorld(), Feet)
+			|| AChaosImpactSoloGimmick::IsSlipperyAt(GetWorld(), Feet));
 		if (bOnIce != bOnSlipperyIce)
 		{
 			// Low friction and weak acceleration: turning and stopping take a long slide.
@@ -6421,9 +7227,18 @@ void AChaosImpactCharacter::UpdateToonCharacter()
 	}
 	ToonCharacter->SetColourIndex(Colour);
 	{
+		// マイキャラ: the look its player sent (or, its own here before that comes, the one picked on this machine).
+		if (ChaosImpactRoster::IsMyChara(ToonCharacter->GetCharacterIndex()))
+		{
+			FChaosImpactMyCharaLook Look;
+			if (State && ChaosImpactMyChara::Decode(State->MyCharaData, Look))
+			{
+				ToonCharacter->SetMyCharaLook(Look);
+			}
+		}
 		// カスタムカラー in every match, team battles too (the side shows on the name over the head).
 		const TArray<uint8> Wanted = State && !State->IsABot() ? State->CustomColours : TArray<uint8>();
-		if (Wanted != ShownCustomColours)
+		if (Wanted != ShownCustomColours && !ChaosImpactRoster::IsMyChara(ToonCharacter->GetCharacterIndex()))
 		{
 			ShownCustomColours = Wanted;
 			ToonCharacter->SetCustomColours(ChaosImpactCustomColour::ToPartColours(ToonCharacter->GetCharacterIndex(), Wanted));
@@ -7048,7 +7863,11 @@ void AChaosImpactCharacter::UpdateSnowball()
 			&& Now >= IceFrozenUntilServerTime && Now < IceFrozenUntilServerTime + ChaosImpactDuelBallBalance::IceSlowSeconds;
 		const float IceSpeed = (bDuelIceSlow ? ChaosImpactDuelBallBalance::IceSlowMultiplier : 1.f)
 			// クラウンキープ: the crown's holder walks a little slower.
-			* ChaosImpactParty::GetSpeedScale(this);
+			* ChaosImpactParty::GetSpeedScale(this)
+			// ゾンビドッジ: zombies a little slower (stopped while stunned); 爆弾ドッジ: the holder a little quicker.
+			* ChaosImpactPartyTag::GetSpeedScale(this)
+			// ソロ: deep snow.
+			* AChaosImpactSoloGimmick::GetSpeedScale(this);
 		// Charging a nova roots its thrower to the spot (so does a 訓練場 lesson about aiming).
 		GetCharacterMovement()->MaxWalkSpeed = IsChargingNova() || IsDriving() || bDojoRooted ? 0.0f
 			: BaseMaxWalkSpeed * (1.0f - ChaosImpactBallTypes::SnowMaxSlowdown * Heaviest) * ExplorationSpeed * IceSpeed;
@@ -7486,8 +8305,9 @@ float AChaosImpactCharacter::GetDashReadyInSeconds() const
 		return IsChargingNova() ? 0.35f : 10.0f;
 	}
 	const float Now = GetWorld()->GetTimeSeconds();
-	float Ready = FMath::Max(0.0f, NextDashAvailableAtSeconds - Now);
-	if (bIsDashing)
+	// (The second of a run is ready at once.)
+	float Ready = CanChainDash() ? 0.0f : FMath::Max(0.0f, NextDashAvailableAtSeconds - Now);
+	if (bIsDashing && !CanChainDash())
 	{
 		Ready = FMath::Max(Ready, GetDashRemainingSeconds() + DashCooldownSeconds);
 	}
@@ -7551,12 +8371,13 @@ void AChaosImpactCharacter::GetThrowFlight(const float ChargeAlpha, const EChaos
 		// Top-down throw: leave the hand level and let gravity create only the downward arc.
 		OutHorizontalSpeed = ThrowSpeed * ArcThrowSpeedScale;
 	}
-	if (Type == EChaosImpactBallType::Snow && ChaosImpactBallTypes::IsSnowOverhead(Scale))
+	if (Type == EChaosImpactBallType::Snow)
 	{
-		// A big snowball is hurled from over the head: it falls onto whoever is ahead rather than sailing over them.
-		OutHorizontalSpeed = GetOverheadSnowSpeed(Scale, ThrowSpeed * ArcThrowSpeedScale, &OutUpSpeed);
-		OutMode = EChaosImpactBallFlightMode::Arc;
-		bOutOverhead = true;
+		// (2026-11-22) A snowball, big or small, is rolled along the floor (a big one still heaved from over the head).
+		OutHorizontalSpeed = FMath::Clamp(ThrowSpeed, 1000.0f, 1800.0f);
+		OutUpSpeed = 0.0f;
+		OutMode = EChaosImpactBallFlightMode::Straight;
+		bOutOverhead = ChaosImpactBallTypes::IsSnowOverhead(Scale);
 	}
 	else if (Type == EChaosImpactBallType::Nova)
 	{

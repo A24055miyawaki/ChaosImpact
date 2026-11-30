@@ -36,7 +36,9 @@ public:
 	 * スマホ版 観戦: the touch buttons over the 観戦中 plate (0 ◀ the player before, 1 フリーカメラ / 選手視点, 2 ▶ the next), in
 	 * the HUD's own units on a screen of Size.
 	 */
-	static FBox2D SpectatorTouchButton(int32 Index, const FVector2D& Size);
+	static FBox2D SpectatorTouchButton(int32 Index, const FVector2D& Size, bool bLifted = false);
+	/** 観戦 with the watched one's HP and balls shown: the bottom-middle pieces sit this much higher (HUD units). */
+	static constexpr float SpectatorLift = 150.0f;
 	virtual void NativeOnInitialized() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	/** One carried ball, shaded and marked by its type, as the game shows it everywhere. Radius is in Paint's own units. */
@@ -136,6 +138,13 @@ public:
 	void PaintTouchControls(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer) const;
 	/** A spectator's HUD: no HP or ball stock, a 観戦中 bar, and the standings seen from the followed player. */
 	void SetSpectatorView(bool bSpectator) { bSpectatorView = bSpectator; }
+	/**
+	 * 観戦 (2026-11-25, the user): following a player or a CPU, their HP and balls are drawn as their own HUD would (the
+	 * spectator camera pushes their values in each frame). bNewOne: someone else than before (no hit/heal flash for it).
+	 */
+	void SetWatchedShown(bool bShown, bool bNewOne = false) { bWatchedShown = bShown; if (bNewOne) { bHealthKnown = false; } }
+	/** Whose HP and balls this HUD shows: the player's own character, or (観戦) the one followed. */
+	const class AChaosImpactCharacter* GetHudCharacter() const;
 	/** A mode with its own HUD (the removable battle royale) turns this whole HUD off: nothing here draws or takes the pointer. */
 	void SetReplacedByOwnHud(bool bOff) { bReplacedByOwnHud = bOff; }
 	/** Smoke over this player's view, 0-1 (a smoke ball caught them). */
@@ -157,7 +166,8 @@ public:
 	/** ソロモード (2026-11-19): the goal now and the stage's progress across the top, the boss's health in its fight (ChaosImpactSoloHud.cpp). */
 	struct FSoloObjective
 	{
-		/** 0: on the way to the next room, 1: its enemies, 2: its boss. */
+		/** 0: on the way to the next room, 1: its enemies, 2: its boss, 3: the crane yard's course (Rooms = hops, Cleared = reached),
+		 *  4: a world's minigame (Rooms = its total, Cleared = done). */
 		int32 Kind = 0;
 		int32 Rooms = 0;
 		int32 Cleared = 0;
@@ -166,7 +176,11 @@ public:
 		bool bBossNext = false;
 		const class AChaosImpactSoloRoom* Active = nullptr;
 		TWeakObjectPtr<const AChaosImpactCharacter> Boss;
+		const class AChaosImpactCraneYardStage* Course = nullptr;
+		const class AChaosImpactSoloMinigame* Game = nullptr;
 	};
+	/** The crane yard: where to throw the anchor next, on the screen (or an arrow at its edge pointing there). */
+	void PaintCourseTarget(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer, const FSoloObjective& Goal) const;
 	bool GetSoloObjective(FSoloObjective& Out) const;
 	/** A boss scene (AChaosImpactBossScene) over the game: how much of the HUD shows (0 none). */
 	void SetSceneShown(const float Shown) { SceneShown = FMath::Clamp(Shown, 0.0f, 1.0f); SetRenderOpacity(GetRenderOpacity() > 0.0f ? SceneShown : 0.0f); }
@@ -288,6 +302,7 @@ private:
 	bool bVitalsHidden = false;
 	bool bReplacedByOwnHud = false;
 	bool bSpectatorView = false;
+	bool bWatchedShown = false;
 
 	float BlindAmount = 0.0f;
 	double BlindShownAt = -100.0;
@@ -417,6 +432,8 @@ private:
 	void AddRoomToast(APlayerState* Member, const FString& Name, const TCHAR* Message, const FLinearColor& Accent);
 	/** Solo mode: STAGE CLEAR! slamming in over a burst, the stage's name, and the way back to the map filling. */
 	void PaintSoloClear(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 BaseLayer) const;
+	/** ソロの残機: GAME OVER over the whole screen (the last life lost), until the world map takes over. */
+	void PaintSoloGameOver(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 BaseLayer) const;
 	void PaintSoloObjective(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer) const;
 	/** The solo HUD's motion: when what is shown last changed (slides, pops, the room-clear flash, the boss bar's trail). */
 	struct FSoloHudAnim
@@ -435,6 +452,7 @@ private:
 		float BossLast = 1.0f;
 		double BossHitAt = -10.0;
 		double LastAt = 0.0;
+		int32 LastTick = -1;
 	};
 	mutable FSoloHudAnim SoloAnim;
 	void PaintRoomToasts(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 BaseLayer,

@@ -1,4 +1,6 @@
 #include "ChaosImpactSoloRoom.h"
+#include "ChaosImpactCharacterRoster.h"
+#include "ChaosImpactCPUController.h"
 #include "ChaosImpactBossScene.h"
 #include "ChaosImpactEase.h"
 #include "ChaosImpactSfx.h"
@@ -170,10 +172,21 @@ void AChaosImpactSoloRoom::PlanDifficulty()
 	{
 		return;
 	}
-	const ChaosImpactSolo::FDifficulty Plan = ChaosImpactSolo::GetDifficulty(Stage);
+	ChaosImpactSolo::FDifficulty Plan = ChaosImpactSolo::GetDifficulty(Stage);
+	// A stage of waves: more of them, more at once (the weak and strong ones in the same share).
+	const float Scale = FMath::Max(WaveScale, 0.25f);
+	Plan.Weak = FMath::RoundToInt(Plan.Weak * Scale);
+	Plan.Strong = FMath::RoundToInt(Plan.Strong * Scale);
+	Plan.Minions = FMath::Max(FMath::RoundToInt(Plan.Minions * Scale), 1);
+	Plan.MaxAlive = FMath::Clamp(Plan.MaxAlive + MoreAtOnce, 1, Plan.Minions);
 	PlannedMinions = Plan.Minions;
 	MaxAliveMinions = Plan.MaxAlive;
 	PlannedBossLevel = Plan.BossLevel;
+	if (!Plan.bRoomBoss)
+	{
+		// (The first stage on 簡単 and 普通: its soldiers only.)
+		bSpawnBoss = false;
+	}
 	// The weak ones first, the strong ones last (the fight builds up).
 	MinionPlan.Reset();
 	for (int32 Index = 0; Index < Plan.Minions; ++Index)
@@ -181,8 +194,9 @@ void AChaosImpactSoloRoom::PlanDifficulty()
 		MinionPlan.Add(Index < Plan.Weak ? EChaosImpactCPULevel::Weak
 			: Index >= Plan.Minions - Plan.Strong ? EChaosImpactCPULevel::Strong : EChaosImpactCPULevel::Normal);
 	}
-	UE_LOG(LogChaosImpact, Log, TEXT("Solo room %s: stage %d plays %d minions (%d at once, %d weak, %d strong), boss level %d"),
-		*GetName(), Stage, Plan.Minions, Plan.MaxAlive, Plan.Weak, Plan.Strong, static_cast<int32>(Plan.BossLevel));
+	UE_LOG(LogChaosImpact, Log, TEXT("Solo room %s: stage %d (%s) plays %d minions (%d at once, %d weak, %d strong), boss %s level %d"),
+		*GetName(), Stage, ChaosImpactSolo::GetDifficultyName(ChaosImpactSolo::GetActiveDifficulty()), Plan.Minions, Plan.MaxAlive, Plan.Weak,
+		Plan.Strong, bSpawnBoss ? TEXT("yes") : TEXT("none"), static_cast<int32>(Plan.BossLevel));
 }
 
 void AChaosImpactSoloRoom::SpawnNextMinion()
@@ -417,7 +431,6 @@ void AChaosImpactSoloRoom::FinishRoom()
 	}
 	SetDoorsClosed(false);
 	BindPlayer(nullptr);
-	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::SoloClear);
 	UE_LOG(LogChaosImpact, Log, TEXT("Solo room %s cleared"), *GetName());
 	OnRoomCleared.Broadcast(this);
 	ReceiveRoomCleared();
@@ -426,6 +439,12 @@ void AChaosImpactSoloRoom::FinishRoom()
 	for (TActorIterator<AChaosImpactSoloRoom> It(GetWorld()); It; ++It)
 	{
 		bAllCleared &= It->GetPhase() == EChaosImpactSoloRoomPhase::Cleared;
+	}
+	// (A room's own sound; the last one's is the stage's STAGE CLEAR! jingle, ChaosImpactMusic.)
+	const AChaosImpactPlayerController* Solo = Cast<AChaosImpactPlayerController>(GetWorld()->GetFirstPlayerController());
+	if (!bAllCleared || !Solo || !Solo->IsSoloMode())
+	{
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::SoloClear);
 	}
 	if (AChaosImpactPlayerController* PC = bAllCleared ? Cast<AChaosImpactPlayerController>(GetWorld()->GetFirstPlayerController()) : nullptr)
 	{
@@ -470,6 +489,12 @@ AChaosImpactCharacter* AChaosImpactSoloRoom::SpawnEnemy(const TSoftClassPtr<ACha
 	// Knocked out for good (it is then destroyed: that is what the room counts).
 	Enemy->bRespawnAfterElimination = false;
 	if (bBossEnemy) { Enemy->Tags.AddUnique(TEXT("CI.SoloBoss")); }
+	// Its look (before it builds its model): the stage's own kind of enemy, or the default.
+	const int32 Look = bBossEnemy ? BossLook : MinionLook;
+	if (Look >= 0)
+	{
+		Enemy->LookOverride = ChaosImpactRoster::ClampIndex(Look);
+	}
 	Enemy->CPULevel = Level;
 	Enemy->FinishSpawning(Where);
 	// What Spawn AI From Class does: a CPU to play it.
@@ -478,6 +503,13 @@ AChaosImpactCharacter* AChaosImpactSoloRoom::SpawnEnemy(const TSoftClassPtr<ACha
 		Enemy->SpawnDefaultController();
 	}
 	Enemy->SetCPULevel(Level);
+	if (bNimbleMinions && !bBossEnemy)
+	{
+		if (AChaosImpactCPUController* Brain = Cast<AChaosImpactCPUController>(Enemy->GetController()))
+		{
+			Brain->SetNimble();
+		}
+	}
 	Enemy->OnDestroyed.AddDynamic(this, &AChaosImpactSoloRoom::HandleEnemyDestroyed);
 	return Enemy;
 }
@@ -587,6 +619,8 @@ void AChaosImpactSoloRoom::SpawnBoss()
 	if (NewBoss)
 	{
 		Enemies.Add(NewBoss);
+		// (2026-11-22) Its health by the difficulty.
+		NewBoss->SetStageMaxHealth(ChaosImpactSolo::GetBossHealth(this, NewBoss->GetMaxHealth()));
 	}
 	UE_LOG(LogChaosImpact, Log, TEXT("Solo room %s: boss %s"), *GetName(), *GetNameSafe(NewBoss));
 	if (NewBoss)

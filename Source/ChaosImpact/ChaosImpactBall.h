@@ -101,6 +101,13 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Chaos Impact|Ball")
 	virtual bool IsPickupAvailable() const;
+	/** 図鑑's 3D view (2026-11-26): lying as a pickup looks, but touching nothing and never to be picked up; runs while paused. */
+	void MakeShowcase();
+#if WITH_EDITOR
+	/** The editor (FBX export, 2026-11-26): this kind's look built on a ball in an editor world (no play), as a lying ball's. */
+	void BuildLookForExport(EChaosImpactBallType Type);
+#endif
+	bool IsShowcase() const { return bShowcase; }
 
 	UFUNCTION(BlueprintPure, Category="Chaos Impact|Ball")
 	bool HasReflected() const { return bHasReflected; }
@@ -237,6 +244,8 @@ public:
 	bool IsCarriedByWind() const { return bCarriedByWind; }
 	/** Server: where a swept-up ball is carried to this frame. */
 	void CarryInWind(const FVector& Location);
+	/** Server: a lying ball moved along (a belt in solo 6-4 carries it): where it rests is there now. */
+	void MovePickupTo(const FVector& Location) { PickupBaseLocation = Location; SetActorLocation(Location); }
 	/**
 	 * Server: lets a swept-up ball go at Ground. With NewThrower (the tornado's owner) it is flung out along
 	 * FlingVelocity's direction as their throw, a short arc that hurts whoever it meets before it lands like any
@@ -634,6 +643,16 @@ protected:
 	FVector TurnDriveHeading(const FVector& Current, float Speed, float DeltaSeconds) const;
 	float DriveSpeed = 0.0f;
 	void UpdateDriveFlight(float DeltaSeconds);
+	/**
+	 * (2026-11-22) A snowball, thrown, rolls along the floor (every mode, big or small): down onto the floor as it leaves
+	 * the hand, on along it at the throw's speed, up and down slopes, until it meets a wall (or someone); off an edge it
+	 * falls. Its own turning shown as it goes.
+	 */
+	bool bSnowRolling = false;
+	FVector SnowRollHeading = FVector::ForwardVector;
+	float SnowRollSpeed = 0.0f;
+	void StartSnowRoll();
+	void UpdateSnowRoll(float DeltaSeconds);
 	/** Nova: falls this much slower than other balls thrown in an arc. */
 	float GetArcGravityScale() const
 	{
@@ -667,6 +686,7 @@ protected:
 	UPROPERTY(Replicated)
 	float PickupAvailableAtSeconds = 0.0f;
 	bool bPickupConsumed = false;
+	bool bShowcase = false;
 	/** Server: who took it and when they touched it (ConsumePickupAt), and their hands right after, for a take-over. */
 	TWeakObjectPtr<AChaosImpactCharacter> TakenBy;
 	double TakenTouchTime = 0.0;

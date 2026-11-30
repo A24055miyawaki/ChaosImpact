@@ -9,9 +9,10 @@
  * - ジェスチャー方式: no buttons on the field; the left half moves the body (drag: move, a flick as the thumb lifts: dash),
  *   the right half uses the ball (tap: a quick throw, hold: charge, drag: aim, let go: throw, a long fast swipe: tackle);
  *   a small ジャンプ button.
- * - 片手モード (2026-11-18): one thumb anywhere: drag to move (a flick as it lifts: dash), a tap: a quick throw at whoever
- *   is near; held still a moment: the ball charges (standing), the thumb then drags to aim and lets go to throw;
- *   small ジャンプ / タックル / 入れ替え / 合体 buttons along the bottom edge.
+ * - 片手モード (2026-11-18, remade 2026-11-24): one thumb anywhere: drag to move (a flick as it lifts: dash), a tap: a
+ *   quick throw at whoever is near; walking with a ball and someone in reach, the throw charges by itself and letting go
+ *   (after OneHandLiftAfter) throws it at them (AChaosImpactCharacter::UpdateOneHandCharge); ジャンプ (the biggest) /
+ *   タックル / 入れ替え / 合体 in a fan where the thumb reaches, round the bottom corner of its side.
  * Touches that start on the HUD (the ball holders, 合体, the corner buttons) are the HUD's. This reads the fingers only;
  * the character does what it says (AChaosImpactCharacter::UpdateTouchControls).
  */
@@ -52,8 +53,11 @@ struct FChaosImpactTouchFrame
 	bool bStickShown = false;
 	FVector2D StickAnchor = FVector2D::ZeroVector;
 	FVector2D StickThumb = FVector2D::ZeroVector;
-	/** 片手モード: the thumb is on the screen (moving: not on a button or the HUD). */
+	/** 片手モード: the thumb is on the screen (moving: not on a button or the HUD), and how long it has been. */
 	bool bThumbDown = false;
+	double ThumbHeldSeconds = 0.0;
+	/** 片手モード: the thumb let go after being down a while (not a tap, not a flick): the charged throw goes. */
+	bool bOneHandLift = false;
 	/** The buttons held now (EButton bits), to draw them pressed; the throw's finger while it drags (to draw the aim). */
 	uint8 ButtonsHeld = 0;
 	FVector2D ThrowThumb = FVector2D::ZeroVector;
@@ -256,6 +260,8 @@ public:
 	static constexpr double HudHoldSeconds = 0.45;
 	/** 片手モード: the thumb held this still this long charges (moved first, it walks instead). */
 	static constexpr double OneHandHoldSeconds = 0.22;
+	/** 片手モード: down at least this long, letting go throws the charged ball (shorter: just a step, nothing thrown). */
+	static constexpr double OneHandLiftAfter = 0.35;
 
 private:
 	enum class ERole : uint8 { None, Body, Ball, Hud, DashButton, JumpButton, TackleButton, SwapButton, FuseButton, AimStick, CancelButton };

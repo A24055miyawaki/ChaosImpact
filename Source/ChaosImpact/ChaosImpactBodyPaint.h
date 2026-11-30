@@ -79,6 +79,42 @@ private:
 	bool bDirty = false;
 };
 
+/** The pen's tip (2026-11-23, the user: 〇・□・△ to choose, size, turn and stretch finely; and a picture to stamp). */
+enum class EChaosImpactPenShape : uint8
+{
+	Circle,
+	Square,
+	Triangle,
+	Diamond,
+	Star,
+	Heart,
+	/** A picture (FChaosImpactBrush::Stamp) laid on once per press. */
+	Stamp,
+	Count
+};
+
+/** A picture to stamp: sRGB, straight alpha, at most MaxSide on a side. */
+struct FChaosImpactStamp
+{
+	static constexpr int32 MaxSide = 512;
+	int32 Width = 0;
+	int32 Height = 0;
+	TArray<FColor> Pixels;
+	FString Name;
+	/** The colour at a place on it (0..1 across and down; outside: clear), smoothed between pixels. */
+	FLinearColor Sample(float U, float V) const;
+};
+
+namespace ChaosImpactBodyPaint
+{
+	/** A picture file (PNG, JPEG...) made a stamp (made smaller if large). False: not a picture this can read. */
+	CHAOSIMPACT_API bool LoadStamp(const FString& File, FChaosImpactStamp& Out);
+	/** A stamp kept as a PNG file (and read back). */
+	CHAOSIMPACT_API bool SaveStamp(const FChaosImpactStamp& Stamp, const FString& File);
+	/** A tip's outline (its edge round from straight up, -1..1 each way, y up): to draw it on the menus. */
+	CHAOSIMPACT_API TArray<FVector2f> ShapeOutline(EChaosImpactPenShape Shape);
+}
+
 /** How a stroke paints. */
 struct FChaosImpactBrush
 {
@@ -92,6 +128,12 @@ struct FChaosImpactBrush
 	bool bErase = false;
 	/** Drawn on the other side of the body too (mirrored across the model's middle). */
 	bool bMirror = false;
+	/** The tip's shape, its turn (degrees, clockwise as seen) and its width to height (1 even; the longer side is Radius). */
+	EChaosImpactPenShape Shape = EChaosImpactPenShape::Circle;
+	float Angle = 0.0f;
+	float Aspect = 1.0f;
+	/** The picture a Stamp lays on. */
+	TSharedPtr<const FChaosImpactStamp> Stamp;
 };
 
 /**
@@ -180,6 +222,13 @@ private:
 	/** The tile's pixels kept as they were before this stroke touched it (once). */
 	FTileEdit& Touch(int32 Layer, int32 Tile);
 	void Dab(const FVector& Centre, const FVector& ViewDirection, const FVector3f& Rest, const FVector3f& RestNormal);
+	/** The rest pose's directions for the world's at a triangle (its own stretch taken out). */
+	FVector3f ToRest(int32 Triangle, const FVector3f& WorldDirection) const;
+	/** The pixel's strength from where it lies on the tip (x across, y up, in the tip's half sizes), and its colour for a
+	 * stamp; false outside. */
+	bool TipAt(float X, float Y, float& OutStrength, FColor& OutColour) const;
+	/** One pixel of the stroke at strength Weight in its own colour (a stamp's). */
+	void ApplyColour(int32 Layer, int32 X, int32 Y, float Weight, const FColor& Colour);
 	/** The rest pose's point and facing under a hit. */
 	void RestOf(const FHit& Hit, FVector3f& OutRest, FVector3f& OutNormal) const;
 	/** 左右対称 in the rest pose: which of the mesh's own axes is sideways, and its middle. */
@@ -211,6 +260,10 @@ private:
 	float RestScale = 1.0f;
 	FVector3f LastRest = FVector3f::ZeroVector;
 	FVector3f LastRestNormal = FVector3f::UpVector;
+	/** The triangle under the last hit (its rest pose turns the tip for 左右対称). */
+	int32 LastTriangle = INDEX_NONE;
+	/** The tip's outline for the star and the heart: how far its edge is in each direction (256 round). */
+	TArray<float> TipEdge;
 	/** The triangles by where they stand: a grid of cells GridCell wide over the bounds. */
 	float GridCell = 8.0f;
 	FIntVector GridCells = FIntVector(1, 1, 1);

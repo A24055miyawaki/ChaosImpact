@@ -5,11 +5,13 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
 #include "ChaosImpactMatchTypes.h"
+#include "ChaosImpactProfileCard.h"
 #include "ChaosImpactGameState.generated.h"
 
 class AChaosImpactCrashBall;
 class AChaosImpactRubyField;
 class AChaosImpactCrown;
+class AChaosImpactPartyBomb;
 
 /** One replicated snapshot keeps the objective, score and result consistent on clients. */
 USTRUCT()
@@ -169,6 +171,14 @@ public:
 	UPROPERTY(Replicated)
 	int32 PaintKey = 0;
 
+	/** マイキャラ: its look (ChaosImpactMyChara::Encode; empty unless the character is マイキャラ). */
+	UPROPERTY(Replicated)
+	TArray<uint8> MyCharaData;
+
+	/** (2026-11-25) プロフィールカード: sent by the member's machine (its first player's), shown in the lobby and the results. */
+	UPROPERTY(Replicated)
+	FChaosImpactProfileCard ProfileCard;
+
 	/** 0 for the host, then 1, 2, ... in the order members entered the room. */
 	UPROPERTY(Replicated, BlueprintReadOnly, Category="Chaos Impact|Online")
 	int32 JoinOrder = 0;
@@ -182,6 +192,23 @@ public:
 	/** VS match score: hits on opponents plus knockout bonuses (クラッシュボール: pushes on the giant ball too). */
 	UPROPERTY(Replicated, BlueprintReadOnly, Category="Chaos Impact|Match")
 	int32 Points = 0;
+
+	/**
+	 * ゾンビドッジ (2026-11-24): a zombie now; since when (server time; 0 for the first ones); stunned by a human's hit until
+	 * (server time); how many it turned. Server only: no stun again until, and when its next ball comes to hand.
+	 */
+	UPROPERTY(Replicated)
+	bool bPartyZombie = false;
+	UPROPERTY(Replicated)
+	double PartyZombieSince = 0.0;
+	UPROPERTY(Replicated)
+	double PartyStunnedUntil = 0.0;
+	UPROPERTY(Replicated)
+	int32 PartyInfections = 0;
+	double PartyStunImmuneUntil = 0.0;
+	double PartyRefillAt = 0.0;
+	/** ゾンビドッジ: survival seconds counted so far (the share of a second toward the next point). */
+	double PartySurvivalCarry = 0.0;
 
 	/** クラッシュボール: throws that pushed the giant ball toward the opponents' goal. */
 	UPROPERTY(Replicated, BlueprintReadOnly, Category="Chaos Impact|Match")
@@ -291,6 +318,8 @@ struct FChaosImpactRoyaleState
 	UPROPERTY() double SuddenDeathStartedAt = 0.;
 	UPROPERTY() int32 AlivePlayers = 0;
 	UPROPERTY() int32 AliveSides = 0;
+	/** Nobody left alive but CPUs (the match can be skipped to its results). */
+	UPROPERTY() bool bOnlyCPUsLeft = false;
 };
 
 /** Replicated room and VS match state, used by online rooms and local matches alike. */
@@ -305,6 +334,8 @@ public:
 	bool IsBattleRoyale() const { return bVersusMatch && Rules.bBattleRoyale; }
 	const FChaosImpactRoyaleEntry* GetRoyaleEntry(const APlayerState* Member) const;
 	bool IsRoyaleEliminated(const APlayerState* Member) const;
+	/** バトルロイヤル with only CPUs left: this player may skip to the results (online: the room's host). */
+	bool CanSkipRoyale(const APlayerController* Who) const;
 	float GetRoyaleTeamHealth(int32 Team) const;
 	UPROPERTY(Replicated)
 	FChaosImpactCrashMatchState Crash;
@@ -315,6 +346,19 @@ public:
 	TObjectPtr<AChaosImpactCrown> PartyCrown;
 	bool IsRubyRush() const { return bVersusMatch && Rules.IsRubyRush(); }
 	bool IsCrownKeep() const { return bVersusMatch && Rules.IsCrownKeep(); }
+	bool IsZombieDodge() const { return bVersusMatch && Rules.IsZombieDodge(); }
+	bool IsBombDodge() const { return bVersusMatch && Rules.IsBombDodge(); }
+	/**
+	 * One life each, the last standing win (no respawn; the knocked out watch): バトルロイヤル and 爆弾ドッジ share the
+	 * survivors' list (Royale), its HUD tile and its places.
+	 */
+	bool UsesSurvival() const { return IsBattleRoyale() || IsBombDodge(); }
+	/** ゾンビドッジ: who won (0 not yet, 1 the humans, 2 the zombies). */
+	UPROPERTY(Replicated)
+	uint8 PartyTagWinner = 0;
+	/** 爆弾ドッジ: the bomb in play. */
+	UPROPERTY(Replicated)
+	TArray<TObjectPtr<AChaosImpactPartyBomb>> PartyBombs;
 	AChaosImpactCrashBall* GetCrashBall() const { return Crash.Ball; }
 	int32 GetCrashCount(int32 Team) const { return Team == 0 ? Crash.RedCount : Crash.BlueCount; }
 	int32 GetCrashLeader() const { return Crash.RedCount == Crash.BlueCount ? INDEX_NONE : (Crash.RedCount < Crash.BlueCount ? 0 : 1); }

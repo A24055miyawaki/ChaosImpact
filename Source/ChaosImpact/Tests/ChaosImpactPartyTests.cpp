@@ -164,7 +164,7 @@ bool FPartyRulesTest::RunTest(const FString&)
 		TestTrue(FString::Printf(TEXT("Drop of %d is a handful of gems (%d+%d+%d)"), Amount, Ones, Big, Huge),
 			Ones + Big + Huge <= ChaosImpactParty::MaxGemsPerDrop || Amount > ChaosImpactParty::MaxGemsPerDrop * ChaosImpactParty::HugeRubyValue);
 	}
-	TestEqual(TEXT("13 kinds on the rules screen"), AChaosImpactPlayerController::MatchModeCount, 13);
+	TestEqual(TEXT("15 kinds on the rules screen (ゾンビドッジ and 爆弾ドッジ too)"), AChaosImpactPlayerController::MatchModeCount, 15);
 	TestEqual(TEXT("同時進行 is a tournament"), AChaosImpactPlayerController::GetChoiceMode(AChaosImpactPlayerController::TournamentAllAtOnceChoice), 10);
 	TestTrue(TEXT("The gem mesh builds"), ChaosImpactParty::GetGemMesh() != nullptr && ChaosImpactParty::GetGemMesh()->GetRenderData() != nullptr);
 	return true;
@@ -866,6 +866,32 @@ namespace
 				break;
 			case 1:
 				PTShot(TEXT("Screen_ModePicker.png"));
+				if (Menu)
+				{
+					// (2026-11-23) The d-pad reaches every tile: down the rows to パーティ, along it, to 大会 and もどる.
+					const auto Is = [Menu](const TCHAR* Title) { return Menu->GetEntryTitle(Menu->GetSelectedIndex()) == Title; };
+					Menu->SelectEntry(0);
+					Menu->Navigate(EKeys::Gamepad_DPad_Down);
+					Menu->Navigate(EKeys::Gamepad_DPad_Down);
+					Test->TestTrue(TEXT("Down twice: そのほか (クラッシュボール)"), Is(TEXT("クラッシュボール")));
+					Menu->Navigate(EKeys::Gamepad_DPad_Down);
+					Test->TestTrue(TEXT("Down again: ルビーラッシュ"), Is(TEXT("ルビーラッシュ")));
+					Menu->Navigate(EKeys::Gamepad_DPad_Right);
+					Test->TestTrue(TEXT("Right: クラウンキープ"), Is(TEXT("クラウンキープ")));
+					Menu->Navigate(EKeys::Gamepad_DPad_Right);
+					Menu->Navigate(EKeys::Gamepad_DPad_Right);
+					Test->TestTrue(TEXT("Right twice more: 爆弾ドッジ"), Is(TEXT("爆弾ドッジ")));
+					Menu->Navigate(EKeys::Gamepad_DPad_Right);
+					Test->TestTrue(TEXT("Right wraps round: ルビーラッシュ"), Is(TEXT("ルビーラッシュ")));
+					Menu->Navigate(EKeys::Gamepad_DPad_Down);
+					Test->TestTrue(TEXT("Down: 大会 (トーナメント 1試合ずつ)"), Is(TEXT("トーナメント 1試合ずつ")));
+					Menu->Navigate(EKeys::Gamepad_DPad_Down);
+					Test->TestTrue(TEXT("Down: もどる"), Is(TEXT("もどる")));
+					Menu->Navigate(EKeys::Gamepad_DPad_Up);
+					Menu->Navigate(EKeys::Gamepad_DPad_Up);
+					Menu->Navigate(EKeys::Gamepad_DPad_Right);
+					Test->TestTrue(TEXT("Up twice and right: クラウンキープ"), Is(TEXT("クラウンキープ")));
+				}
 				NextAt = Now + 0.5;
 				break;
 			case 2:

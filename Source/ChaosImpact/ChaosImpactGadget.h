@@ -108,13 +108,13 @@ public:
 	static constexpr float MineSeconds = 20.0f;
 	static constexpr int32 MinesPerPlayer = 2;
 	static constexpr float MineKnockback = 1050.0f;
-	// 回復スポット (the heal ball, solo only): stepping in heals 1 at once; staying on HealStaySeconds more heals 1 more and
-	// it is gone. Only someone hurt is healed (a full one leaves it for later); unused it fades after HealSeconds.
+	// 回復スポット (the heal ball, solo only): staying in it HealStaySeconds heals 1 and it is gone (stepping off starts the
+	// wait again). Only someone hurt is healed (a full one leaves it for later); unused it fades after HealSeconds.
 	static constexpr float HealRadius = 150.0f;
 	static constexpr float HealArmSeconds = 0.3f;
 	static constexpr float HealStaySeconds = 2.5f;
 	static constexpr float HealSeconds = 25.0f;
-	static constexpr int32 HealsPerSpot = 2;
+	static constexpr int32 HealsPerSpot = 1;
 	/** Gone from every screen this long after it ended (its last effect plays out). */
 	static constexpr float FadeSeconds = 0.8f;
 

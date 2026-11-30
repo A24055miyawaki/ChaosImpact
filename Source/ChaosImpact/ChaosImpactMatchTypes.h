@@ -66,21 +66,31 @@ struct FChaosImpactMatchRules
 	int32 OffBalls = 0;
 	/**
 	 * パーティルール (free-for-all only): 0 none, ChaosImpactMatch::PartyRuby ルビーラッシュ (collect the rubies lying
-	 * about; hits shake some loose), ChaosImpactMatch::PartyCrown クラウンキープ (hold the crown for its counts).
+	 * about; hits shake some loose), ChaosImpactMatch::PartyCrown クラウンキープ (hold the crown for its counts),
+	 * ChaosImpactMatch::PartyZombie ゾンビドッジ (a zombie's hit makes a zombie; last humans standing win),
+	 * ChaosImpactMatch::PartyBomb 爆弾ドッジ (a hit passes the bomb; it costs its holder a point of health when it goes off).
 	 */
 	UPROPERTY()
 	uint8 PartyRule = 0;
+	/** 爆弾ドッジ: seconds on each bomb's fuse (10 to 120, every 10: ChaosImpactMatch::SanitizeBombFuse). */
+	UPROPERTY()
+	uint8 BombFuse = 20;
 	/**
 	 * 合体ボール in the match (local matches and 合言葉 rooms only; never a ranked / random match or a public tournament):
 	 * two special balls in hand may be joined with the 合体 button, in every rule.
 	 */
 	UPROPERTY()
 	bool bFusionBalls = false;
+	/** (2026-11-26) The battle's music, chosen on the rules (local matches and 合言葉 rooms): -1 ランダム, else UChaosImpactMusic's battle song. */
+	UPROPERTY()
+	int32 BattleSong = -1;
 
 	bool IsTeamBattle() const { return !bDuel && (bCrashBall || TeamCount >= 2); }
 	bool IsRubyRush() const { return PartyRule == 1 && !bDuel && !bBattleRoyale && !bTournament; }
 	bool IsCrownKeep() const { return PartyRule == 2 && !bDuel && !bBattleRoyale && !bTournament; }
-	bool IsParty() const { return IsRubyRush() || IsCrownKeep(); }
+	bool IsZombieDodge() const { return PartyRule == 3 && !bDuel && !bBattleRoyale && !bTournament; }
+	bool IsBombDodge() const { return PartyRule == 4 && !bDuel && !bBattleRoyale && !bTournament; }
+	bool IsParty() const { return IsRubyRush() || IsCrownKeep() || IsZombieDodge() || IsBombDodge(); }
 	bool IsCrashBall() const { return bCrashBall; }
 	bool IsDuel() const { return bDuel; }
 };
@@ -89,8 +99,14 @@ namespace ChaosImpactMatch
 {
 	inline constexpr int32 MaxCompetitors = 8;
 	inline constexpr int32 MaxTeams = 4;
-	inline constexpr float RoyaleSeconds = 120.f;
+	/** バトルロイヤル (2026-11-23): five minutes on the field six times a stage's size, the area closing in all the while. */
+	inline constexpr float RoyaleSeconds = 300.f;
+	inline constexpr int32 RoyaleMinutes = 5;
 	inline constexpr float RoyaleSuddenDeathSeconds = 30.f;
+	/** Everyone's health in a バトルロイヤル (3 elsewhere). */
+	inline constexpr float RoyaleHealth = 5.f;
+	/** Outside the closing area: a point of health lost every this many seconds. */
+	inline constexpr float RoyaleZoneHurtSeconds = 2.f;
 
 	/** Stages offered on the stage select screen, in StageIndex order. */
 	inline constexpr int32 StageCount = 6;
@@ -259,6 +275,29 @@ namespace ChaosImpactMatch
 	// ---- パーティルール
 	inline constexpr uint8 PartyRuby = 1;
 	inline constexpr uint8 PartyCrown = 2;
+	/** (2026-11-24) ゾンビドッジ and 爆弾ドッジ: see ChaosImpactPartyTag.h. */
+	inline constexpr uint8 PartyZombie = 3;
+	inline constexpr uint8 PartyBomb = 4;
+	inline constexpr uint8 PartyRuleCount = 5;
+	/** ゾンビドッジ is played over two minutes or three (a round is short and sharp). */
+	inline int32 SanitizeZombieMinutes(const int32 Minutes) { return Minutes <= 2 ? 2 : 3; }
+	/** 爆弾ドッジ: three minutes or five, as クラウンキープ. */
+	inline int32 SanitizeBombMinutes(const int32 Minutes) { return Minutes >= 4 ? 5 : 3; }
+	/** 爆弾ドッジ: the fuse lengths offered: ten seconds to two minutes, every ten seconds (the user, 2026-11-24). */
+	inline constexpr int32 BombFuseMinSeconds = 10;
+	inline constexpr int32 BombFuseMaxSeconds = 120;
+	inline constexpr int32 BombFuseStepSeconds = 10;
+	inline int32 SanitizeBombFuse(const int32 Seconds)
+	{
+		return FMath::Clamp(FMath::RoundToInt(Seconds / static_cast<float>(BombFuseStepSeconds)) * BombFuseStepSeconds, BombFuseMinSeconds, BombFuseMaxSeconds);
+	}
+	/** How a fuse's length is written: 40秒, 1分, 1分30秒. */
+	inline FString DescribeBombFuse(const int32 Seconds)
+	{
+		const int32 Fuse = SanitizeBombFuse(Seconds);
+		return Fuse < 60 ? FString::Printf(TEXT("%d秒"), Fuse) : Fuse % 60 == 0 ? FString::Printf(TEXT("%d分"), Fuse / 60)
+			: FString::Printf(TEXT("%d分%d秒"), Fuse / 60, Fuse % 60);
+	}
 	/** ルビーラッシュ: a ball hit shakes this share of the rubies loose (at least one); a knockout half of them. */
 	inline constexpr float RubyHitDropShare = 0.2f;
 	/** クラウンキープ: counts to hold the crown for (each count takes a little more than a second). */
@@ -299,7 +338,10 @@ namespace ChaosImpactMatch
 			Rules.TeamCount = 0;
 			Rules.Minutes = 3;
 			Rules.CPULevel = SanitizeCPULevel(Rules.CPULevel);
-			const int32 MaxCPUs = FMath::Max(0, ChaosImpactTournament::MaxEntrants - FMath::Max(Humans, 0));
+			// (リーグ戦: at most 8 in all, and no 順位決定戦.)
+			const int32 MaxCPUs = FMath::Max(0, (Rules.Tournament.bLeague ? ChaosImpactTournament::LeagueMaxEntrants : ChaosImpactTournament::MaxEntrants)
+				- FMath::Max(Humans, 0));
+			Rules.Tournament.bPlacementMatches &= !Rules.Tournament.bLeague;
 			if (Rules.Tournament.CPUs.Num() > MaxCPUs)
 			{
 				Rules.Tournament.CPUs.SetNum(MaxCPUs);
@@ -319,7 +361,7 @@ namespace ChaosImpactMatch
 			Rules.PartyRule = 0;
 			Rules.bDuel = false;
 			Rules.bCrashBall = false;
-			Rules.Minutes = 2;
+			Rules.Minutes = RoyaleMinutes;
 			Rules.StageIndex = SanitizeStage(Rules.StageIndex);
 			Rules.CPULevel = SanitizeCPULevel(Rules.CPULevel);
 			Humans = GetCompetingHumans(Rules, Humans);
@@ -351,9 +393,11 @@ namespace ChaosImpactMatch
 		}
 		Humans = GetCompetingHumans(Rules, Humans);
 		// The party rules are everyone for themselves (and never クラッシュボール).
-		Rules.PartyRule = Rules.PartyRule == PartyRuby || Rules.PartyRule == PartyCrown ? Rules.PartyRule : 0;
+		Rules.PartyRule = Rules.PartyRule > 0 && Rules.PartyRule < PartyRuleCount ? Rules.PartyRule : 0;
 		Rules.bCrashBall = Rules.bCrashBall && Rules.PartyRule == 0;
+		Rules.BombFuse = static_cast<uint8>(SanitizeBombFuse(Rules.BombFuse));
 		Rules.Minutes = Rules.bCrashBall ? CrashBallMinutes : Rules.PartyRule == PartyCrown ? SanitizeCrownMinutes(Rules.Minutes)
+			: Rules.PartyRule == PartyZombie ? SanitizeZombieMinutes(Rules.Minutes) : Rules.PartyRule == PartyBomb ? SanitizeBombMinutes(Rules.Minutes)
 			: SanitizeMinutes(Rules.Minutes);
 		Rules.StageIndex = SanitizeStage(Rules.StageIndex);
 		Rules.CPULevel = SanitizeCPULevel(Rules.CPULevel);
@@ -406,6 +450,11 @@ namespace ChaosImpactMatch
 
 	inline FString DescribeRule(const FChaosImpactMatchRules& Rules)
 	{
+		if (Rules.bTournament && Rules.Tournament.bLeague)
+		{
+			return Rules.Tournament.Mode == EChaosImpactTournamentMode::Simultaneous ? FString(TEXT("リーグ戦  同時進行"))
+				: FString(TEXT("リーグ戦  1試合ずつ"));
+		}
 		if (Rules.bTournament)
 		{
 			return (Rules.Tournament.Mode == EChaosImpactTournamentMode::Simultaneous ? FString(TEXT("トーナメント  同時進行"))
@@ -427,15 +476,24 @@ namespace ChaosImpactMatch
 		{
 			return TEXT("クラウンキープ  個人戦");
 		}
+		if (Rules.IsZombieDodge())
+		{
+			return TEXT("ゾンビドッジ  個人戦");
+		}
+		if (Rules.IsBombDodge())
+		{
+			return TEXT("爆弾ドッジ  個人戦");
+		}
 		return Rules.bCrashBall ? FString(TEXT("クラッシュボール  2チーム")) : DescribeTeams(Rules.TeamCount);
 	}
 
 	/** URL options for a local match level; ReadOptions is the inverse. */
 	inline FString ToOptions(const FChaosImpactMatchRules& Rules)
 	{
-		return FString::Printf(TEXT("CIMatch=1?CIMinutes=%d?CITeams=%d?CIMatchCPU=%d?CISpectate=%d?CIStage=%d?CICPULevel=%d?CICrashBall=%d?CIDuel=%d?CIBattleRoyale=%d?CIOffBalls=%d?CIParty=%d?CIFusion=%d"),
+		return FString::Printf(TEXT("CIMatch=1?CIMinutes=%d?CITeams=%d?CIMatchCPU=%d?CISpectate=%d?CIStage=%d?CICPULevel=%d?CICrashBall=%d?CIDuel=%d?CIBattleRoyale=%d?CIOffBalls=%d?CIParty=%d?CIFusion=%d?CIBombFuse=%d?CIBgm=%d"),
 			Rules.Minutes, Rules.TeamCount, Rules.CPUCount, Rules.bSpectate ? 1 : 0, Rules.StageIndex, Rules.CPULevel, Rules.bCrashBall ? 1 : 0,
-			Rules.bDuel ? 1 : 0, Rules.bBattleRoyale ? 1 : 0, Rules.OffBalls, static_cast<int32>(Rules.PartyRule), Rules.bFusionBalls ? 1 : 0);
+			Rules.bDuel ? 1 : 0, Rules.bBattleRoyale ? 1 : 0, Rules.OffBalls, static_cast<int32>(Rules.PartyRule), Rules.bFusionBalls ? 1 : 0,
+			static_cast<int32>(Rules.BombFuse), Rules.BattleSong);
 	}
 
 	inline bool ReadOptions(const FURL& URL, FChaosImpactMatchRules& OutRules)
@@ -454,9 +512,11 @@ namespace ChaosImpactMatch
 		OutRules.bDuel = FCString::Atoi(URL.GetOption(TEXT("CIDuel="), TEXT("0"))) != 0;
 		OutRules.bBattleRoyale = FCString::Atoi(URL.GetOption(TEXT("CIBattleRoyale="), TEXT("0"))) != 0;
 		OutRules.OffBalls = FCString::Atoi(URL.GetOption(TEXT("CIOffBalls="), TEXT("0")));
-		OutRules.PartyRule = static_cast<uint8>(FMath::Clamp(FCString::Atoi(URL.GetOption(TEXT("CIParty="), TEXT("0"))), 0, 2));
+		OutRules.PartyRule = static_cast<uint8>(FMath::Clamp(FCString::Atoi(URL.GetOption(TEXT("CIParty="), TEXT("0"))), 0, PartyRuleCount - 1));
 		// (合体ボール: carried to the match's own level too; it was left behind, so the match never allowed it.)
 		OutRules.bFusionBalls = FCString::Atoi(URL.GetOption(TEXT("CIFusion="), TEXT("0"))) != 0;
+		OutRules.BombFuse = static_cast<uint8>(SanitizeBombFuse(FCString::Atoi(URL.GetOption(TEXT("CIBombFuse="), TEXT("20")))));
+		OutRules.BattleSong = FMath::Max(-1, FCString::Atoi(URL.GetOption(TEXT("CIBgm="), TEXT("-1"))));
 		if (OutRules.bCrashBall)
 		{
 			OutRules.TeamCount = 2;

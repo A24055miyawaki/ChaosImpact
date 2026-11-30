@@ -221,13 +221,14 @@ bool FRoyaleRulesTest::RunTest(const FString&)
 		TestTrue(TEXT("A special launch creates its shared damage budget"), Ball->GetDuelThrowDamage().IsValid());
 		Victim->TakeDamage(2.f, FDamageEvent(), nullptr, Ball);
 		Victim->TakeDamage(1.f, FDamageEvent(), nullptr, Ball);
-		TestEqual(TEXT("A special throw cannot remove a second HP from the same opponent"), Victim->GetHealth(), 2.f);
+		TestEqual(TEXT("A special throw cannot remove a second HP from the same opponent"), Victim->GetHealth(), Victim->GetMaxHealth() - 1.f);
+		TestEqual(TEXT("5 HP in a royale"), Victim->GetMaxHealth(), ChaosImpactMatch::RoyaleHealth);
 		Ball->Destroy();
 	}
 	Victim->ResetForOnlineMatch(FVector(0,0,9000), FRotator::ZeroRotator);
 	auto* Nova = World->SpawnActor<AChaosImpactBall>(FVector(0,0,9500), FRotator::ZeroRotator); Nova->SetBallType(EChaosImpactBallType::Nova);
 	Nova->Launch(FVector::ForwardVector, 1.f, EChaosImpactBallFlightMode::Straight, 0.f);
-	Victim->TakeDamage(3.f, FDamageEvent(), nullptr, Nova);
+	Victim->TakeDamage(ChaosImpactBallTypes::GetNovaDamage(1.f), FDamageEvent(), nullptr, Nova);
 	TestTrue(TEXT("Nova preserves its full knockout power"), Victim->IsEliminated());
 	Victim->ResetForOnlineMatch(FVector(0,0,9000), FRotator::ZeroRotator);
 	auto* Captor = World->SpawnActor<AChaosImpactCharacter>(Victim->GetClass(), FVector(500,0,9000), FRotator::ZeroRotator, Spawn);

@@ -1,4 +1,6 @@
 #include "ChaosImpactBossScene.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactMovies.h"
 
 #include "ChaosImpact.h"
 #include "ChaosImpactBallTypes.h"
@@ -136,9 +138,9 @@ namespace
 	 * 、 or a closing mark) are kept whole, and only a phrase too long for a row is broken (never before a closing mark).
 	 * When that takes more than three rows: sentences run on (only the full-width spaces start rows), then simply filled.
 	 */
-	TArray<TArray<int32>> LayoutRows(const TArray<FToken>& Tokens, const float Width, const float Size)
+	TArray<TArray<int32>> LayoutRows(const TArray<FToken>& Tokens, const float Width, const float Size, const TCHAR* Font = TEXT("Bold"))
 	{
-		const auto Measure = [Size](const FToken& Token) { return ChaosImpactPaint::HudMeasure(Token.Base, Size, TEXT("Bold")); };
+		const auto Measure = [Size, Font](const FToken& Token) { return ChaosImpactPaint::HudMeasure(Token.Base, Size, Font); };
 		for (int32 Mode = 0; Mode < 3; ++Mode)
 		{
 			// Phrases: [From, To) with whether a new row is wanted before it.
@@ -453,7 +455,7 @@ const TArray<AChaosImpactBossScene::FLine>& AChaosImpactBossScene::Lines() const
 		{true, TEXT("え？"), 16},
 		{false, TEXT("お前はちゃんと、踏みとどまれた……サンダーボールをダッシュで避けた時みたいに、ギリギリに、な"), 0},
 		{true, TEXT("――ああ、そうだ。そうだ、な！　ここから始めよう。私……いや、私たちの――"), 17},
-		{false, TEXT("「{避球|カオスインパクト}を！」"), 18, 2},
+		{false, TEXT("「「{避球|カオスインパクト}を！」」"), 18, 2, true},
 	};
 	if (bPresident)
 	{
@@ -469,6 +471,22 @@ int32 AChaosImpactBossScene::GetLineCount() const
 
 void AChaosImpactBossScene::SetPart(const EPart NewPart)
 {
+	// ムービーモード: each scene kept as seen when the アドベンチャー plays it.
+	if (!ChaosImpactMovies::IsMovieWorld(GetWorld()))
+	{
+		if (NewPart == EPart::TalkBefore)
+		{
+			ChaosImpactMovies::NoteSeen(bPresident ? ChaosImpactMovies::EMovie::PresidentArrival : ChaosImpactMovies::EMovie::SimaeArrival);
+		}
+		else if (NewPart == EPart::TalkAfter && !bPresident)
+		{
+			ChaosImpactMovies::NoteSeen(ChaosImpactMovies::EMovie::SimaeAfter);
+		}
+		else if (NewPart == EPart::Ending)
+		{
+			ChaosImpactMovies::NoteSeen(ChaosImpactMovies::EMovie::Ending);
+		}
+	}
 	Part = NewPart;
 	PartTime = 0.0f;
 	Cue = 0;
@@ -745,6 +763,10 @@ void AChaosImpactBossScene::UpdateEyes(const float Glow)
 
 void AChaosImpactBossScene::RequestSkip()
 {
+	if (Part == EPart::Arrival || Part == EPart::TalkBefore || Part == EPart::TalkAfter)
+	{
+		ChaosImpactRecords::NoteMovieSkipped(this);
+	}
 	switch (Part)
 	{
 	case EPart::Arrival:
@@ -1459,6 +1481,15 @@ void AChaosImpactBossScene::TickToFight(const float T)
 		}
 		if (AChaosImpactSoloRoom* Arena = Room.Get())
 		{
+			if (ChaosImpactMovies::IsMovieWorld(GetWorld()))
+			{
+				// ムービーモード: the film is over (no fight).
+				if (AChaosImpactPlayerController* Watcher = Hero.IsValid() ? Cast<AChaosImpactPlayerController>(Hero->GetController()) : nullptr)
+				{
+					Watcher->ReturnToMovieRoom();
+				}
+				return;
+			}
 			Arena->WakeBossAfterScene();
 		}
 		if (Camera)
@@ -1650,12 +1681,14 @@ void AChaosImpactBossScene::PaintOverlay(const FGeometry& Geometry, FSlateWindow
 		// The words, wrapped to the box first (never starting a row with a closing mark): a narrow (upright phone) screen
 		// takes more rows, and the box grows up to hold them all.
 		const TArray<FToken> Tokens = Tokenize(Line.Text);
-		const float TextSize = 36.0f;
-		const float RubySize = 15.0f;
+		// (The last words, 「「避球を！」」: big, heavy, in the middle.)
+		const TCHAR* Font = Line.bShout ? TEXT("Black") : TEXT("Bold");
+		const float TextSize = Line.bShout ? 72.0f : 36.0f;
+		const float RubySize = Line.bShout ? 24.0f : 15.0f;
 		const float Left = 52.0f;
 		const float Width = BoxW - Left - 120.0f;
-		const float RowStep = 52.0f;
-		const TArray<TArray<int32>> Rows = LayoutRows(Tokens, Width, TextSize);
+		const float RowStep = Line.bShout ? 88.0f : 52.0f;
+		const TArray<TArray<int32>> Rows = LayoutRows(Tokens, Width, TextSize, Font);
 		const int32 MaxRows = 6;
 		const float BoxH = 214.0f + FMath::Max(FMath::Min(Rows.Num(), MaxRows) - 3, 0) * (RowStep + 8.0f);
 		const FGeometry Anchor = MakeAnchor(Geometry, Size.X * 0.5f, Size.Y - (38.0f * S) + (1.0f - In) * 40.0f * S, S);
@@ -1689,27 +1722,43 @@ void AChaosImpactBossScene::PaintOverlay(const FGeometry& Geometry, FSlateWindow
 		int32 Count = 0;
 		const int32 Shown = static_cast<int32>(Typed);
 		float RowY = 40.0f - RowStep;
+		if (Line.bShout)
+		{
+			// Centred up and down too (the ruby's room above taken into account).
+			const int32 RowCount = FMath::Min(Rows.Num(), MaxRows);
+			const float Block = RubySize + TextSize + (RowCount - 1) * RowStep;
+			RowY = (BoxH - Block) * 0.5f + RubySize - RowStep - 8.0f;
+		}
 		for (int32 Row = 0; Row < Rows.Num() && Row < MaxRows; ++Row)
 		{
 			float RowX = Left;
+			if (Line.bShout)
+			{
+				float RowW = 0.0f;
+				for (const int32 Index : Rows[Row])
+				{
+					RowW += IsGap(Tokens[Index].Base) ? 0.0f : HudMeasure(Tokens[Index].Base, TextSize, Font);
+				}
+				RowX = (BoxW - RowW) * 0.5f;
+			}
 			// (A row with ruby over it a little lower, so the ruby never sits on the row above.)
 			bool bRuby = false;
 			for (const int32 Index : Rows[Row])
 			{
 				bRuby = bRuby || !Tokens[Index].Ruby.IsEmpty();
 			}
-			RowY += RowStep + (bRuby && Row > 0 ? 14.0f : 0.0f);
+			RowY += RowStep + (bRuby && Row > 0 && !Line.bShout ? 14.0f : 0.0f);
 			for (const int32 Index : Rows[Row])
 			{
 				const FToken& Token = Tokens[Index];
 				const int32 Visible = FMath::Clamp(Shown - Count, 0, Token.Base.Len());
-				const float W = IsGap(Token.Base) ? 0.0f : HudMeasure(Token.Base, TextSize, TEXT("Bold"));
+				const float W = IsGap(Token.Base) ? 0.0f : HudMeasure(Token.Base, TextSize, Font);
 				if (Visible > 0 && W > 0.0f)
 				{
-					Words.Text(Token.Base.Left(Visible), RowX, RowY, TextSize, Paper, ETextAlign::Left, TEXT("Bold"), 2.0f, Ink);
+					Words.Text(Token.Base.Left(Visible), RowX, RowY, TextSize, Paper, ETextAlign::Left, Font, Line.bShout ? 4.0f : 2.0f, Ink);
 					if (!Token.Ruby.IsEmpty() && Visible == Token.Base.Len())
 					{
-						const float RubyFit = HudFit(Token.Ruby, RubySize, FMath::Max(W + 30.0f, 40.0f), TEXT("Bold"));
+						const float RubyFit = HudFit(Token.Ruby, RubySize, FMath::Max(W + (Line.bShout ? 60.0f : 30.0f), 40.0f), TEXT("Bold"));
 						Words.Text(Token.Ruby, RowX + W * 0.5f, RowY - RubyFit - 1.0f, RubyFit, FLinearColor(1.0f, 0.9f, 0.55f), ETextAlign::Center,
 							TEXT("Bold"), 1.5f, Ink);
 					}

@@ -12,6 +12,8 @@ class USceneCaptureComponent2D;
 class USkeletalMeshComponent;
 class UStaticMeshComponent;
 class UTextureRenderTarget2D;
+class AChaosImpactBall;
+enum class EChaosImpactBallType : uint8;
 
 /**
  * One player's card picture on the character select screen: the chosen character in its colour, idling on a
@@ -81,6 +83,9 @@ public:
 	/** This machine's preset's ペイント (UChaosImpactPaintCache), or the pictures of a key (none while they are not here). */
 	void ShowPresetPaint(int32 Character, int32 Preset);
 	void ShowPaintKey(int32 Key);
+	/** マイキャラ: a look on the model (and its paint, bWithPaint); a look as sent online (ChaosImpactMyChara::Encode). */
+	void ShowMyChara(const struct FChaosImpactMyCharaLook& Look, bool bWithPaint = true);
+	void ShowMyCharaData(const TArray<uint8>& Data);
 	/**
 	 * ペイント's view: the model held still in its pose (facing +Y), filmed into a picture Width x Height by a camera that
 	 * goes round it (SetPaintView). The stage is put away and the lights go round with the camera. EndPaintView puts it all back.
@@ -90,6 +95,15 @@ public:
 	bool IsPaintView() const { return bPaintView; }
 	/** Yaw and pitch in degrees (yaw 90: in front), Zoom 1 the whole model, Pan in world units across and up the picture. */
 	void SetPaintView(float Yaw, float Pitch, float Zoom, const FVector2D& Pan);
+	/** 図鑑 (2026-11-26): a ball alone in the picture instead of the character; HideBall goes back to the character. */
+	void ShowBall(EChaosImpactBallType Type, EChaosImpactBallType Fused);
+	void HideBall();
+	bool IsShowingBall() const { return ShownBall.IsValid(); }
+	/** In a paint view: the camera round the ball shown. */
+	void FocusOnBall();
+	/** A paint view's picture made another size (its full-screen view). */
+	void ResizePaintView(int32 Width, int32 Height);
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	/** Where the camera turns about (the middle of what it films). */
 	void SetPaintFocus(const FVector& Centre, float Radius);
 	/** The ray from the camera through a point of the picture (0..1 across and down). */
@@ -124,6 +138,7 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> Backdrop;
+	TWeakObjectPtr<AChaosImpactBall> ShownBall;
 
 	UPROPERTY()
 	TObjectPtr<UPointLightComponent> KeyLight;

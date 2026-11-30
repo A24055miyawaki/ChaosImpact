@@ -183,7 +183,7 @@ namespace
 			{
 				return false;
 			}
-			static const TCHAR* const Names[] = {TEXT("BGM_TrickStyle"), TEXT("BGM_BattleJourney")};
+			static const TCHAR* const Names[] = {TEXT("BGM_TrickStyle"), TEXT("BGM_BattleJourney"), TEXT("BGM_BreakTheShell"), TEXT("BGM_ShineShineKousen")};
 			switch (Step)
 			{
 			case 0:
@@ -191,14 +191,14 @@ namespace
 				{
 					return false;
 				}
-				Test->TestEqual(TEXT("Two battle songs"), UChaosImpactMusic::GetBattleSongCount(), 2);
-				Test->TestTrue(FString::Printf(TEXT("The match has a pick (%d)"), Match->BattleSong), Match->BattleSong >= 0 && Match->BattleSong < 2);
-				if (Match->BattleSong >= 0 && Match->BattleSong < 2)
+				Test->TestEqual(TEXT("Four battle songs"), UChaosImpactMusic::GetBattleSongCount(), 4);
+				Test->TestTrue(FString::Printf(TEXT("The match has a pick (%d)"), Match->BattleSong), Match->BattleSong >= 0 && Match->BattleSong < 4);
+				if (Match->BattleSong >= 0 && Match->BattleSong < 4)
 				{
 					Test->TestEqual(TEXT("The battle plays the host's pick"), Music->GetCurrentTrackName(), FString(Names[Match->BattleSong]));
 				}
 				// A different pick arriving a moment late (as on a guest): 戦いの旅路を征く, or the next one if that is on already.
-				Match->BattleSong = Match->BattleSong == 1 ? 0 : 1;
+				Match->BattleSong = (Match->BattleSong + 1) % 4;
 				const_cast<UChaosImpactMusic*>(Music)->RestartBattleWindowForTests();
 				Wanted = Names[Match->BattleSong];
 				NextAt = Now + 2.5;

@@ -70,6 +70,36 @@ class DuelTests(unittest.IsolatedAsyncioTestCase):
         players = self.relay.ranks.data["players"].values()
         self.assertEqual(next(e for e in players if e["name"] == "B").get("platform"), "phone", "kept for the ranking")
 
+    async def test_profile_card_reaches_the_opponent_and_the_ranking(self):
+        # (2026-11-25) The プロフィールカード: passed on to the 1v1 opponent, kept for the ranking, odd fields cleaned away.
+        card = {"icon": 4113, "title": "shop_title_3", "show": ["win_0", "bad id!", "match_0", "ko_0", "x"], "fav": 1, "favlv": 99,
+                "bg": 70, "games": 12, "wins": 3, "ko": 9, "ach": 8, "extra": "dropped"}
+        a = await self.relay.handle({"op": "mm_join", "ver": "test", "mode": "duel", "token": "token-A", "name": "A", "players": 1, "rtt": 20,
+                                     "profile": {"chara": 1, "color": 0, "device": "pad", "card": card}}, ("127.0.0.1", 1))
+        b = await self.join("B", 20)
+        await self.relay.matchmake()
+        offer = await self.poll(b["ticket"] if isinstance(b, dict) else b)
+        shown = offer["opponent"]["card"]
+        self.assertEqual(shown["icon"], 4113)
+        self.assertEqual(shown["title"], "shop_title_3")
+        self.assertEqual(shown["show"], ["win_0", "match_0", "ko_0"])
+        self.assertEqual(shown["favlv"], 10)
+        self.assertEqual(shown["bg"], 70)
+        self.assertNotIn("extra", shown)
+        self.assertNotIn("card", (await self.poll(a["ticket"]))["opponent"], "no card from a game without one")
+        entry = next(e for e in self.relay.ranks.data["players"].values() if e["name"] == "A")
+        self.assertEqual(entry["card"]["icon"], 4113)
+
+    async def test_card_kept_when_the_records_are_asked_for(self):
+        # (2026-11-26) Opening 戦績 / ランキング sends the card: the ranking's rows show it without a match.
+        card = {"icon": 17, "title": "win_0", "show": [], "fav": 0, "favlv": 1, "bg": 3, "games": 1, "wins": 1, "ko": 0, "ach": 1}
+        reply = await self.relay.handle({"op": "ranking", "token": "token-Z", "name": "Z", "mode": "duel", "page": 0, "card": card}, ("127.0.0.1", 1))
+        self.assertTrue(reply["ok"])
+        entry = next(e for e in self.relay.ranks.data["players"].values() if e["name"] == "Z")
+        self.assertEqual(entry["card"]["icon"], 17)
+        await self.relay.handle({"op": "record_info", "token": "token-Z", "name": "Z", "card": dict(card, icon=99)}, ("127.0.0.1", 1))
+        self.assertEqual(entry["card"]["icon"], 99)
+
     async def test_decline_ends_one_search_and_keeps_the_other(self):
         a = await self.join("A", 30)
         b = await self.join("B", 20)

@@ -9,6 +9,7 @@
 #include "ChaosImpactPresidentBoss.h"
 #include "ChaosImpactScreen.h"
 #include "ChaosImpactSettings.h"
+#include "ChaosImpactSoloStages.h"
 #include "Components/AudioComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -27,21 +28,75 @@ namespace
 	const TCHAR* const MusicFolder = TEXT("/Game/ChaosImpact/Audio/BGM/");
 	const TCHAR* const MenuSong = TEXT("BGM_FunkyMagic");
 	const TCHAR* const ColourSong = TEXT("BGM_PappaParappa");
-	const TCHAR* const BattleSongs[] = {TEXT("BGM_TrickStyle"), TEXT("BGM_BattleJourney")};
+	// (2026-11-26: Break the Shell and しねしねこうせん (オオヒラセイジ) join the battles.)
+	const TCHAR* const BattleSongs[] = {TEXT("BGM_TrickStyle"), TEXT("BGM_BattleJourney"), TEXT("BGM_BreakTheShell"), TEXT("BGM_ShineShineKousen")};
+	const TCHAR* const BattleSongNames[] = {TEXT("Trick style"), TEXT("戦いの旅路を征く"), TEXT("Break the Shell"), TEXT("しねしねこうせん")};
+	static_assert(UE_ARRAY_COUNT(BattleSongs) == UE_ARRAY_COUNT(BattleSongNames), "a name for every battle song");
 	const TCHAR* const ResultsJingle = TEXT("BGM_Fireworks");
 	const TCHAR* const ResultsSong = TEXT("BGM_Clap");
 	const TCHAR* const DojoSong = TEXT("BGM_TanukichiAdventure");
 	const TCHAR* const SoloTitleSong = TEXT("BGM_ShuseiNiKiyu");
 	const TCHAR* const FinalBossSong = TEXT("BGM_TacticalEncounter");
+	// ---- Solo mode (2026-11-22; Docs/BGM.md).
+	const TCHAR* const MapSongs[] = {TEXT("BGM_KorokoroWorld"), TEXT("BGM_ChiisanaSakusen")};
+	/** Each world's stages (1-6). */
+	const TCHAR* const WorldSongs[] = {TEXT("BGM_GoodJobs"), TEXT("BGM_WhiteIceSnowing"), TEXT("BGM_Unkai"), TEXT("BGM_CometHighway"),
+		TEXT("BGM_ZessaiKassai"), TEXT("BGM_KessenToshi")};
+	const TCHAR* const MiniGameSong = TEXT("BGM_TimeAttack");
+	const TCHAR* const BossEntranceSong = TEXT("BGM_GorillaToujou");
+	/** The bosses of worlds 1, 2, 4, 5 (Nicola, Simae, Robo, Cell; Simae is not a 四天王): their talks and their fights. */
+	const TCHAR* const BossTalkSongs[] = {TEXT("BGM_Cancer"), TEXT("BGM_UsagiNoHimitsu"), TEXT("BGM_Irregularism"), TEXT("BGM_MaliceInWonderland")};
+	const TCHAR* const BossFightSongs[] = {TEXT("BGM_Fudatsuki"), TEXT("BGM_CrystalBattle"), TEXT("BGM_TankFire"), TEXT("BGM_VsCyberEnemy")};
+	const TCHAR* const PresidentTalkSong = TEXT("BGM_ArashiNoOu");
+	const TCHAR* const EndingSong = TEXT("BGM_Akatsuki");
+	const TCHAR* const StageClearJingle = TEXT("BGM_StageClear");
+	const TCHAR* const WorldClearJingle = TEXT("BGM_WorldClearFanfare");
+	const TCHAR* const NextWorldJingle = TEXT("BGM_AshitaFanfare");
+
+	/** Which 四天王 a stage is (0-3), or -1. */
+	int32 GetBossIndex(const int32 Stage)
+	{
+		switch (Stage)
+		{
+		case 5: return 0;
+		case 10: return 1;
+		case 20: return 2;
+		case 25: return 3;
+		default: return INDEX_NONE;
+		}
+	}
+
+	/** A song played as loud as the battles' (under the fight's sounds): a solo stage's, a minigame's, a boss's fight. */
+	bool IsFightSong(const FString& Name)
+	{
+		for (const TCHAR* const Song : WorldSongs)
+		{
+			if (Name.Contains(Song))
+			{
+				return true;
+			}
+		}
+		for (const TCHAR* const Song : BossFightSongs)
+		{
+			if (Name.Contains(Song))
+			{
+				return true;
+			}
+		}
+		return Name.Contains(MiniGameSong);
+	}
 
 	/** Each song's own level under the sound effects (the files are levelled alike; a battle's music sits lowest). */
 	float SongLevel(const FString& Name)
 	{
-		if (Name.Contains(TEXT("TrickStyle")) || Name.Contains(TEXT("BattleJourney")) || Name.Contains(TEXT("TacticalEncounter")))
+		// (A song's intro plays as loud as the song: its name contains the song's.)
+		if (Name.Contains(TEXT("TrickStyle")) || Name.Contains(TEXT("BattleJourney")) || Name.Contains(TEXT("TacticalEncounter"))
+			|| Name.Contains(TEXT("BreakTheShell")) || Name.Contains(TEXT("ShineShineKousen"))
+			|| IsFightSong(Name))
 		{
 			return 0.42f;
 		}
-		if (Name.Contains(TEXT("Fireworks")))
+		if (Name.Contains(TEXT("Fireworks")) || Name.Contains(TEXT("StageClear")) || Name.Contains(TEXT("Fanfare")))
 		{
 			return 0.55f;
 		}
@@ -66,6 +121,10 @@ namespace
 		switch (Screen)
 		{
 		case EChaosImpactScreen::ModeSelect:
+		case EChaosImpactScreen::PracticeSelect:
+		case EChaosImpactScreen::MyRoom:
+		case EChaosImpactScreen::Collection:
+		case EChaosImpactScreen::MovieRoom:
 		case EChaosImpactScreen::TrainingSetup:
 		case EChaosImpactScreen::SoloReady:
 		case EChaosImpactScreen::MultiReady:
@@ -127,6 +186,8 @@ void UChaosImpactMusic::HandlePreLoadMap(const FString& MapName)
 	Jingle = nullptr;
 	Current = EChaosImpactBgm::None;
 	StartAt = 0.0;
+	PendingJingle = nullptr;
+	bResumeAfterJingle = false;
 }
 
 bool UChaosImpactMusic::IsLoadingShown() const
@@ -187,10 +248,84 @@ void UChaosImpactMusic::NotifyResultsShown(const UObject* WorldContext)
 	}
 }
 
+void UChaosImpactMusic::PlayJingle(const UObject* WorldContext, const EChaosImpactJingle Which)
+{
+	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	UChaosImpactMusic* Music = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UChaosImpactMusic>() : nullptr;
+	if (!Music)
+	{
+		return;
+	}
+	Music->PendingJingle = Which == EChaosImpactJingle::WorldClear ? WorldClearJingle : NextWorldJingle;
+	UE_LOG(LogChaosImpact, Log, TEXT("Music: jingle %s asked for"), Music->PendingJingle);
+	if (Music->Current != EChaosImpactBgm::SoloMap)
+	{
+		// (The map's music has not started yet (its loading screen): the jingle comes first when it does.)
+		return;
+	}
+	// The map's music (or a jingle) out quickly, then the jingle (StartScene), then the map's music again.
+	bool bWasPlaying = false;
+	for (UAudioComponent* Component : {Music->Playing.Get(), Music->Jingle.Get()})
+	{
+		if (IsValid(Component))
+		{
+			bWasPlaying |= Component->IsPlaying();
+			Component->FadeOut(0.35f, 0.0f);
+			Music->Fading.Add(Component);
+		}
+	}
+	Music->Playing = nullptr;
+	Music->Jingle = nullptr;
+	Music->bResumeAfterJingle = false;
+	Music->StartAt = FPlatformTime::Seconds() + (bWasPlaying ? 0.4 : 0.0001);
+}
+
+const TCHAR* UChaosImpactMusic::GetSoloSong(UWorld* World) const
+{
+	const UGameInstance* Instance = GetGameInstance();
+	const AChaosImpactPlayerController* Player = Instance ? Cast<AChaosImpactPlayerController>(Instance->GetFirstLocalPlayerController(World)) : nullptr;
+	if (Current == EChaosImpactBgm::SoloMap)
+	{
+		// The world the map is of: worlds 1-3, 4-6. (2026-11-24: read from the map's own level, Lvl_SoloWorldMap<N>. It
+		// went by the node the player came onto it at, and a road's end or a gate is in no world, so every map reached
+		// by road played world 1's song.)
+		int32 WorldNumber = 0;
+		if (World)
+		{
+			const FString MapName = World->GetMapName();
+			const int32 Found = MapName.Find(TEXT("SoloWorldMap"));
+			WorldNumber = Found != INDEX_NONE ? FCString::Atoi(*MapName.Mid(Found + 12)) : 0;
+		}
+		if (WorldNumber <= 0)
+		{
+			const int32 At = World ? FCString::Atoi(World->URL.GetOption(TEXT("CIMapAt="), TEXT("1"))) : 1;
+			const FChaosImpactSoloStageInfo* Info = ChaosImpactSolo::FindStage(At);
+			WorldNumber = ChaosImpactSolo::GetWorld(At) > 0 ? ChaosImpactSolo::GetWorld(At) : Info ? Info->Map : 1;
+		}
+		return MapSongs[WorldNumber >= 4 ? 1 : 0];
+	}
+	const int32 Stage = Player ? Player->GetCurrentSoloStage() : 1;
+	const int32 Boss = GetBossIndex(Stage);
+	switch (Current)
+	{
+	case EChaosImpactBgm::SoloMiniGame:
+		return MiniGameSong;
+	case EChaosImpactBgm::BossEntrance:
+		return BossEntranceSong;
+	case EChaosImpactBgm::BossTalk:
+		return BossTalkSongs[Boss == INDEX_NONE ? 1 : Boss];
+	case EChaosImpactBgm::BossFight:
+		return BossFightSongs[Boss == INDEX_NONE ? 1 : Boss];
+	default:
+		return WorldSongs[FMath::Clamp(ChaosImpactSolo::GetWorld(Stage), 1, 6) - 1];
+	}
+}
+
 FString UChaosImpactMusic::GetCurrentTrackName() const
 {
 	const UAudioComponent* Component = IsValid(Jingle) && Jingle->IsPlaying() ? Jingle.Get() : Playing.Get();
-	return IsValid(Component) && Component->Sound ? Component->Sound->GetName() : FString();
+	// (Its intro counts as the song.)
+	return IsValid(Component) && Component->Sound ? Component->Sound->GetName().Replace(TEXT("_Intro"), TEXT("")) : FString();
 }
 
 EChaosImpactBgm UChaosImpactMusic::Decide(UWorld* World, bool& bOutPaused) const
@@ -224,8 +359,18 @@ EChaosImpactBgm UChaosImpactMusic::Decide(UWorld* World, bool& bOutPaused) const
 	{
 		return EChaosImpactBgm::None;
 	}
+	// ソロの残機: GAME OVER is quiet but for its own sound.
+	if (Player->IsSoloGameOver())
+	{
+		return EChaosImpactBgm::None;
+	}
 	const EChaosImpactScreen Screen = Player->GetCurrentScreen();
 	bOutPaused = Screen == EChaosImpactScreen::Pause;
+	// The rules' 試聴 (only while they are open).
+	if (PreviewSong >= 0 && Screen == EChaosImpactScreen::MatchRules)
+	{
+		return EChaosImpactBgm::BattlePreview;
+	}
 	// The title, and the CPUs' match it plays when left alone: quiet.
 	if (Screen == EChaosImpactScreen::Title || Player->IsDemoPlay())
 	{
@@ -233,10 +378,10 @@ EChaosImpactBgm UChaosImpactMusic::Decide(UWorld* World, bool& bOutPaused) const
 	}
 	if (AChaosImpactBossScene::IsEnding(World))
 	{
-		// The final boss's ending: quiet (its own music is to be chosen).
-		return EChaosImpactBgm::None;
+		// The final boss's ending (its end roll and last scene): 暁.
+		return EChaosImpactBgm::Ending;
 	}
-	if (Screen == EChaosImpactScreen::ColourEdit || Screen == EChaosImpactScreen::Gallery)
+	if (Screen == EChaosImpactScreen::ColourEdit || Screen == EChaosImpactScreen::Gallery || Screen == EChaosImpactScreen::MyCharaMaker)
 	{
 		return EChaosImpactBgm::ColourEdit;
 	}
@@ -332,20 +477,52 @@ EChaosImpactBgm UChaosImpactMusic::Decide(UWorld* World, bool& bOutPaused) const
 		// The solo mode's title screen: its own song.
 		return EChaosImpactBgm::SoloTitle;
 	}
+	if (Player->IsSoloWorldMap())
+	{
+		// (2026-11-22) The world map: its own song (and its jingles, PlayJingle).
+		return EChaosImpactBgm::SoloMap;
+	}
 	if (Player->IsSoloMode())
 	{
-		// The final boss's stage: quiet until the fight is on (after the arrival and the talk), then its own song, kept on to
-		// the ending (its after-talk, and a fall that puts the room back, change nothing).
+		const AChaosImpactBossScene* Scene = AChaosImpactBossScene::GetActive(World);
+		// The final boss's stage: quiet in its corridor; from the arrival through the words before the fight 嵐の王のテーマ;
+		// then the fight's own song, kept on to the ending (its after-talk, and a fall that puts the room back, change nothing).
 		for (TActorIterator<AChaosImpactPresidentBoss> It(World); It; ++It)
 		{
 			if (Current == EChaosImpactBgm::FinalBoss || (!It->IsDormant() && !It->IsSceneHeld() && !It->IsBeaten()))
 			{
 				return EChaosImpactBgm::FinalBoss;
 			}
-			// Its stage before the fight (the corridor, the arrival, the talk): quiet.
+			if (Scene && Scene->IsPresident() && !It->IsBeaten())
+			{
+				return EChaosImpactBgm::PresidentTalk;
+			}
+			// Its corridor: quiet.
 			return EChaosImpactBgm::None;
 		}
-		return EChaosImpactBgm::Battle;
+		// STAGE CLEAR!: its jingle, then quiet.
+		if (Player->GetSoloClearedAt() >= 0.0)
+		{
+			return EChaosImpactBgm::SoloClear;
+		}
+		// A 四天王's scenes: its arrival, its talk (before and after), its fight; the moment it is beaten quiet.
+		if (Scene && !Scene->IsPresident())
+		{
+			switch (Scene->GetPart())
+			{
+			case AChaosImpactBossScene::EPart::Arrival:
+				return EChaosImpactBgm::BossEntrance;
+			case AChaosImpactBossScene::EPart::Fight:
+				return EChaosImpactBgm::BossFight;
+			case AChaosImpactBossScene::EPart::Beaten:
+				return EChaosImpactBgm::None;
+			default:
+				return EChaosImpactBgm::BossTalk;
+			}
+		}
+		const FChaosImpactSoloStageInfo* Info = ChaosImpactSolo::FindStage(Player->GetCurrentSoloStage());
+		// A world's minigame; else its world's stage song.
+		return Info && Info->Kind == EChaosImpactSoloStageKind::MiniGame ? EChaosImpactBgm::SoloMiniGame : EChaosImpactBgm::SoloStage;
 	}
 	if (Player->IsTrainingMode() && !Player->IsVersusMatchWorld())
 	{
@@ -381,6 +558,14 @@ bool UChaosImpactMusic::Tick(const float DeltaSeconds)
 		StartAt = 0.0;
 		StartScene(World);
 	}
+	// Solo mode's map: its song again once its jingle is over.
+	if (bResumeAfterJingle && IsValid(Jingle) && !Jingle->IsPlaying() && !IsValid(Playing))
+	{
+		bResumeAfterJingle = false;
+		Jingle->DestroyComponent();
+		Jingle = nullptr;
+		Playing = Start(World, GetSoloSong(World), 1.0f);
+	}
 	// The results: CLAP! once the jingle is over.
 	if (Current == EChaosImpactBgm::Results && IsValid(Jingle) && !Jingle->IsPlaying() && !IsValid(Playing))
 	{
@@ -396,9 +581,19 @@ bool UChaosImpactMusic::Tick(const float DeltaSeconds)
 	SinceCheck = 0.0;
 	bool bNowPaused = false;
 	const EChaosImpactBgm Want = Decide(World, bNowPaused);
+	if (Want != EChaosImpactBgm::BattlePreview)
+	{
+		// (Left the rules: the 試聴 is over.)
+		PreviewSong = INDEX_NONE;
+	}
 	if (Want != Current)
 	{
 		Switch(World, Want);
+	}
+	else if (Current == EChaosImpactBgm::BattlePreview && PreviewSong != PreviewPlaying)
+	{
+		// Another song chosen while listening: over to it.
+		Switch(World, EChaosImpactBgm::BattlePreview);
 	}
 	else if (Current == EChaosImpactBgm::Battle && IsValid(Playing) && FPlatformTime::Seconds() - BattleStartedAt < 6.0)
 	{
@@ -424,19 +619,105 @@ int32 UChaosImpactMusic::GetBattleSongCount()
 
 int32 UChaosImpactMusic::PickNextBattleSong()
 {
+	// (ランダム, 2026-11-26: any of them, but not the one just played.)
 	static int32 Turn = INDEX_NONE;
-	Turn = Turn == INDEX_NONE ? FMath::RandRange(0, GetBattleSongCount() - 1) : (Turn + 1) % GetBattleSongCount();
+	const int32 Count = GetBattleSongCount();
+	int32 Next = FMath::RandRange(0, Count - 1);
+	if (Count > 1 && Next == Turn)
+	{
+		Next = (Next + FMath::RandRange(1, Count - 1)) % Count;
+	}
+	Turn = Next;
 	return Turn;
+}
+
+FString UChaosImpactMusic::GetBattleSongName(const int32 Song)
+{
+	return Song < 0 ? FString(TEXT("ランダム")) : FString(BattleSongNames[Song % GetBattleSongCount()]);
+}
+
+void UChaosImpactMusic::SetBattlePreview(const UObject* WorldContext, const int32 Song)
+{
+	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	if (UChaosImpactMusic* Music = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UChaosImpactMusic>() : nullptr)
+	{
+		Music->PreviewSong = Song < 0 ? INDEX_NONE : Song % GetBattleSongCount();
+		// (At once, not at the next look round.)
+		Music->SinceCheck = 1.0;
+	}
+}
+
+int32 UChaosImpactMusic::GetBattlePreview(const UObject* WorldContext)
+{
+	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	const UChaosImpactMusic* Music = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UChaosImpactMusic>() : nullptr;
+	return Music ? Music->PreviewSong : INDEX_NONE;
+}
+
+USoundBase* UChaosImpactMusic::LoadSong(const FString& Name)
+{
+	if (TObjectPtr<USoundBase>* Known = Loaded.Find(Name))
+	{
+		return *Known;
+	}
+	// (Remembered missing too: an intro most songs do not have is looked for once.)
+	USoundBase* Sound = LoadObject<USoundBase>(nullptr, *(FString(MusicFolder) + Name + TEXT(".") + Name), nullptr, LOAD_Quiet | LOAD_NoWarn);
+	Loaded.Add(Name, Sound);
+	return Sound;
 }
 
 UAudioComponent* UChaosImpactMusic::Start(UWorld* World, const TCHAR* Asset, const float FadeSeconds)
 {
 	const FString Name(Asset);
-	TObjectPtr<USoundBase>& Sound = Loaded.FindOrAdd(Name);
-	if (!Sound)
+	// A song made to loop from a point after its start: its beginning first (the intro), then the loop (HandleIntroPercent).
+	if (USoundBase* IntroSound = LoadSong(Name + TEXT("_Intro")))
 	{
-		Sound = LoadObject<USoundBase>(nullptr, *(FString(MusicFolder) + Name + TEXT(".") + Name));
+		UAudioComponent* Component = UGameplayStatics::CreateSound2D(World, IntroSound, 1.0f, 1.0f, 0.0f, nullptr, true, false);
+		if (Component)
+		{
+			Component->bIsUISound = true;
+			Component->SetVolumeMultiplier(1.0f);
+			Component->OnAudioPlaybackPercent.AddDynamic(this, &UChaosImpactMusic::HandleIntroPercent);
+			Component->FadeIn(FMath::Min(FadeSeconds, 0.05f), GetLevel(Component));
+			Intro = Component;
+			IntroSong = Name;
+			IntroWorld = World;
+			UE_LOG(LogChaosImpact, Log, TEXT("Music: %s (from its intro)"), *Name);
+			return Component;
+		}
 	}
+	return StartLoop(World, Name, FadeSeconds);
+}
+
+void UChaosImpactMusic::HandleIntroPercent(const USoundWave* PlayingSoundWave, const float PlaybackPercent)
+{
+	// The intro wave runs a little past where the loop starts: the loop comes in over that last moment.
+	constexpr float Overlap = 0.08f;
+	constexpr float Crossfade = 0.06f;
+	UAudioComponent* Ending = Intro.Get();
+	if (!Ending || !PlayingSoundWave || IntroSong.IsEmpty() || PlayingSoundWave->Duration <= Overlap
+		|| PlaybackPercent * PlayingSoundWave->Duration < PlayingSoundWave->Duration - Overlap)
+	{
+		return;
+	}
+	const FString Name = IntroSong;
+	IntroSong.Reset();
+	Intro = nullptr;
+	Ending->OnAudioPlaybackPercent.RemoveAll(this);
+	UWorld* World = IntroWorld.Get();
+	if (Playing != Ending || !World)
+	{
+		// (The music changed while it played: no loop to follow.)
+		return;
+	}
+	Playing = StartLoop(World, Name, Crossfade);
+	Ending->FadeOut(Crossfade, 0.0f);
+	Fading.Add(Ending);
+}
+
+UAudioComponent* UChaosImpactMusic::StartLoop(UWorld* World, const FString& Name, const float FadeSeconds)
+{
+	USoundBase* Sound = LoadSong(Name);
 	if (!Sound)
 	{
 		UE_LOG(LogChaosImpact, Warning, TEXT("Music %s is missing"), *Name);
@@ -477,7 +758,10 @@ void UChaosImpactMusic::Switch(UWorld* World, const EChaosImpactBgm Next)
 {
 	UE_LOG(LogChaosImpact, Log, TEXT("Music: scene %d -> %d"), static_cast<int32>(Current), static_cast<int32>(Next));
 	// The old music right out first (quicker into the results' jingle and the loading screen's quiet).
-	const float Out = Next == EChaosImpactBgm::None && IsLoadingShown() ? LoadingOut : Next == EChaosImpactBgm::Results ? 0.3f : ChangeOut;
+	// (Out of the ending slowly: its song does not stop dead with the last scene.)
+	const bool bQuick = Next == EChaosImpactBgm::Results || Next == EChaosImpactBgm::SoloClear;
+	const float Out = Next == EChaosImpactBgm::None && IsLoadingShown() ? LoadingOut : bQuick ? 0.3f
+		: Current == EChaosImpactBgm::Ending ? 2.5f : ChangeOut;
 	bool bWasPlaying = false;
 	for (UAudioComponent* Component : {Playing.Get(), Jingle.Get()})
 	{
@@ -492,6 +776,11 @@ void UChaosImpactMusic::Switch(UWorld* World, const EChaosImpactBgm Next)
 	Jingle = nullptr;
 	Current = Next;
 	StartAt = 0.0;
+	bResumeAfterJingle = false;
+	if (Next != EChaosImpactBgm::SoloMap)
+	{
+		PendingJingle = nullptr;
+	}
 	if (Next == EChaosImpactBgm::None)
 	{
 		return;
@@ -499,7 +788,7 @@ void UChaosImpactMusic::Switch(UWorld* World, const EChaosImpactBgm Next)
 	if (bWasPlaying)
 	{
 		// (The new one only once the old one has gone: never two songs over each other.)
-		StartAt = FPlatformTime::Seconds() + Out + (Next == EChaosImpactBgm::Results ? 0.0f : ChangeGap);
+		StartAt = FPlatformTime::Seconds() + Out + (bQuick ? 0.0f : ChangeGap);
 		return;
 	}
 	StartScene(World);
@@ -512,6 +801,13 @@ void UChaosImpactMusic::StartScene(UWorld* World)
 	case EChaosImpactBgm::Menu:
 		Playing = Start(World, MenuSong, ChangeIn);
 		break;
+	case EChaosImpactBgm::BattlePreview:
+		PreviewPlaying = PreviewSong;
+		if (PreviewSong >= 0)
+		{
+			Playing = Start(World, BattleSongs[PreviewSong % UE_ARRAY_COUNT(BattleSongs)], 0.2f);
+		}
+		break;
 	case EChaosImpactBgm::ColourEdit:
 		Playing = Start(World, ColourSong, ChangeIn);
 		break;
@@ -523,6 +819,38 @@ void UChaosImpactMusic::StartScene(UWorld* World)
 		break;
 	case EChaosImpactBgm::FinalBoss:
 		Playing = Start(World, FinalBossSong, 0.3f);
+		break;
+	case EChaosImpactBgm::SoloMap:
+		// A jingle asked for first (WORLD CLEAR, the next world), the map's song after it.
+		if (PendingJingle)
+		{
+			Jingle = Start(World, PendingJingle, 0.02f);
+			PendingJingle = nullptr;
+			bResumeAfterJingle = IsValid(Jingle);
+			if (bResumeAfterJingle)
+			{
+				break;
+			}
+		}
+		Playing = Start(World, GetSoloSong(World), ChangeIn);
+		break;
+	case EChaosImpactBgm::SoloStage:
+	case EChaosImpactBgm::SoloMiniGame:
+	case EChaosImpactBgm::BossTalk:
+		Playing = Start(World, GetSoloSong(World), ChangeIn);
+		break;
+	case EChaosImpactBgm::BossEntrance:
+	case EChaosImpactBgm::BossFight:
+		Playing = Start(World, GetSoloSong(World), 0.2f);
+		break;
+	case EChaosImpactBgm::PresidentTalk:
+		Playing = Start(World, PresidentTalkSong, 0.8f);
+		break;
+	case EChaosImpactBgm::Ending:
+		Playing = Start(World, EndingSong, 1.5f);
+		break;
+	case EChaosImpactBgm::SoloClear:
+		Jingle = Start(World, StageClearJingle, 0.02f);
 		break;
 	case EChaosImpactBgm::Battle:
 	{

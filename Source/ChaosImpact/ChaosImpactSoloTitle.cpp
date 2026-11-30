@@ -64,6 +64,12 @@ void AChaosImpactSoloTitle::BeginPlay()
 		CameraHome = Camera->GetActorTransform();
 	}
 	ReadFiles();
+	// Back from the ending, the first time: what it opened is announced first.
+	if (ChaosImpactSolo::TakeUnlockNotice())
+	{
+		Notice = 0;
+		NoticeAge = 0.0f;
+	}
 	// Starts on the file last played.
 	Selected = FMath::Clamp(UChaosImpactSoloProgress::GetActiveSlot() - 1, 0, 2);
 	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
@@ -101,9 +107,14 @@ void AChaosImpactSoloTitle::ReadFiles()
 			continue;
 		}
 		const UChaosImpactSoloProgress* Progress = UChaosImpactSoloProgress::LoadSlot(I + 1);
-		File.Cleared = Progress->CountCleared(1) + Progress->CountCleared(2);
+		File.Cleared = 0;
+		for (int32 Map = 1; Map <= ChaosImpactSolo::WorldCount; ++Map)
+		{
+			File.Cleared += Progress->CountCleared(Map);
+		}
 		File.bAllClear = File.Cleared >= File.Total;
 		File.LastPlayed = Progress->LastPlayed;
+		File.Difficulty = Progress->Difficulty;
 		if (const FChaosImpactSoloStageInfo* Info = ChaosImpactSolo::FindStage(Progress->LastNode))
 		{
 			File.Map = Info->Map;
@@ -126,6 +137,17 @@ void AChaosImpactSoloTitle::Tick(const float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	Age += DeltaSeconds;
 	StepAge += DeltaSeconds;
+	if (Notice >= 0)
+	{
+		const float Before = NoticeAge;
+		NoticeAge += DeltaSeconds;
+		// (Each one's fanfare as it comes in, once the screen has come up out of the dark.)
+		const float SoundAt = Notice == 0 ? 1.6f : 0.15f;
+		if (Before < SoundAt && NoticeAge >= SoundAt)
+		{
+			ChaosImpactSfx::Play2D(this, Notice == 0 ? EChaosImpactSfx::WorldClear : EChaosImpactSfx::UiReveal);
+		}
+	}
 	APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	if (!PC)
 	{
@@ -223,7 +245,63 @@ void AChaosImpactSoloTitle::StartFile(const int32 Index)
 		return;
 	}
 	Selected = Index;
+	if (!Files[Index].bExists)
+	{
+		// A new file: its difficulty first (カオス only once the game has been cleared on some file).
+		bExtremeOpen = UChaosImpactSoloProgress::IsExtremeUnlocked();
+		DifficultyPick = ChaosImpactSolo::DifficultyNormal;
+		SetStep(EChaosImpactSoloTitleStep::Difficulty);
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiOpen);
+		return;
+	}
 	LeavingTo = Index + 1;
+	SetStep(EChaosImpactSoloTitleStep::Leaving);
+	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::StageWarp);
+}
+
+void AChaosImpactSoloTitle::NextNotice()
+{
+	if (Notice < 0)
+	{
+		return;
+	}
+	++Notice;
+	NoticeAge = 0.0f;
+	if (Notice > 1)
+	{
+		Notice = -1;
+		StepAge = 0.0f;
+	}
+	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiSelect);
+}
+
+void AChaosImpactSoloTitle::PickDifficulty(const int32 Mode)
+{
+	const int32 Last = bExtremeOpen ? ChaosImpactSolo::DifficultyExtreme : ChaosImpactSolo::DifficultyHard;
+	if (Mode < 0 || Mode > ChaosImpactSolo::DifficultyExtreme)
+	{
+		return;
+	}
+	if (Mode > Last)
+	{
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiDeny);
+		return;
+	}
+	if (Mode != DifficultyPick)
+	{
+		DifficultyPick = Mode;
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiMove);
+	}
+}
+
+void AChaosImpactSoloTitle::ConfirmDifficulty()
+{
+	if (Step != EChaosImpactSoloTitleStep::Difficulty)
+	{
+		return;
+	}
+	UChaosImpactSoloProgress::PendingNewDifficulty = DifficultyPick;
+	LeavingTo = Selected + 1;
 	SetStep(EChaosImpactSoloTitleStep::Leaving);
 	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::StageWarp);
 }
@@ -272,6 +350,11 @@ void AChaosImpactSoloTitle::Back()
 	case EChaosImpactSoloTitleStep::ConfirmErase:
 		AnswerErase(false);
 		break;
+	case EChaosImpactSoloTitleStep::Difficulty:
+		SetStep(EChaosImpactSoloTitleStep::Files);
+		StepAge = 1.0f;
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiBack);
+		break;
 	case EChaosImpactSoloTitleStep::Files:
 		SetStep(EChaosImpactSoloTitleStep::Press);
 		StepAge = 1.0f;
@@ -287,8 +370,99 @@ void AChaosImpactSoloTitle::Back()
 	}
 }
 
+bool AChaosImpactSoloTitle::ReadSecretCommand(APlayerController* PC)
+{
+	if (Step != EChaosImpactSoloTitleStep::Files || StepAge < 0.25f)
+	{
+		CommandStep = 0;
+		return false;
+	}
+	// ↑ ↑ ↓ ↓ ← → ← → B A, on the keys or a pad (its B and A buttons count as B and A).
+	static const TArray<TArray<FKey>> Sequence = {
+		{EKeys::Up, EKeys::Gamepad_DPad_Up}, {EKeys::Up, EKeys::Gamepad_DPad_Up},
+		{EKeys::Down, EKeys::Gamepad_DPad_Down}, {EKeys::Down, EKeys::Gamepad_DPad_Down},
+		{EKeys::Left, EKeys::Gamepad_DPad_Left}, {EKeys::Right, EKeys::Gamepad_DPad_Right},
+		{EKeys::Left, EKeys::Gamepad_DPad_Left}, {EKeys::Right, EKeys::Gamepad_DPad_Right},
+		{EKeys::B, EKeys::Gamepad_FaceButton_Right}, {EKeys::A, EKeys::Gamepad_FaceButton_Bottom}};
+	const auto Hit = [PC](const TArray<FKey>& Keys)
+	{
+		for (const FKey& Key : Keys)
+		{
+			if (PC->WasInputKeyJustPressed(Key))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	if (Hit(Sequence[CommandStep]))
+	{
+		if (CommandStep == 0)
+		{
+			// (The file the cursor was on as it began: the ← → in it move the cursor about.)
+			CommandFile = Selected;
+		}
+		++CommandStep;
+		if (CommandStep == Sequence.Num())
+		{
+			CommandStep = 0;
+			Selected = CommandFile;
+			MakeAllClearFile(CommandFile);
+			return true;
+		}
+		// B and A are the command's own (not back, not start); the arrows still move as ever.
+		return CommandStep >= 9;
+	}
+	// Any other key pressed: start over (a fresh ↑ begins it again).
+	for (const TArray<FKey>& Keys : Sequence)
+	{
+		if (Hit(Keys))
+		{
+			CommandStep = Hit(Sequence[0]) ? 1 : 0;
+			if (CommandStep == 1)
+			{
+				CommandFile = Selected;
+			}
+			break;
+		}
+	}
+	return false;
+}
+
+void AChaosImpactSoloTitle::MakeAllClearFile(const int32 Index)
+{
+	if (Index < 0 || Index > 2)
+	{
+		return;
+	}
+	// Every stage cleared and every place shown, standing at the last one (the White Ball House).
+	UChaosImpactSoloProgress* Progress = UChaosImpactSoloProgress::LoadSlot(Index + 1);
+	Progress->Cleared.Reset();
+	Progress->Shown.Reset();
+	for (const FChaosImpactSoloStageInfo& Info : ChaosImpactSolo::GetStages())
+	{
+		if (Info.Kind != EChaosImpactSoloStageKind::Gate)
+		{
+			Progress->MarkCleared(Info.Number);
+		}
+		Progress->Shown.AddUnique(Info.Number);
+	}
+	Progress->LastNode = ChaosImpactSolo::StageCount;
+	const int32 Was = UChaosImpactSoloProgress::GetActiveSlot();
+	UChaosImpactSoloProgress::SetActiveSlot(Index + 1);
+	Progress->Save();
+	UChaosImpactSoloProgress::SetActiveSlot(Was);
+	ReadFiles();
+	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::SoloClear);
+	UE_LOG(LogTemp, Display, TEXT("Solo title: file %d made all clear (secret command)"), Index + 1);
+}
+
 void AChaosImpactSoloTitle::UpdateInput(APlayerController* PC, const float DeltaSeconds)
 {
+	if (ReadSecretCommand(PC))
+	{
+		return;
+	}
 	const auto Pressed = [PC](std::initializer_list<FKey> Keys)
 	{
 		for (const FKey& Key : Keys)
@@ -378,6 +552,14 @@ void AChaosImpactSoloTitle::UpdateInput(APlayerController* PC, const float Delta
 		return;
 	}
 
+	if (Notice >= 0)
+	{
+		if (NoticeAge > (Notice == 0 ? 2.4f : 1.0f) && (bConfirm || bClick || bBack))
+		{
+			NextNotice();
+		}
+		return;
+	}
 	switch (Step)
 	{
 	case EChaosImpactSoloTitleStep::Press:
@@ -426,6 +608,49 @@ void AChaosImpactSoloTitle::UpdateInput(APlayerController* PC, const float Delta
 			Back();
 		}
 		break;
+	case EChaosImpactSoloTitleStep::Difficulty:
+	{
+		if (StepAge < 0.2f)
+		{
+			break;
+		}
+		int32 OverMode = INDEX_NONE;
+		for (int32 Mode = 0; Mode < 4; ++Mode)
+		{
+			if (UChaosImpactSoloTitleWidget::DifficultyRect(Viewport, Mode).IsInside(Mouse))
+			{
+				OverMode = Mode;
+			}
+		}
+		if (bMouseMoved && OverMode != INDEX_NONE && OverMode <= (bExtremeOpen ? 3 : 2))
+		{
+			PickDifficulty(OverMode);
+		}
+		if (Direction != 0)
+		{
+			PickDifficulty(FMath::Clamp(DifficultyPick + Direction, 0, bExtremeOpen ? 3 : 2));
+		}
+		else if (bClick && OverMode != INDEX_NONE)
+		{
+			if (OverMode == DifficultyPick)
+			{
+				ConfirmDifficulty();
+			}
+			else
+			{
+				PickDifficulty(OverMode);
+			}
+		}
+		else if (bConfirm)
+		{
+			ConfirmDifficulty();
+		}
+		else if (bBack)
+		{
+			Back();
+		}
+		break;
+	}
 	case EChaosImpactSoloTitleStep::ConfirmErase:
 	{
 		if (StepAge < 0.2f)

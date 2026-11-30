@@ -29,6 +29,8 @@ public:
 	bool HandleAnalog(const FAnalogInputEvent& Event);
 	bool HandleClick(const FVector2D& DesignPoint);
 	void HandleMouseMove(const FVector2D& DesignPoint);
+	/** The wheel: the list up and down (the chosen lesson kept on it). */
+	void HandleWheel(float Delta);
 
 	// For tests and the screen's own input.
 	void SetTab(int32 Tab);
@@ -57,6 +59,8 @@ private:
 	bool bOpen = false;
 	int32 Tab = 0;
 	int32 Selected = 0;
+	/** (2026-11-26) The first row shown: moved only to keep the chosen lesson on the list, or by the wheel. */
+	mutable int32 ScrollTop = 0;
 	double OpenedAt = 0.0;
 	double MovedAt = 0.0;
 	double StickAt = 0.0;

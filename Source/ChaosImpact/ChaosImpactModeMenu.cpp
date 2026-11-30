@@ -1,6 +1,10 @@
 #include "ChaosImpactModeMenu.h"
 
+#include "ChaosImpactCharacterRoster.h"
+#include "ChaosImpactCollectionPaint.h"
 #include "ChaosImpactPaint.h"
+#include "ChaosImpactProfileCard.h"
+#include "ChaosImpactRecords.h"
 #include "Layout/Geometry.h"
 #include "Rendering/DrawElements.h"
 
@@ -40,11 +44,121 @@ namespace
 		P.Disc(Feet + FVector2D(0.0, -Size * 1.05f), Size * 0.27f, Color);
 	}
 
+	/** How far each tile's sign reaches round its point, in Units: X left, Y right, Z up, W down (fitting it into a narrow tile). */
+	FVector4f EmblemReach(const FString& Kind)
+	{
+		if (Kind == TEXT("mastery")) { return FVector4f(-1.0f, 1.55f, -0.32f, 0.32f); }
+		if (Kind == TEXT("myroom")) { return FVector4f(-1.0f, 1.0f, -0.8f, 0.65f); }
+		if (Kind == TEXT("movie")) { return FVector4f(-0.75f, 0.75f, -0.5f, 0.82f); }
+		if (Kind == TEXT("shop")) { return FVector4f(-0.55f, 0.82f, -0.62f, 0.62f); }
+		if (Kind == TEXT("trophy")) { return FVector4f(-0.72f, 0.72f, -0.72f, 0.72f); }
+		if (Kind == TEXT("dex")) { return FVector4f(-0.35f, 0.9f, -0.76f, 0.48f); }
+		if (Kind == TEXT("profile")) { return FVector4f(-0.48f, 1.28f, -0.03f, 0.87f); }
+		if (Kind == TEXT("colour")) { return FVector4f(-0.82f, 0.82f, -0.82f, 0.82f); }
+		if (Kind == TEXT("mychara")) { return FVector4f(-1.02f, 1.02f, -1.02f, 1.02f); }
+		return FVector4f(-1.05f, 1.05f, -1.05f, 1.05f);
+	}
+
 	/** Each tile's own moving sign (B: how chosen; brighter and livelier once it is). */
-	void Emblem(const FPainter& Icon, const FString& Kind, const FVector2D& At, const float Unit, const FLinearColor& Mark, const float B,
+	void Emblem(const FPainter& InIcon, const FString& Kind, const FVector2D& At, const float Unit, const FLinearColor& Mark, const float B,
 		const float Time)
 	{
+		// (Pictures drawn in full colour — cards, faces, medals, coins — are as faint as the other signs on a narrow tile.)
+		const bool bPicture = Kind == TEXT("profile") || Kind == TEXT("dex") || Kind == TEXT("trophy") || Kind == TEXT("shop") || Kind == TEXT("mastery");
+		const FPainter Icon{InIcon.Geometry, InIcon.Elements, InIcon.Layer, InIcon.Alpha * (bPicture ? FMath::Clamp(Mark.A * 1.5f, 0.3f, 1.0f) : 1.0f)};
 		const float Live = 0.35f + 0.65f * B;
+		// (2026-11-25) The new tiles: アドベンチャー and 練習 wear ソロ's and トレーニング's signs; マイルーム and its rooms their own.
+		if (Kind == TEXT("adventure") || Kind == TEXT("practice"))
+		{
+			Emblem(Icon, Kind == TEXT("adventure") ? FString(TEXT("solo")) : FString(TEXT("training")), At, Unit, Mark, B, Time);
+			return;
+		}
+		if (Kind == TEXT("myroom") || Kind == TEXT("mastery"))
+		{
+			// Stars: three rising (マイルーム), or a row of them (熟練度).
+			if (Kind == TEXT("mastery"))
+			{
+				ChaosImpactCollectionPaint::PaintMasteryStars(Icon, At + FVector2D(-Unit * 1.0f, 0.0f), Unit * 0.5f, 6 + FMath::FloorToInt(Time * 0.7f) % 5, Time);
+				return;
+			}
+			// As faint as the other tiles' signs when the tile is small (Mark's alpha says how), never over the words.
+			const FPainter Soft{Icon.Geometry, Icon.Elements, Icon.Layer, Icon.Alpha * FMath::Clamp(Mark.A * 1.5f, 0.3f, 1.0f)};
+			ChaosImpactCollectionPaint::PaintStar(Soft, At + FVector2D(-Unit * 0.6f, Unit * 0.25f), Unit * 0.36f, 1, Time, 0.0f);
+			ChaosImpactCollectionPaint::PaintStar(HudAbove(Soft, 4), At + FVector2D(Unit * 0.6f, Unit * 0.25f), Unit * 0.36f, 2, Time, 1.0f);
+			ChaosImpactCollectionPaint::PaintStar(HudAbove(Soft, 8), At + FVector2D(0.0, -Unit * 0.25f), Unit * (0.5f + 0.04f * FMath::Sin(Time * 3.0f) * B), 3, Time, 2.0f);
+			return;
+		}
+		if (Kind == TEXT("movie"))
+		{
+			// A clapperboard, its top clapping now and then.
+			const FVector2D Base = At + FVector2D(-Unit * 0.7f, -Unit * 0.15f);
+			const float Clap = FMath::Clamp(FMath::Sin(Time * 2.5f) * 1.5f, 0.0f, 1.0f) * 0.35f;
+			HudPoly(Icon, {Base, Base + FVector2D(Unit * 1.4f, 0.0), Base + FVector2D(Unit * 1.4f, Unit * 0.95f), Base + FVector2D(0.0, Unit * 0.95f)},
+				SolidFill(FLinearColor(0.08f, 0.08f, 0.12f, Mark.A)), 1);
+			for (int32 Stripe = 0; Stripe < 4; ++Stripe)
+			{
+				const FVector2D S0 = Base + FVector2D(Unit * (0.05f + Stripe * 0.35f), -Unit * 0.02f);
+				const FVector2D Up(-FMath::Sin(Clap) * Unit * 0.3f, -FMath::Cos(Clap) * Unit * 0.3f);
+				HudPoly(HudAbove(Icon, 1), {S0, S0 + FVector2D(Unit * 0.2f, 0.0), S0 + FVector2D(Unit * 0.2f, 0.0) + Up, S0 + Up},
+					SolidFill(WithAlpha(Stripe % 2 == 0 ? Paper : FLinearColor(0.75f, 0.45f, 1.0f, 1.0f), Mark.A)), 1);
+			}
+			HudPoly(HudAbove(Icon, 2), {Base + FVector2D(Unit * 0.55f, Unit * 0.25f), Base + FVector2D(Unit * 0.95f, Unit * 0.48f), Base + FVector2D(Unit * 0.55f, Unit * 0.71f)},
+				SolidFill(WithAlpha(Paper, Mark.A)), 1);
+			return;
+		}
+		if (Kind == TEXT("shop"))
+		{
+			// A stack of coins, the top one turning.
+			for (int32 Coin = 0; Coin < 4; ++Coin)
+			{
+				const FVector2D C = At + FVector2D(-Unit * 0.1f, Unit * (0.45f - Coin * 0.16f));
+				TArray<FVector2D> Rim;
+				for (int32 Side = 0; Side < 20; ++Side)
+				{
+					const float A = UE_TWO_PI * Side / 20.0f;
+					Rim.Add(C + FVector2D(FMath::Cos(A) * Unit * 0.42f, FMath::Sin(A) * Unit * 0.14f));
+				}
+				HudPoly(HudAbove(Icon, Coin), Rim, FHudFill{FLinearColor(1.0f, 0.92f, 0.55f), FLinearColor(1.0f, 0.74f, 0.16f), FLinearColor(0.62f, 0.34f, 0.04f)}, 1);
+			}
+			const float Turn = FMath::Abs(FMath::Cos(Time * 2.2f));
+			const FVector2D Top = At + FVector2D(Unit * 0.45f, -Unit * 0.25f);
+			TArray<FVector2D> Face;
+			for (int32 Side = 0; Side < 20; ++Side)
+			{
+				const float A = UE_TWO_PI * Side / 20.0f;
+				Face.Add(Top + FVector2D(FMath::Cos(A) * Unit * 0.34f * FMath::Max(0.12f, Turn), FMath::Sin(A) * Unit * 0.34f));
+			}
+			HudPoly(HudAbove(Icon, 6), Face, FHudFill{FLinearColor(1.0f, 0.95f, 0.6f), FLinearColor(1.0f, 0.78f, 0.2f), FLinearColor(0.7f, 0.4f, 0.05f)}, 1);
+			return;
+		}
+		if (Kind == TEXT("trophy"))
+		{
+			ChaosImpactProfileCard::PaintMedal(Icon, At, Unit * 0.62f, 2, true, Time);
+			return;
+		}
+		if (Kind == TEXT("dex"))
+		{
+			// Four faces, the last one still to be met.
+			for (int32 Face = 0; Face < 4; ++Face)
+			{
+				ChaosImpactCollectionPaint::FIcon One;
+				One.Index = Face == 0 ? ChaosImpactRoster::SmileyIndex : Face == 1 ? ChaosImpactRoster::SimaeIndex : Face == 2 ? ChaosImpactRoster::RoboIndex
+					: ChaosImpactRoster::PresidentIndex;
+				// (Kept to the tile's right, clear of its words.)
+				const float U = Unit * 0.82f;
+				const FVector2D Min = At + FVector2D((Face % 2 - 1) * U * 0.76f + Unit * 0.3f, (Face / 2 - 1) * U * 0.76f - Unit * 0.12f);
+				ChaosImpactCollectionPaint::PaintIcon(Icon, FBox2D(Min, Min + FVector2D(U * 0.7f, U * 0.7f)), One, Time, Face == 3);
+			}
+			return;
+		}
+		if (Kind == TEXT("profile"))
+		{
+			// A small card low on the right (the tile's long name stays clear).
+			const FVector2D Mid = At + FVector2D(Unit * 0.4f, Unit * 0.42f);
+			ChaosImpactProfileCard::Paint(Icon, FBox2D(Mid - FVector2D(Unit * 0.86f, Unit * 0.43f), Mid + FVector2D(Unit * 0.86f, Unit * 0.43f)),
+				ChaosImpactProfileCard::MakeOwn(FString()), Time);
+			return;
+		}
 		if (Kind == TEXT("solo"))
 		{
 			// The route through the stages: stops joined by a path, the one reached pulsing, a flag at the end.
@@ -159,6 +273,22 @@ namespace
 			}
 			Icon.Disc(At, Unit * 0.2f, WithAlpha(Paper, Mark.A));
 		}
+		else if (Kind == TEXT("mychara"))
+		{
+			// A face being made: its eyes and mouth trying one shape after another, a sparkle going round it.
+			Icon.Ring(At, Unit * 0.62f, Mark, 5.0f);
+			const int32 Look = static_cast<int32>(FMath::Fmod(Time * 0.8f * Live, 3.0f));
+			for (int32 Side = -1; Side <= 1; Side += 2)
+			{
+				const FVector2D Eye = At + FVector2D(Side * Unit * 0.22f, -Unit * 0.1f);
+				if (Look == 0) { Icon.Disc(Eye, Unit * 0.09f, WithAlpha(Paper, Mark.A)); }
+				else if (Look == 1) { Icon.Box(Eye.X - Unit * 0.09f, Eye.Y - Unit * 0.09f, Unit * 0.18f, Unit * 0.18f, WithAlpha(Paper, Mark.A)); }
+				else { Icon.Line(Eye + FVector2D(-Unit * 0.1f, 0.0), Eye + FVector2D(Unit * 0.1f, 0.0), WithAlpha(Paper, Mark.A), 4.0f); }
+			}
+			Icon.Arc(At + FVector2D(0.0, Unit * 0.08f), Unit * 0.24f, 30.0f, 150.0f, WithAlpha(Paper, Mark.A), 4.0f);
+			const float Angle = Time * 1.4f * Live;
+			Icon.Disc(At + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Unit * 0.9f, Unit * 0.1f, WithAlpha(Gold, Mark.A));
+		}
 		else if (Kind == TEXT("settings"))
 		{
 			// Three sliders, their knobs gliding.
@@ -249,11 +379,20 @@ FString ChaosImpactModeMenu::Tagline(const FString& Kind)
 		if (Kind == TEXT("cpuvs")) return TEXT("キャラ・ステージ・ルールを決めて対戦");
 		if (Kind == TEXT("watch")) return TEXT("CPUどうしの対戦を見る");
 	}
-	return Kind == TEXT("solo") ? TEXT("ひとりで挑むストーリー")
+	return Kind == TEXT("solo") || Kind == TEXT("adventure") ? TEXT("ひとりで挑むストーリー")
+		: Kind == TEXT("practice") ? TEXT("トレーニング・訓練場")
+		: Kind == TEXT("movie") ? TEXT("アドベンチャーの演出")
+		: Kind == TEXT("shop") ? TEXT("コインで背景・称号")
+		: Kind == TEXT("myroom") ? TEXT("実績・図鑑・熟練度・カスタマイズ")
+		: Kind == TEXT("profile") ? TEXT("オンラインで見せる自分のカード")
+		: Kind == TEXT("trophy") ? TEXT("集めた実績")
+		: Kind == TEXT("dex") ? TEXT("キャラとボールの図鑑")
+		: Kind == TEXT("mastery") ? TEXT("キャラごとの★")
 		: Kind == TEXT("vs") ? TEXT("みんなで対戦")
 		: Kind == TEXT("dojo") ? TEXT("ルールと操作をレッスンで")
 		: Kind == TEXT("training") ? TEXT("自由に練習")
 		: Kind == TEXT("colour") ? TEXT("キャラの色をつくる")
+		: Kind == TEXT("mychara") ? TEXT("自分だけのキャラ")
 		: Kind == TEXT("settings") ? TEXT("操作・画面・音")
 		: Kind == TEXT("local") ? TEXT("この1台でいっしょに")
 		: Kind == TEXT("online") ? TEXT("インターネットで対戦")
@@ -272,14 +411,25 @@ FString ChaosImpactModeMenu::Detail(const FString& Kind)
 		if (Kind == TEXT("watch")) return TEXT("CPUどうしの試合を、好きな選手を追いかけて観戦する");
 		if (Kind == TEXT("localback")) return TEXT("VSモードにもどる");
 	}
-	return Kind == TEXT("solo") ? TEXT("デットボール合衆国のステージを、ひとつずつ攻略していく1人用モード")
+	return Kind == TEXT("solo") || Kind == TEXT("adventure") ? TEXT("デットボール合衆国のステージを、ひとつずつ攻略していく1人用モード")
+		: Kind == TEXT("practice") ? TEXT("トレーニングで自由に練習、訓練場でルールと操作をレッスンで覚える")
+		: Kind == TEXT("movie") ? TEXT("アドベンチャーで見たオープニングや登場シーンを、もう一度見られる")
+		: Kind == TEXT("shop") ? TEXT("対戦・アドベンチャー・実績でたまったコインで、カードの背景や称号を買える")
+		: Kind == TEXT("myroom") ? TEXT("プロフィールカード・実績・図鑑・熟練度、カラーエディットとキャラクリエイトはここから")
+		: Kind == TEXT("profile") ? TEXT("アイコン・称号・飾る実績・背景を選んで、オンラインで見せるカードをつくる")
+		: Kind == TEXT("trophy") ? TEXT("遊ぶほど集まる実績。キャラやボールを使った回数、勝利、アドベンチャーなど")
+		: Kind == TEXT("dex") ? TEXT("出会ったキャラと使ったボールが登録される図鑑")
+		: Kind == TEXT("mastery") ? TEXT("キャラごとの熟練度。試合・KO・勝利で上がり、★と枠が解放される")
+		: Kind == TEXT("settingsbar") ? TEXT("操作タイプやキー、画面、音量などを変える")
 		: Kind == TEXT("vs") ? TEXT("ローカル・通信・トーナメントから選んで対戦する")
 		: Kind == TEXT("dojo") ? TEXT("基本から応用、ボール、対戦ルール、チャレンジまで。動画つきのレッスンで覚える")
 		: Kind == TEXT("training") ? TEXT("CPUやマトを置いて、好きなだけ練習できる")
 		: Kind == TEXT("colour") ? TEXT("キャラクターのカスタムカラーをつくって保存する")
+		: Kind == TEXT("mychara") ? TEXT("パーツと色で自分だけのキャラをつくる")
 		: Kind == TEXT("settings") ? TEXT("操作タイプやキー、画面、音量などを変える")
 		: Kind == TEXT("back") ? TEXT("タイトル画面にもどる")
 		: Kind == TEXT("quit") ? TEXT("ゲームを終了する")
+		: Kind == TEXT("phone") ? TEXT("スマホをこのPCのコントローラーにする。同じWi-FiでQRコードを読み取るだけ")
 		: Kind == TEXT("quitarmed") ? TEXT("もう一度決定すると、ゲームを終了します")
 		: Kind == TEXT("local") ? TEXT("1台で最大4人まで。CPUを入れて対戦もできる")
 		: Kind == TEXT("online") ? TEXT("ランダムマッチ・合言葉マッチ・トーナメント・戦績")
@@ -290,12 +440,14 @@ FString ChaosImpactModeMenu::Detail(const FString& Kind)
 void ChaosImpactModeMenu::PaintTile(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer, const FTile& Tile,
 	const float Blend, const bool bPressed, const float Alpha, const float Time)
 {
-	const float W = static_cast<float>(Tile.Rect.Right - Tile.Rect.Left);
-	const float H = static_cast<float>(Tile.Rect.Bottom - Tile.Rect.Top);
+	// (Rounded, 2026-11-26: sliding in, a 240 tall tile measured 239.9999 on some frames, and its words jumped between the
+	// big tile's sizes and the small one's: the user saw them shake as マイルーム opened.)
+	const float W = FMath::RoundToFloat(static_cast<float>(Tile.Rect.Right - Tile.Rect.Left));
+	const float H = FMath::RoundToFloat(static_cast<float>(Tile.Rect.Bottom - Tile.Rect.Top));
 	const float B = EaseOut(Blend);
 	const FLinearColor Accent = Tile.Accent;
 	const bool bBack = Tile.Kind == TEXT("back") || Tile.Kind == TEXT("vsback") || Tile.Kind == TEXT("localback") || Tile.Kind == TEXT("quit")
-		|| Tile.Kind == TEXT("quitarmed");
+		|| Tile.Kind == TEXT("quitarmed") || Tile.Kind == TEXT("phone") || Tile.Kind == TEXT("settingsbar");
 
 	// A way back: a slim leaning bar with an arrow, filling white once chosen.
 	if (bBack)
@@ -310,7 +462,24 @@ void ChaosImpactModeMenu::PaintTile(const FGeometry& Design, FSlateWindowElement
 		const FLinearColor Ink2 = FMath::Lerp(Paper, Ink, B);
 		const FVector2D Arrow(34.0f, H * 0.5f);
 		const FPainter Top = HudAbove(P, 3);
-		if (Tile.Kind.StartsWith(TEXT("quit")))
+		if (Tile.Kind == TEXT("phone"))
+		{
+			// スマホをつなぐ: a phone (its body, its screen's top and bottom lines).
+			Top.Outline(static_cast<float>(Arrow.X) - 9.0f, static_cast<float>(Arrow.Y) - 15.0f, 18.0f, 30.0f, Ink2, 3.0f);
+			Top.Box(static_cast<float>(Arrow.X) - 4.0f, static_cast<float>(Arrow.Y) + 9.0f, 8.0f, 2.5f, Ink2);
+		}
+		else if (Tile.Kind == TEXT("settingsbar"))
+		{
+			// 設定: a gear (a ring and its teeth).
+			Top.Ring(Arrow, 8.0f, Ink2, 3.5f, 20);
+			for (int32 Tooth = 0; Tooth < 8; ++Tooth)
+			{
+				const float Angle = UE_TWO_PI * Tooth / 8.0f + Time * 0.6f * B;
+				const FVector2D Way(FMath::Cos(Angle), FMath::Sin(Angle));
+				Top.Line(Arrow + Way * 9.0f, Arrow + Way * 14.0f, Ink2, 4.0f);
+			}
+		}
+		else if (Tile.Kind.StartsWith(TEXT("quit")))
 		{
 			// ゲーム終了: a cross (red once pressed and asking again).
 			const FLinearColor Cross = Tile.Kind == TEXT("quitarmed") ? FLinearColor(0.95f, 0.25f, 0.2f, 1.0f) : Ink2;
@@ -332,7 +501,8 @@ void ChaosImpactModeMenu::PaintTile(const FGeometry& Design, FSlateWindowElement
 		(1.0f + 0.02f * B) * (bPressed ? 0.97f : 1.0f));
 	const FPainter P{Card, Elements, Layer, Alpha * (Tile.bDisabled ? 0.5f : 1.0f)};
 	const FPainter Up = HudAbove(P, 1);
-	const FPainter Top = HudAbove(P, 4);
+	// (The words over every picture: a card or a face is drawn many layers deep.)
+	const FPainter Top = HudAbove(P, 80);
 	const bool bBig = H >= 240.0f;
 
 	// Its glow once chosen, its shadow, its body: the accent deep at the top fading to night.
@@ -379,11 +549,63 @@ void ChaosImpactModeMenu::PaintTile(const FGeometry& Design, FSlateWindowElement
 	// The emblem: in the middle of a tall tile, toward the right of a wide one, low on the right (and fainter) on a narrow one.
 	const bool bTall = H >= 400.0f;
 	const bool bNarrow = !bTall && W < 440.0f;
-	const float Unit = bTall ? FMath::Min(W * 0.24f, 130.0f) : FMath::Min(H * (bBig ? 0.3f : 0.36f), bBig ? 104.0f : 78.0f);
-	const FVector2D At = bTall ? FVector2D(W * 0.5f, H * 0.56f)
-		: bNarrow ? FVector2D(W - Unit * 1.1f, H * 0.6f) : FVector2D(W - Unit * 1.35f, bBig ? H * 0.45f : H * 0.5f);
+	float Unit = bTall ? FMath::Min(W * 0.24f, 130.0f) : FMath::Min(H * (bBig ? 0.3f : 0.36f), bBig ? 104.0f : 78.0f);
+	FVector2D At = bTall ? FVector2D(W * 0.5f, H * 0.56f)
+		: bNarrow ? FVector2D(W - Unit * 1.0f, H * 0.66f) : FVector2D(W - Unit * 1.35f, bBig ? H * 0.45f : H * 0.5f);
+	const FString Line = Tagline(Tile.Kind);
+	const float LineSize = !Line.IsEmpty() && H >= 150.0f ? HudFit(Line, bBig ? 20.0f : 17.0f, W - 60.0f, TEXT("Bold")) : 0.0f;
+	if (bNarrow)
+	{
+		// (2026-11-26, the user: pictures ran off the tile and over its words.) On a narrow tile the picture is fitted into the
+		// right part, inside the tile and above the tagline: each sign's reach (in Units round At) scaled to that box.
+		// Clear of its name too: under the name, or beside it, whichever leaves the picture bigger.
+		const FVector4f Reach = EmblemReach(Tile.Kind);
+		const float SpanX = Reach.Y - Reach.X, SpanY = Reach.W - Reach.Z;
+		const float Right = W - 24.0f;
+		const float Lower = (LineSize > 0.0f ? H - 22.0f - LineSize * 1.6f : H - 14.0f) - 6.0f;
+		const float BigS = HudFit(Tile.Big, bBig ? 56.0f : 40.0f, W - 60.0f, TEXT("BlackItalic"));
+		const float NameS = HudFit(Tile.Name, bBig ? 34.0f : 26.0f, W - 60.0f);
+		const float NameTop = (bBig ? 34.0f : 24.0f) + BigS * 1.25f;
+		const float NameBottom = NameTop + NameS * 1.3f;
+		const float NameRight = 34.0f + HudMeasure(Tile.Name, NameS);
+		struct FBoxTry { float Left, Upper; };
+		const FBoxTry Tries[] = {{W * 0.5f, NameBottom + 4.0f}, {FMath::Max(W * 0.5f, NameRight + 12.0f), NameTop - 4.0f}};
+		float BestUnit = -1.0f;
+		FVector2D BestAt = At;
+		for (const FBoxTry& Try : Tries)
+		{
+			const float BoxW = Right - Try.Left, BoxH = Lower - Try.Upper;
+			if (BoxW <= 0.0f || BoxH <= 0.0f)
+			{
+				continue;
+			}
+			const float Fitted = FMath::Min(Unit, FMath::Min(BoxW / SpanX, BoxH / SpanY));
+			if (Fitted > BestUnit)
+			{
+				BestUnit = Fitted;
+				BestAt = FVector2D((Try.Left + Right) * 0.5f - Fitted * (Reach.X + Reach.Y) * 0.5f, (Try.Upper + Lower) * 0.5f - Fitted * (Reach.Z + Reach.W) * 0.5f);
+			}
+		}
+		if (BestUnit < Unit * 0.4f)
+		{
+			// (No room clear of the words: in the right half above the tagline, behind them.)
+			const float Left = W * 0.5f, Upper = H * 0.34f;
+			BestUnit = FMath::Min(Unit, FMath::Min((Right - Left) / SpanX, (Lower - Upper) / SpanY));
+			BestAt = FVector2D((Left + Right) * 0.5f - BestUnit * (Reach.X + Reach.Y) * 0.5f, (Upper + Lower) * 0.5f - BestUnit * (Reach.Z + Reach.W) * 0.5f);
+		}
+		Unit = FMath::Max(8.0f, BestUnit);
+		At = BestAt;
+	}
 	const FLinearColor Mark = WithAlpha(FMath::Lerp(Accent, Paper, 0.35f), bNarrow ? 0.14f + 0.36f * B : 0.4f + 0.55f * B);
 	Emblem(HudAbove(P, 3), Tile.Kind, At, Unit, Mark, B, Time);
+	// (2026-11-25) NEW on マイルーム and 実績 while there are 実績 not looked at yet.
+	if ((Tile.Kind == TEXT("myroom") || Tile.Kind == TEXT("trophy")) && ChaosImpactRecords::CountUnseen() > 0)
+	{
+		const FVector2D Badge(W - 34.0f, 30.0f);
+		const float Pop = 1.0f + 0.08f * FMath::Sin(Time * 4.0f);
+		HudAbove(P, 90).Disc(Badge, 22.0f * Pop, Fire);
+		HudAbove(P, 91).Text(TEXT("NEW"), static_cast<float>(Badge.X), static_cast<float>(Badge.Y) - 10.0f, 14.0f, Paper, ETextAlign::Center, TEXT("Black"));
+	}
 
 	// Its name: big in English, then in Japanese, then its tagline at the foot.
 	const float TextW = bNarrow || bTall ? W - 60.0f : W - Unit * 2.7f - 30.0f;
@@ -392,10 +614,8 @@ void ChaosImpactModeMenu::PaintTile(const FGeometry& Design, FSlateWindowElement
 		TEXT("BlackItalic"), 3.0f);
 	const float NameSize = HudFit(Tile.Name, bBig ? 34.0f : 26.0f, TextW);
 	Top.Text(Tile.Name, 34.0f, (bBig ? 34.0f : 24.0f) + BigSize * 1.25f, NameSize, Paper, ETextAlign::Left, TEXT("Black"));
-	const FString Line = Tagline(Tile.Kind);
-	if (!Line.IsEmpty() && H >= 150.0f)
+	if (LineSize > 0.0f)
 	{
-		const float LineSize = HudFit(Line, bBig ? 20.0f : 17.0f, W - 60.0f, TEXT("Bold"));
 		Top.Text(Line, 35.0f, H - 22.0f - LineSize * 1.6f, LineSize, WithAlpha(Paper, 0.6f + 0.35f * B), ETextAlign::Left, TEXT("Bold"));
 	}
 	// Chosen: a white frame breathing round it.
@@ -438,6 +658,17 @@ void ChaosImpactModeMenu::PaintInfoBar(const FGeometry& Design, FSlateWindowElem
 		const FString Line = Detail(Tile.Kind);
 		const float LineSize = HudFit(Line, 16.0f, W - NameW - 90.0f, TEXT("Bold"));
 		Words.Text(Line, 32.0f + NameW + 22.0f, (H - LineSize * 1.38f) * 0.5f, LineSize, WithAlpha(Paper, 0.72f), ETextAlign::Left, TEXT("Bold"));
+		return;
+	}
+	if (W < 700.0f)
+	{
+		// (2026-11-25) A short bar beside the bottom buttons: the name over what it is, no keys (the hints show those).
+		const FPainter Words = HudAbove(P, 2);
+		const float NameSize = HudFit(Tile.Name, 21.0f, W - 56.0f);
+		Words.Text(Tile.Name, 28.0f, 7.0f, NameSize, Paper, ETextAlign::Left, TEXT("Black"));
+		const FString Line = Detail(Tile.Kind);
+		const float LineSize = HudFit(Line, 14.0f, W - 56.0f, TEXT("Bold"));
+		Words.Text(Line, 28.0f, H - 9.0f - LineSize * 1.38f, LineSize, WithAlpha(Paper, 0.75f), ETextAlign::Left, TEXT("Bold"));
 		return;
 	}
 	const float KeySize = 15.0f;

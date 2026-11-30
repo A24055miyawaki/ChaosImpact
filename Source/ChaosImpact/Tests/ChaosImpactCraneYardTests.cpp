@@ -23,7 +23,7 @@ namespace
 	bool CheckLayout(FAutomationTestBase& Test)
 	{
 		const TArray<AChaosImpactCraneYardStage::FPlatform>& Platforms = AChaosImpactCraneYardStage::GetPlatforms();
-		Test.TestTrue(TEXT("A long course (30 stacks or more)"), Platforms.Num() >= 30);
+		Test.TestTrue(TEXT("The short course (2026-11-24): 15 to 20 stacks"), Platforms.Num() >= 15 && Platforms.Num() <= 20);
 		Test.TestTrue(TEXT("Enemies along it"), AChaosImpactCraneYardStage::GetSnipers().Num() >= 10);
 		for (int32 Index = 1; Index < Platforms.Num(); ++Index)
 		{
@@ -101,12 +101,14 @@ namespace
 				const FVector Way = (Post - Feet).GetSafeNormal2D();
 				Player->SetActorRotation(Way.Rotation());
 				const FVector Hand = Player->GetActorLocation() + Way * 90.0f + FVector(0.0f, 0.0f, 55.0f);
-				AChaosImpactHook* Anchor = AChaosImpactHook::Release(World, Hand, Way, Player, true);
+				// (Every other hop thrown 6 degrees wide of the post: the post still takes it.)
+				const FVector Thrown = Hop % 2 ? Way.RotateAngleAxis(Hop % 4 == 1 ? 6.0f : -6.0f, FVector::UpVector) : Way;
+				AChaosImpactHook* Anchor = AChaosImpactHook::Release(World, Hand, Thrown, Player, true);
 				// (What the player's own throw does: the anchor is theirs to ride.)
 				Player->ShowOwnHook(Anchor);
 				Test->TestTrue(FString::Printf(TEXT("Hop %d: the anchor takes hold on the next stack"), Hop + 1),
 					Anchor && Stage->IsOverPlatform(Hop + 1, Anchor->GetZipTarget(), 30.0f));
-				if (Hop == 3 || Hop == 14 || Hop == 19 || Hop == 28)
+				if (Hop == 1 || Hop == 5 || Hop == 9 || Hop == 13)
 				{
 					Shot(FString::Printf(TEXT("hop_%02d.png"), Hop + 1));
 					UE_LOG(LogTemp, Display, TEXT("CRANEYARD camera arm %.0f socket %s (view target %s)"), Player->GetCameraBoom()->TargetArmLength, *Player->GetCameraBoom()->SocketOffset.ToCompactString(),
@@ -136,7 +138,7 @@ namespace
 					UE_LOG(LogTemp, Warning, TEXT("CRANEYARD hop %d ended at %s (landing %s)"), Hop + 1, *Player->GetActorLocation().ToCompactString(),
 						*Stage->GetLandingPoint(Hop + 1).ToCompactString());
 				}
-				if (Hop == 15 || Hop == 20)
+				if (Hop == 8 || Hop == 12)
 				{
 					Shot(FString::Printf(TEXT("landed_%02d.png"), Hop + 1));
 				}
@@ -171,7 +173,7 @@ namespace
 			}
 			case 30:
 			{
-				const FVector Off = Stage->GetActorTransform().TransformPosition(FVector(3750.0f, -900.0f, 1300.0f));
+				const FVector Off = Stage->GetActorTransform().TransformPosition(FVector(3270.0f, -900.0f, 1300.0f));
 				Player->SetActorLocation(Off, false, nullptr, ETeleportType::TeleportPhysics);
 				Step = 31;
 				NextAt = Now + 2.5;
@@ -185,7 +187,7 @@ namespace
 				{
 					Player->LoseHealthToStage(1.0f);
 				}
-				Player->SetActorLocation(Stage->GetActorTransform().TransformPosition(FVector(3750.0f, -900.0f, 1300.0f)), false, nullptr,
+				Player->SetActorLocation(Stage->GetActorTransform().TransformPosition(FVector(3270.0f, -900.0f, 1300.0f)), false, nullptr,
 					ETeleportType::TeleportPhysics);
 				Step = 5;
 				NextAt = Now + 2.5;
@@ -212,11 +214,11 @@ namespace
 				// Views from above of the whole yard (a camera of the test's own), then back to the player's view.
 				static const FVector Eyes[][2] = {
 					{FVector(-4500.0f, -6500.0f, 6500.0f), FVector(6000.0f, 4000.0f, 1000.0f)},
-					{FVector(16000.0f, -5000.0f, 5500.0f), FVector(6000.0f, 6000.0f, 1000.0f)},
-					{FVector(6000.0f, 6600.0f, 4200.0f), FVector(6000.0f, 9500.0f, 900.0f)},
-					{FVector(-4000.0f, 9000.0f, 3600.0f), FVector(2000.0f, 13500.0f, 900.0f)},
-					{FVector(3200.0f, -1500.0f, 2600.0f), FVector(6000.0f, 400.0f, 1700.0f)},
-					{FVector(9000.0f, 21000.0f, 3000.0f), FVector(6000.0f, 11000.0f, 800.0f)},
+					{FVector(16000.0f, -5000.0f, 5500.0f), FVector(7500.0f, 5000.0f, 1000.0f)},
+					{FVector(13000.0f, 5500.0f, 4200.0f), FVector(8000.0f, 8500.0f, 1100.0f)},
+					{FVector(3000.0f, 9000.0f, 3600.0f), FVector(9500.0f, 13000.0f, 900.0f)},
+					{FVector(3200.0f, -1500.0f, 2600.0f), FVector(6000.0f, 300.0f, 1700.0f)},
+					{FVector(9000.0f, 21000.0f, 3000.0f), FVector(9000.0f, 11000.0f, 800.0f)},
 				};
 				if (!Camera)
 				{

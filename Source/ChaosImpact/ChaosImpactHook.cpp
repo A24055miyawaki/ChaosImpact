@@ -1,4 +1,5 @@
 #include "ChaosImpactHook.h"
+#include "ChaosImpactRoyaleField.h"
 #include "ChaosImpactFusionEffects.h"
 #include "ChaosImpactParty.h"
 
@@ -282,8 +283,50 @@ void AChaosImpactHook::PlaceAnchor()
 		Query.AddIgnoredActor(SourcePawn);
 	}
 	const FVector From = Origin;
-	const FVector Line = FVector(Heading);
-	const FVector Tip = From + Line * Length;
+	FVector Line = FVector(Heading);
+	FVector Tip = From + Line * Length;
+	// (2026-11-24, the user: the crane yard's posts easier to hit) A post made to be thrown at (tagged CI.AnchorMagnet)
+	// that the throw passes within MagnetReach of, within its reach, takes it: the throw is turned onto the post's middle
+	// (not the one by the hand, which the thrower has just come by). Whatever stands in the way still stops it.
+	{
+		constexpr float MagnetReach = 230.0f;
+		TArray<FHitResult> Near;
+		FCollisionQueryParams MagnetQuery = Query;
+		if (World->SweepMultiByObjectType(Near, From, Tip, FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic),
+			FCollisionShape::MakeSphere(MagnetReach), MagnetQuery) || !Near.IsEmpty())
+		{
+			const UPrimitiveComponent* Best = nullptr;
+			float BestAlong = Length;
+			for (const FHitResult& Hit : Near)
+			{
+				const UPrimitiveComponent* Part = Hit.GetComponent();
+				if (!Part || !Part->ComponentHasTag(TEXT("CI.AnchorMagnet")))
+				{
+					continue;
+				}
+				const FVector To = Part->GetComponentLocation() - From;
+				const float Along = static_cast<float>(FVector::DotProduct(To.GetSafeNormal2D(), Line.GetSafeNormal2D()) * To.Size2D());
+				if (To.Size2D() < 260.0f || Along <= 0.0f || Along >= BestAlong)
+				{
+					continue;
+				}
+				Best = Part;
+				BestAlong = Along;
+			}
+			if (Best)
+			{
+				const FBox Bounds = Best->Bounds.GetBox();
+				const FVector Middle = Best->GetComponentLocation();
+				const FVector Aim(Middle.X, Middle.Y, FMath::Clamp(From.Z, Bounds.Min.Z + 30.0f, Bounds.Max.Z - 30.0f));
+				if (FVector::Dist(Aim, From) < Length - 30.0f)
+				{
+					Line = (Aim - From).GetSafeNormal();
+					Tip = From + Line * Length;
+					Heading = Line;
+				}
+			}
+		}
+	}
 	const ACharacter* Thrower = Cast<ACharacter>(SourcePawn);
 	const float Radius = Thrower && Thrower->GetCapsuleComponent() ? Thrower->GetCapsuleComponent()->GetScaledCapsuleRadius() : 40.0f;
 	const auto FloorUnder = [World, &Query](const FVector& At, FVector& OutFloor)
@@ -381,7 +424,10 @@ void AChaosImpactHook::PlaceAnchor()
 				Stage = *It;
 			}
 			const FVector Outward = Stage ? (Land - Stage->GetActorLocation()).GetSafeNormal2D() : FVector::ZeroVector;
-			const bool bWellInside = Stage && !Stage->IsOutside(Land + Outward * (300.0f + Radius + 60.0f));
+			// (バトルロイヤル: the field round the stage.)
+			const AChaosImpactRoyaleField* Field = AChaosImpactRoyaleField::Get(World);
+			const FVector Beyond2 = Land + Outward * (300.0f + Radius + 60.0f);
+			const bool bWellInside = Field ? !Field->IsOutside(Beyond2) : Stage && !Stage->IsOutside(Beyond2);
 			const bool bFloor = FloorUnder(Land, Floor) && FMath::Abs(Floor.Z - From.Z) < 400.0f;
 			const bool bRoom = bFloor && !World->OverlapAnyTestByObjectType(Floor + FVector(0.0f, 0.0f, HalfHeight + 8.0f), FQuat::Identity,
 				FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionShape::MakeCapsule(Radius, HalfHeight), Query);

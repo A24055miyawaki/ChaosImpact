@@ -1,4 +1,7 @@
 ﻿#include "ChaosImpactRecordBoards.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactProfileCard.h"
+#include "ChaosImpactCollectionPaint.h"
 
 #include "ChaosImpact.h"
 #include "ChaosImpactCharacterPreview.h"
@@ -235,6 +238,8 @@ void UChaosImpactRecordBoards::Request(const bool bForDuel, const int32 Page)
 	Message->SetStringField(TEXT("mode"), bForDuel ? TEXT("duel") : TEXT("ffa"));
 	Message->SetNumberField(TEXT("page"), Page);
 	Message->SetStringField(TEXT("platform"), UChaosImpactSessionSubsystem::GetLocalPlatformKey());
+	// (2026-11-26) This player's card, kept by the relay for the ranking's rows.
+	Message->SetObjectField(TEXT("card"), ChaosImpactProfileCard::MakeOwn(Sessions->GetPlayerName()).ToJson());
 	++Pending;
 	const int32 Asked = Generation;
 	ChaosImpactRelay::Request(Message, [WeakThis = TWeakObjectPtr<UChaosImpactRecordBoards>(this), Asked, bForDuel, Page](TSharedPtr<FJsonObject> Reply, int32)
@@ -393,6 +398,14 @@ void UChaosImpactRecordBoards::ReadRanking(const TSharedPtr<FJsonObject>& Reply,
 			Item->TryGetBoolField(TEXT("me"), Row.bMe);
 			FString Platform;
 			Row.bPhone = Item->TryGetStringField(TEXT("p"), Platform) && Platform == TEXT("phone");
+			const TSharedPtr<FJsonObject>* CardJson = nullptr;
+			if (Item->TryGetObjectField(TEXT("cd"), CardJson))
+			{
+				const FChaosImpactProfileCard Card = FChaosImpactProfileCard::FromJson(*CardJson);
+				Row.bHasCard = Card.bValid;
+				Row.Icon = Card.Icon;
+				Row.Title = Card.Title;
+			}
 			OutRows.Add(Row);
 		}
 	}
@@ -1301,10 +1314,18 @@ void UChaosImpactRecordBoards::PaintRanking(const FGeometry& Design, FSlateWindo
 			// (Below the medal on the block's top edge.)
 			const float NameY = Floor - H + 25.0f;
 			// (Its mark, then the name, centred together.)
-			const float NameRoom = W - 50.0f;
+			const float IconSide = Row.bHasCard ? 26.0f : 0.0f;
+			const float NameRoom = W - 50.0f - IconSide;
 			const float NameSize = HudFit(Row.Name, 17.0f, NameRoom);
-			const float Together = 20.0f + HudMeasure(Row.Name, NameSize);
-			const float Start = X + W * 0.5f - Together * 0.5f;
+			const float Together = 20.0f + HudMeasure(Row.Name, NameSize) + (Row.bHasCard ? IconSide + 6.0f : 0.0f);
+			float Start = X + W * 0.5f - Together * 0.5f;
+			if (Row.bHasCard)
+			{
+				// (2026-11-26) Their icon before the name.
+				ChaosImpactCollectionPaint::PaintIcon(HudAbove(Words, 1), FBox2D(FVector2D(Start, NameY - 2.0f), FVector2D(Start + IconSide, NameY + IconSide - 2.0f)),
+					ChaosImpactCollectionPaint::FIcon::Unpack(Row.Icon), Time);
+				Start += IconSide + 6.0f;
+			}
 			const float Mark = PaintPlatformMark(Words, Start, NameY + 3.0f, 16.0f, Row.bPhone, WithAlpha(Paper, 0.75f));
 			Words.Text(Row.Name, Start + Mark + 6.0f, NameY, NameSize, Row.bMe ? Gold : Paper, ETextAlign::Left, TEXT("Black"));
 			const FString Rate = FString::FromInt(Row.Rate);
@@ -1325,6 +1346,13 @@ void UChaosImpactRecordBoards::PaintRanking(const FGeometry& Design, FSlateWindo
 		RbRound(Back, RbGrow(R, 3.0f), 20.0f, WithAlpha(Accent, 0.45f));
 		RbRound(HudAbove(Back, 1), R, 18.0f, RbCardOn);
 		P.Text(TEXT("あなたの順位"), X + 26.0f, Y + 16.0f, 16.0f, Muted, ETextAlign::Left, TEXT("Bold"));
+		{
+			// (2026-11-26) This player's icon, in the card's corner.
+			const UChaosImpactSessionSubsystem* MineSessions = Controller.IsValid() ? UChaosImpactSessionSubsystem::Get(Controller.Get()) : nullptr;
+			const FChaosImpactProfileCard Own = ChaosImpactProfileCard::MakeOwn(MineSessions ? MineSessions->GetPlayerName() : FString());
+			ChaosImpactCollectionPaint::PaintIcon(HudAbove(P, 2), FBox2D(FVector2D(X + W - 70.0f, Y + 14.0f), FVector2D(X + W - 18.0f, Y + 66.0f)),
+				ChaosImpactCollectionPaint::FIcon::Unpack(Own.Icon), Time);
+		}
 		if (!Mine.bKnown)
 		{
 			RbText(P, IsLoading() ? TEXT("読みこんでいます") : TEXT("―"), X + 26.0f, Y + 60.0f, 26.0f, W - 52.0f, Paper, ETextAlign::Left, TEXT("Black"));
@@ -1413,14 +1441,23 @@ void UChaosImpactRecordBoards::PaintRanking(const FGeometry& Design, FSlateWindo
 		HudText3D(RowTop, RankText, X + 46.0f, Y + 9.0f, HudFit(RankText, 30.0f, 70.0f, TEXT("BlackItalic")), Row.Rank <= 10 ? Accent : Paper, ETextAlign::Center,
 			TEXT("BlackItalic"));
 		RowP.Box(X + 90.0f, Y + 12.0f, 2.0f, 34.0f, WithAlpha(Paper, 0.12f));
+		// (2026-11-25) Their icon (プロフィールカード), when the relay has it.
+		const float IconW = Row.bHasCard ? 52.0f : 0.0f;
+		if (Row.bHasCard)
+		{
+			ChaosImpactCollectionPaint::PaintIcon(HudAbove(RowP, 1), FBox2D(FVector2D(X + 102.0f, Y + 6.0f), FVector2D(X + 146.0f, Y + 50.0f)),
+				ChaosImpactCollectionPaint::FIcon::Unpack(Row.Icon), Time);
+		}
 		// What they play on (a PC or a phone), then the name.
-		const float MarkW = PaintPlatformMark(RowP, X + 108.0f, Y + 9.0f, 22.0f, Row.bPhone, WithAlpha(Paper, 0.75f)) + 10.0f;
-		const float NameW = W * 0.36f - (Row.bMe ? 56.0f : 0.0f) - MarkW;
-		RbText(RowP, Row.Name, X + 108.0f + MarkW, Y + 5.0f, 22.0f, NameW, Row.bMe ? Gold : Paper, ETextAlign::Left, TEXT("Black"));
-		RbText(RowP, RbCharacterName(Row.Character), X + 110.0f, Y + 34.0f, 13.0f, W * 0.36f, Muted, ETextAlign::Left, TEXT("Bold"));
+		const float MarkW = PaintPlatformMark(RowP, X + 108.0f + IconW, Y + 9.0f, 22.0f, Row.bPhone, WithAlpha(Paper, 0.75f)) + 10.0f;
+		const float NameW = W * 0.36f - (Row.bMe ? 56.0f : 0.0f) - MarkW - IconW;
+		RbText(RowP, Row.Name, X + 108.0f + IconW + MarkW, Y + 5.0f, 22.0f, NameW, Row.bMe ? Gold : Paper, ETextAlign::Left, TEXT("Black"));
+		const FString RowTitle = Row.bHasCard ? ChaosImpactRecords::GetTitleText(Row.Title) : FString();
+		const FString Under = !RowTitle.IsEmpty() ? FString::Printf(TEXT("%s ・ %s"), *RbCharacterName(Row.Character), *RowTitle) : FString(RbCharacterName(Row.Character));
+		RbText(RowP, Under, X + 110.0f + IconW, Y + 34.0f, 13.0f, W * 0.36f - IconW, Muted, ETextAlign::Left, TEXT("Bold"));
 		if (Row.bMe)
 		{
-			const float After = X + 108.0f + MarkW + FMath::Min(NameW, HudMeasure(Row.Name, 22.0f)) + 10.0f;
+			const float After = X + 108.0f + IconW + MarkW + FMath::Min(NameW, HudMeasure(Row.Name, 22.0f)) + 10.0f;
 			RoundedBox(RowP, After, Y + 10.0f, 46.0f, 20.0f, 6.0f, Gold);
 			RowTop.Text(TEXT("YOU"), After + 23.0f, Y + 11.0f, 12.0f, Ink, ETextAlign::Center, TEXT("BlackItalic"));
 		}

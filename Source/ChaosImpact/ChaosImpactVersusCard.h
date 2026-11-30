@@ -21,6 +21,8 @@ struct FChaosImpactVersusEntrant
 	int32 Team = -1;
 	/** The fighter's model, filmed (a character preview's picture); none: a "?" (CPUs pick theirs in the level). */
 	UTexture* Picture = nullptr;
+	/** Their ペイント is still on its way over the network (true while it is): a loading mark over their picture only. */
+	TSharedPtr<bool> PaintLoading;
 };
 
 /** Everything the VS card shows, gathered before the VS level is opened. */

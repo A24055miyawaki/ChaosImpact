@@ -5,6 +5,7 @@
 
 #include "ChaosImpactBallTypes.h"
 #include "ChaosImpactCharacter.h"
+#include "ChaosImpactHints.h"
 #include "ChaosImpactLoadingScreen.h"
 #include "ChaosImpactMenuWidget.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
@@ -31,254 +32,9 @@
 #include "ProceduralMeshComponent.h"
 #include "TextureResource.h"
 
-namespace
-{
-	/** Flip if the board's faces turn out inside out (one-sided materials then show the faces from below only). */
-	constexpr bool bMapFlipWinding = false;
+#include "ChaosImpactWorldMapKit.h"
 
-	float MapSmooth(float X)
-	{
-		X = FMath::Clamp(X, 0.0f, 1.0f);
-		return X * X * (3.0f - 2.0f * X);
-	}
-
-	FLinearColor MapScale(const FLinearColor& C, const float S)
-	{
-		return FLinearColor(FMath::Min(C.R * S, 1.0f), FMath::Min(C.G * S, 1.0f), FMath::Min(C.B * S, 1.0f), C.A);
-	}
-
-	double MapCross(const FVector2D& A, const FVector2D& B) { return A.X * B.Y - A.Y * B.X; }
-
-	double MapArea(const TArray<FVector2D>& P)
-	{
-		double Sum = 0.0;
-		for (int32 I = 0; I < P.Num(); ++I)
-		{
-			Sum += MapCross(P[I], P[(I + 1) % P.Num()]);
-		}
-		return Sum * 0.5;
-	}
-
-	/** Distance in the plane from P to segment AB, and the closest point. */
-	double MapSegDist(const FVector2D& P, const FVector2D& A, const FVector2D& B, FVector2D& Closest)
-	{
-		const FVector2D AB = B - A;
-		const double Len = AB.SizeSquared();
-		const double T = Len > 1e-6 ? FMath::Clamp(FVector2D::DotProduct(P - A, AB) / Len, 0.0, 1.0) : 0.0;
-		Closest = A + AB * T;
-		return FVector2D::Distance(P, Closest);
-	}
-
-	bool MapInTri(const FVector2D& P, const FVector2D& A, const FVector2D& B, const FVector2D& C)
-	{
-		const double D1 = MapCross(B - A, P - A);
-		const double D2 = MapCross(C - B, P - B);
-		const double D3 = MapCross(A - C, P - C);
-		return D1 >= 0.0 && D2 >= 0.0 && D3 >= 0.0;
-	}
-
-	/** Ear clipping of a counter-clockwise polygon. */
-	void MapTriangulate(const TArray<FVector2D>& Poly, TArray<int32>& Out)
-	{
-		TArray<int32> Left;
-		for (int32 I = 0; I < Poly.Num(); ++I)
-		{
-			Left.Add(I);
-		}
-		int32 Guard = 0;
-		while (Left.Num() > 3 && Guard++ < 20000)
-		{
-			bool bCut = false;
-			const int32 Count = Left.Num();
-			for (int32 I = 0; I < Count; ++I)
-			{
-				const int32 A = Left[(I + Count - 1) % Count];
-				const int32 B = Left[I];
-				const int32 C = Left[(I + 1) % Count];
-				if (MapCross(Poly[B] - Poly[A], Poly[C] - Poly[B]) <= 1e-6)
-				{
-					continue;
-				}
-				bool bInside = false;
-				for (const int32 J : Left)
-				{
-					if (J != A && J != B && J != C && MapInTri(Poly[J], Poly[A], Poly[B], Poly[C]))
-					{
-						bInside = true;
-						break;
-					}
-				}
-				if (bInside)
-				{
-					continue;
-				}
-				Out.Append({A, B, C});
-				Left.RemoveAt(I);
-				bCut = true;
-				break;
-			}
-			if (!bCut)
-			{
-				break;
-			}
-		}
-		for (int32 I = 1; I + 1 < Left.Num(); ++I)
-		{
-			Out.Append({Left[0], Left[I], Left[I + 1]});
-		}
-	}
-
-	/** The polygon moved inward by Amount (counter-clockwise polygons). */
-	TArray<FVector2D> MapInset(const TArray<FVector2D>& Poly, const float Amount)
-	{
-		TArray<FVector2D> Out;
-		const int32 Count = Poly.Num();
-		for (int32 I = 0; I < Count; ++I)
-		{
-			const FVector2D Prev = Poly[(I + Count - 1) % Count];
-			const FVector2D Here = Poly[I];
-			const FVector2D Next = Poly[(I + 1) % Count];
-			const FVector2D D1 = (Here - Prev).GetSafeNormal();
-			const FVector2D D2 = (Next - Here).GetSafeNormal();
-			// Outward normals of a counter-clockwise polygon point right of each edge.
-			const FVector2D N1(D1.Y, -D1.X);
-			const FVector2D N2(D2.Y, -D2.X);
-			const FVector2D Mid = (N1 + N2).GetSafeNormal();
-			const double Cos = FMath::Max(FVector2D::DotProduct(Mid, N1), 0.4);
-			Out.Add(Here - Mid * (Amount / Cos));
-		}
-		return Out;
-	}
-
-	/** Triangles with flat normals and vertex colours for a procedural mesh. */
-	struct FMapMesh
-	{
-		TArray<FVector> V;
-		TArray<int32> T;
-		TArray<FVector> N;
-		TArray<FVector2D> UV;
-		TArray<FLinearColor> C;
-
-		void Tri(const FVector& A, FVector B, FVector Cc, const FVector& Normal, const FLinearColor& Ca, FLinearColor Cb, FLinearColor Ccol)
-		{
-			// The engine draws a face whose corners (A, B, C) give a cross product pointing away from the viewer.
-			bool bFront = FVector::DotProduct(FVector::CrossProduct(B - A, Cc - A), Normal) < 0.0;
-			if (bMapFlipWinding)
-			{
-				bFront = !bFront;
-			}
-			if (!bFront)
-			{
-				Swap(B, Cc);
-				Swap(Cb, Ccol);
-			}
-			const int32 Base = V.Num();
-			const FVector Points[] = {A, B, Cc};
-			const FLinearColor Colors[] = {Ca, Cb, Ccol};
-			for (int32 K = 0; K < 3; ++K)
-			{
-				V.Add(Points[K]);
-				N.Add(Normal);
-				UV.Add(FVector2D(Points[K].X / 200.0, Points[K].Y / 200.0));
-				C.Add(Colors[K]);
-			}
-			T.Append({Base, Base + 1, Base + 2});
-		}
-		void Tri(const FVector& A, const FVector& B, const FVector& Cc, const FVector& Normal, const FLinearColor& Col)
-		{
-			Tri(A, B, Cc, Normal, Col, Col, Col);
-		}
-		void Quad(const FVector& A, const FVector& B, const FVector& Cc, const FVector& D, const FVector& Normal,
-			const FLinearColor& Ca, const FLinearColor& Cb, const FLinearColor& Ccol, const FLinearColor& Cd)
-		{
-			Tri(A, B, Cc, Normal, Ca, Cb, Ccol);
-			Tri(A, Cc, D, Normal, Ca, Ccol, Cd);
-		}
-		void Quad(const FVector& A, const FVector& B, const FVector& Cc, const FVector& D, const FVector& Normal, const FLinearColor& Col)
-		{
-			Quad(A, B, Cc, D, Normal, Col, Col, Col, Col);
-		}
-	};
-
-	/** A point a distance along a polyline, and its direction there. */
-	FVector MapAlong(const TArray<FVector>& Points, double Distance, FVector& OutDirection)
-	{
-		for (int32 I = 0; I + 1 < Points.Num(); ++I)
-		{
-			const double Len = FVector::Dist2D(Points[I], Points[I + 1]);
-			OutDirection = (Points[I + 1] - Points[I]).GetSafeNormal2D();
-			if (Distance <= Len || I + 2 == Points.Num())
-			{
-				return Points[I] + OutDirection * FMath::Min(Distance, Len);
-			}
-			Distance -= Len;
-		}
-		OutDirection = FVector::ForwardVector;
-		return Points.Num() ? Points.Last() : FVector::ZeroVector;
-	}
-
-	double MapLength(const TArray<FVector>& Points)
-	{
-		double Sum = 0.0;
-		for (int32 I = 0; I + 1 < Points.Num(); ++I)
-		{
-			Sum += FVector::Dist2D(Points[I], Points[I + 1]);
-		}
-		return Sum;
-	}
-
-	/** A strip along a polyline (flat top, short sides), from Start to End along it. */
-	void MapStrip(FMapMesh& M, const TArray<FVector>& Points, const double Start, const double End, const float Width,
-		const float Top, const float Thick, const FLinearColor& Color)
-	{
-		const int32 Steps = FMath::Max(1, FMath::CeilToInt((End - Start) / 60.0));
-		const FLinearColor SideColor = MapScale(Color, 0.6f);
-		FVector PrevL, PrevR;
-		for (int32 S = 0; S <= Steps; ++S)
-		{
-			FVector Dir;
-			const FVector P = MapAlong(Points, FMath::Lerp(Start, End, static_cast<double>(S) / Steps), Dir);
-			const FVector Side(-Dir.Y, Dir.X, 0.0);
-			const FVector L = FVector(P.X, P.Y, Top) - Side * Width * 0.5f;
-			const FVector R = FVector(P.X, P.Y, Top) + Side * Width * 0.5f;
-			if (S > 0)
-			{
-				M.Quad(PrevL, PrevR, R, L, FVector::UpVector, Color);
-				M.Quad(PrevL, L, L - FVector(0, 0, Thick), PrevL - FVector(0, 0, Thick), -Side, SideColor);
-				M.Quad(PrevR, PrevR - FVector(0, 0, Thick), R - FVector(0, 0, Thick), R, Side, SideColor);
-			}
-			PrevL = L;
-			PrevR = R;
-		}
-	}
-
-	struct FMapLayoutNode { int32 Id; float X; float Y; };
-	struct FMapLayoutEdge { int32 From; int32 To; float Bend; };
-
-	// The camera looks along +X from behind and above, so the journey runs along +X: map 1 splits after the first stage
-	// (the sea on the left, the forest on the right), meets again at the cloud path, and ends at the temple's gate.
-	const FMapLayoutNode Map1Nodes[] = {
-		{1, 0, 0},
-		{2, 1200, -1150}, {3, 2300, -1850}, {4, 3500, -2200}, {5, 4700, -1850}, {6, 5800, -2350}, {7, 6900, -1600},
-		{8, 1200, 1150}, {9, 2300, 1850}, {10, 3500, 2250}, {11, 4700, 1850}, {12, 5800, 2350}, {13, 6900, 1600},
-		{14, 8100, 0}, {15, 9400, 0}, {ChaosImpactSolo::GateToMap2, 10750, 0}};
-	const FMapLayoutEdge Map1Edges[] = {
-		{1, 2, 180}, {2, 3, -160}, {3, 4, 150}, {4, 5, -150}, {5, 6, 160}, {6, 7, -180}, {7, 14, 220},
-		{1, 8, -180}, {8, 9, 160}, {9, 10, -150}, {10, 11, 150}, {11, 12, -160}, {12, 13, 180}, {13, 14, -220},
-		{14, 15, 0}, {15, ChaosImpactSolo::GateToMap2, 0}};
-	const FMapLayoutNode Map2Nodes[] = {
-		{ChaosImpactSolo::GateToMap1, 0, 0},
-		{16, 1200, -1200}, {17, 2300, -1900}, {18, 3500, -2250}, {19, 4700, -1900}, {20, 5800, -2400}, {21, 6900, -1650},
-		{22, 1200, 1200}, {23, 2300, 1900}, {24, 3500, 2250}, {25, 4700, 1900}, {26, 5800, 2400}, {27, 6900, 1650},
-		{28, 8100, 0}, {29, 9300, 0}, {30, 10700, 0}};
-	const FMapLayoutEdge Map2Edges[] = {
-		{ChaosImpactSolo::GateToMap1, 16, 180}, {16, 17, -160}, {17, 18, 150}, {18, 19, -150}, {19, 20, 160}, {20, 21, -180},
-		{21, 28, 220}, {ChaosImpactSolo::GateToMap1, 22, -180}, {22, 23, 160}, {23, 24, -150}, {24, 25, 150}, {25, 26, -160},
-		{26, 27, 180}, {27, 28, -220}, {28, 29, 0}, {29, 30, 0}};
-
-	constexpr float PedestalTop = 38.0f;
-	constexpr float PathTop = 10.0f;
-}
+using namespace ChaosImpactMapKit;
 
 AChaosImpactWorldMap::AChaosImpactWorldMap()
 {
@@ -320,11 +76,18 @@ void AChaosImpactWorldMap::BeginPlay()
 	ApplyProgress(true);
 	// Everything here already cleared: no fog at all.
 	FullClear = bComplete ? 1.0f : 0.0f;
-	if (RevealQueue.Num())
+	// (Come by the road: the fog clears once the player has run in along it, UpdateArrival.)
+	const bool bByRoad = ChaosImpactSolo::IsRoadEnd(FCString::Atoi(GetWorld()->URL.GetOption(TEXT("CIMapAt="), TEXT("0"))));
+	if (RevealQueue.Num() && !bByRoad)
 	{
 		RevealStep = ERevealStep::Wait;
 		RevealTime = 0.0f;
 		RevealStartedAt = FPlatformTime::Seconds();
+		const int32 Last = Progress ? Progress->LastNode : 0;
+		if (Last > 0 && ChaosImpactSolo::GetPlaceInWorld(Last) == ChaosImpactSolo::StagesPerWorld && Progress->IsCleared(Last))
+		{
+			ShowWorldBanner(ChaosImpactSolo::GetWorld(Last), true);
+		}
 	}
 	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
 	{
@@ -390,38 +153,6 @@ void AChaosImpactWorldMap::ClearBuilt()
 	Edges.Reset();
 }
 
-void AChaosImpactWorldMap::MakeLayout()
-{
-	TArrayView<const FMapLayoutNode> NodeSource = MapIndex == 2 ? MakeArrayView(Map2Nodes) : MakeArrayView(Map1Nodes);
-	TArrayView<const FMapLayoutEdge> EdgeSource = MapIndex == 2 ? MakeArrayView(Map2Edges) : MakeArrayView(Map1Edges);
-	for (const FMapLayoutNode& Source : NodeSource)
-	{
-		FNode& Node = Nodes.AddDefaulted_GetRef();
-		Node.Id = Source.Id;
-		Node.At = FVector2D(Source.X, Source.Y);
-		Node.Spin = FMath::Frac(Source.Id * 0.618f) * 360.0f;
-	}
-	for (const FMapLayoutEdge& Source : EdgeSource)
-	{
-		const int32 A = NodeIndex(Source.From);
-		const int32 B = NodeIndex(Source.To);
-		if (A == INDEX_NONE || B == INDEX_NONE)
-		{
-			continue;
-		}
-		FEdge& Edge = Edges.AddDefaulted_GetRef();
-		Edge.From = Source.From;
-		Edge.To = Source.To;
-		Edge.Points = CurveBetween(Nodes[A].At, Nodes[B].At, Source.Bend);
-	}
-	BoardBounds = FBox2D(ForceInit);
-	for (const FNode& Node : Nodes)
-	{
-		BoardBounds += Node.At;
-	}
-	NodeBounds = BoardBounds;
-	BoardBounds = BoardBounds.ExpandBy(FVector2D(2600.0, 2600.0));
-}
 
 TArray<FVector> AChaosImpactWorldMap::CurveBetween(const FVector2D& A, const FVector2D& B, const float Bend) const
 {
@@ -452,14 +183,7 @@ void AChaosImpactWorldMap::Build()
 	BuildBoard();
 	BuildPaths();
 	BuildNodes();
-	if (MapIndex == 2)
-	{
-		BuildScenery2();
-	}
-	else
-	{
-		BuildScenery1();
-	}
+	BuildScenery();
 	BuildFog();
 }
 
@@ -500,6 +224,12 @@ void AChaosImpactWorldMap::Own(USceneComponent* Part, const int32 Node)
 UStaticMeshComponent* AChaosImpactWorldMap::AddMesh(UStaticMesh* Mesh, const FVector& Location, const FRotator& Rotation,
 	const FVector& Scale, UMaterialInterface* Material, const int32 Node, const bool bCollide)
 {
+	if (bCheckScenery && Location.Z < 380.0f && Location.Z > -40.0f && !IsClearOfPaths(FVector2D(Location), 125.0f))
+	{
+		++SceneryOverlaps;
+		UE_LOG(LogTemp, Warning, TEXT("WORLDMAP %d scenery on a road: %s at %s (scale %s)"), MapIndex, Mesh ? *Mesh->GetName() : TEXT("?"),
+			*Location.ToCompactString(), *Scale.ToCompactString());
+	}
 	UStaticMeshComponent* Part = NewObject<UStaticMeshComponent>(this, NAME_None, RF_Transient);
 	Part->SetupAttachment(RootComponent);
 	Part->SetStaticMesh(Mesh);
@@ -687,78 +417,12 @@ TArray<FVector2D> AChaosImpactWorldMap::HullAround(const TArray<FVector2D>& Poin
 	return Out;
 }
 
-void AChaosImpactWorldMap::BuildBoard()
-{
-	const bool bDark = MapIndex == 2;
-	TArray<FVector2D> All;
-	for (const FNode& Node : Nodes)
-	{
-		All.Add(Node.At);
-	}
-	// The board: a thick slab whose broken edge drops away to the clouds (map 1) or the dark (map 2).
-	const FLinearColor BoardTop = bDark ? FLinearColor(0.035f, 0.028f, 0.05f) : FLinearColor(0.72f, 0.62f, 0.44f);
-	const FLinearColor BoardSide = bDark ? FLinearColor(0.02f, 0.012f, 0.03f) : FLinearColor(0.3f, 0.18f, 0.1f);
-	AddSlab(HullAround(All, 1900.0f, 90.0f, 3.0f), 0.0f, 320.0f, 30.0f, BoardTop, BoardSide, 0, true);
-	// A second, lower layer under the edge (rock under the paint), and pieces breaking away below.
-	AddSlab(HullAround(All, 1750.0f, 140.0f, 9.0f), -320.0f, 260.0f, 0.0f, MapScale(BoardSide, 0.8f), MapScale(BoardSide, 0.6f));
-	FRandomStream Random(MapIndex * 31 + 7);
-	for (int32 I = 0; I < 18; ++I)
-	{
-		const float Angle = Random.FRandRange(0.0f, 2.0f * PI);
-		const FVector2D Center = BoardBounds.GetCenter() + FVector2D(FMath::Cos(Angle) * BoardBounds.GetExtent().X * 1.05f,
-			FMath::Sin(Angle) * BoardBounds.GetExtent().Y * 1.15f);
-		const float Size = Random.FRandRange(140.0f, 420.0f);
-		const float Height = Random.FRandRange(-1300.0f, -250.0f);
-		AddSlab(Blob(Center, FVector2D(Size, Size * 0.8f), 9, 0.35f, I + MapIndex * 10.0f), Height, Size * 0.7f, 10.0f,
-			MapScale(BoardTop, 0.85f), BoardSide);
-	}
-
-	// The regions painted on the board: each its own plate (a shard), a little raised.
-	struct FRegion { TArray<int32> Ids; float Radius; FLinearColor Color; };
-	TArray<FRegion> Regions;
-	if (bDark)
-	{
-		Regions = {
-			{{ChaosImpactSolo::GateToMap1}, 1100.0f, FLinearColor(0.07f, 0.035f, 0.1f)},
-			{{16, 17, 18, 19, 20, 21}, 900.0f, FLinearColor(0.1f, 0.16f, 0.27f)},
-			{{22, 23, 24, 25, 26, 27}, 900.0f, FLinearColor(0.16f, 0.045f, 0.035f)},
-			{{28, 29, 30}, 1000.0f, FLinearColor(0.1f, 0.09f, 0.11f)}};
-	}
-	else
-	{
-		Regions = {
-			{{1}, 1150.0f, FLinearColor(0.07f, 0.065f, 0.15f)},
-			{{2, 3, 4, 5, 6, 7}, 700.0f, FLinearColor(0.86f, 0.74f, 0.5f)},
-			{{8, 9, 10, 11, 12, 13}, 950.0f, FLinearColor(0.86f, 0.9f, 0.97f)},
-			{{14, 15, ChaosImpactSolo::GateToMap2}, 1000.0f, FLinearColor(0.84f, 0.84f, 0.93f)}};
-	}
-	for (int32 R = 0; R < Regions.Num(); ++R)
-	{
-		TArray<FVector2D> Points;
-		for (const int32 Id : Regions[R].Ids)
-		{
-			Points.Add(Nodes[NodeIndex(Id)].At);
-		}
-		AddSlab(HullAround(Points, Regions[R].Radius, 45.0f, 20.0f + R), 4.0f + R * 0.8f, 30.0f, 6.0f, Regions[R].Color,
-			MapScale(Regions[R].Color, 0.6f), 0, true);
-	}
-
-	// Far below: a sea of clouds (map 1), or a dark churning void (map 2).
-	if (CloudSeaMaterial && PlaneMesh)
-	{
-		UMaterialInstanceDynamic* Sea = UMaterialInstanceDynamic::Create(CloudSeaMaterial, this);
-		Sea->SetVectorParameterValue(TEXT("Hollow"), bDark ? FLinearColor(0.02f, 0.0f, 0.035f) : FLinearColor(0.5f, 0.62f, 0.88f));
-		Sea->SetVectorParameterValue(TEXT("Crest"), bDark ? FLinearColor(0.32f, 0.04f, 0.12f) : FLinearColor(1.0f, 0.98f, 0.95f));
-		Sea->SetScalarParameterValue(TEXT("Intensity"), bDark ? 0.9f : 1.25f);
-		AddMesh(PlaneMesh, FVector(BoardBounds.GetCenter(), -1800.0f), FRotator::ZeroRotator, FVector(600.0f, 600.0f, 1.0f), Sea);
-	}
-}
 
 void AChaosImpactWorldMap::BuildPaths()
 {
-	const bool bDark = MapIndex == 2;
-	const FLinearColor Border = bDark ? FLinearColor(0.012f, 0.008f, 0.02f) : FLinearColor(0.12f, 0.08f, 0.06f);
-	const FLinearColor Dash = bDark ? FLinearColor(1.0f, 0.18f, 0.25f) : FLinearColor(1.0f, 0.82f, 0.35f);
+	const FTheme& Theme = GetTheme();
+	const FLinearColor Border = Theme.RoadEdge;
+	const FLinearColor Dash = Theme.RoadDash;
 	for (FEdge& Edge : Edges)
 	{
 		const double Length = MapLength(Edge.Points);
@@ -777,7 +441,7 @@ void AChaosImpactWorldMap::BuildPaths()
 		}
 		if (Dashes.V.Num())
 		{
-			UProceduralMeshComponent* DashPart = AddProc(TEXT("Dashes"), 0, Mid(GlowMaterial, Dash, bDark ? 6.0f : 3.0f), false);
+			UProceduralMeshComponent* DashPart = AddProc(TEXT("Dashes"), 0, Mid(GlowMaterial, Dash, Theme.DashGlow), false);
 			DashPart->CreateMeshSection_LinearColor(0, Dashes.V, Dashes.T, Dashes.N, Dashes.UV, Dashes.C, TArray<FProcMeshTangent>(), false);
 			Edge.Parts.Add(DashPart);
 		}
@@ -786,9 +450,14 @@ void AChaosImpactWorldMap::BuildPaths()
 
 void AChaosImpactWorldMap::BuildNodes()
 {
-	const bool bDark = MapIndex == 2;
+	const bool bDark = IsDark();
 	for (FNode& Node : Nodes)
 	{
+		if (ChaosImpactSolo::IsRoadEnd(Node.Id))
+		{
+			BuildRoadEnd(Node);
+			continue;
+		}
 		const FChaosImpactSoloStageInfo* Info = ChaosImpactSolo::FindStage(Node.Id);
 		const EChaosImpactSoloStageKind Kind = Info ? Info->Kind : EChaosImpactSoloStageKind::Normal;
 		const bool bGate = Kind == EChaosImpactSoloStageKind::Gate;
@@ -796,7 +465,7 @@ void AChaosImpactWorldMap::BuildNodes()
 		const float Radius = NodeRadius;
 		const FVector At(Node.At, 0.0f);
 		// The pedestal: a stepped round stone, its top coloured by the stage's state (see ApplyProgress).
-		const FLinearColor Stone = bDark ? FLinearColor(0.06f, 0.05f, 0.08f) : FLinearColor(0.32f, 0.27f, 0.24f);
+		const FLinearColor Stone = GetTheme().Stone;
 		AddSlab(Blob(Node.At, FVector2D(Radius + 40.0f, Radius + 40.0f), 40, 0.0f, 0.0f), 16.0f, 30.0f, 8.0f,
 			MapScale(Stone, 0.8f), MapScale(Stone, 0.6f), Node.Id, true);
 		Node.Top = AddSlab(Blob(Node.At, FVector2D(Radius, Radius), 40, 0.0f, 0.0f), PedestalTop, 26.0f, 10.0f, FLinearColor::White,
@@ -818,8 +487,8 @@ void AChaosImpactWorldMap::BuildNodes()
 		// Its number, lying on top (read from the camera behind and above).
 		if (!bGate)
 		{
-			Node.Number = AddText(FString::FromInt(Node.Id), At + FVector(-60.0f, 0.0f, PedestalTop + 1.2f), FRotator(90.0f, 180.0f, 0.0f),
-				110.0f, FLinearColor::White, Node.Id);
+			Node.Number = AddText(ChaosImpactSolo::GetLabel(Node.Id), At + FVector(-60.0f, 0.0f, PedestalTop + 1.2f), FRotator(90.0f, 180.0f, 0.0f),
+				88.0f, FLinearColor::White, Node.Id);
 		}
 		// A crystal floating over it: lit while the stage waits to be played.
 		const float CrystalSize = bBig ? 0.9f : 0.62f;
@@ -868,7 +537,8 @@ void AChaosImpactWorldMap::BuildFog()
 	{
 		return;
 	}
-	const bool bDark = MapIndex == 2;
+	const bool bDark = IsDark();
+	const FTheme& Theme = GetTheme();
 	const FBox2D Cover = BoardBounds.ExpandBy(FVector2D(7000.0, 7000.0));
 	const UWorld* World = GetWorld();
 	const bool bGame = World && World->IsGameWorld();
@@ -892,8 +562,8 @@ void AChaosImpactWorldMap::BuildFog()
 		UMaterialInstanceDynamic* Fog = UMaterialInstanceDynamic::Create(FogMaterial, this);
 		Fog->SetVectorParameterValue(TEXT("BoardMin"), FLinearColor(BoardBounds.Min.X, BoardBounds.Min.Y, 0.0f));
 		Fog->SetVectorParameterValue(TEXT("BoardSize"), FLinearColor(BoardBounds.GetSize().X, BoardBounds.GetSize().Y, 0.0f));
-		Fog->SetVectorParameterValue(TEXT("FogColor"), bDark ? FLinearColor(0.2f, 0.09f, 0.26f) : FLinearColor(1.0f, 0.99f, 0.97f));
-		Fog->SetVectorParameterValue(TEXT("FogShade"), bDark ? FLinearColor(0.025f, 0.008f, 0.045f) : FLinearColor(0.55f, 0.62f, 0.8f));
+		Fog->SetVectorParameterValue(TEXT("FogColor"), Theme.FogColor);
+		Fog->SetVectorParameterValue(TEXT("FogShade"), Theme.FogShade);
 		Fog->SetVectorParameterValue(TEXT("Drift"), FLinearColor(30.0f + L * 12.0f, 10.0f - L * 8.0f, 5.0f, 0.0f));
 		Fog->SetScalarParameterValue(TEXT("Density"), FogLayers[L].Density);
 		Fog->SetScalarParameterValue(TEXT("Bias"), FogLayers[L].Bias);
@@ -1032,542 +702,7 @@ void AChaosImpactWorldMap::AddSimae(const FVector& At, const float Yaw, const fl
 	}
 }
 
-void AChaosImpactWorldMap::BuildScenery1()
-{
-	FRandomStream Random(1234);
-	const auto Clear = [this](const FVector2D& P, const float Margin)
-	{
-		for (const FEdge& Edge : Edges)
-		{
-			for (int32 I = 0; I + 1 < Edge.Points.Num(); ++I)
-			{
-				FVector2D Closest;
-				if (MapSegDist(P, FVector2D(Edge.Points[I]), FVector2D(Edge.Points[I + 1]), Closest) < Margin)
-				{
-					return false;
-				}
-			}
-		}
-		for (const FNode& Node : Nodes)
-		{
-			if (FVector2D::Distance(P, Node.At) < NodeRadius + Margin)
-			{
-				return false;
-			}
-		}
-		return true;
-	};
 
-	// ---- 1: the neon district at night (the board is a dark street here): towers lit up, the president's big screen.
-	const FLinearColor Night(0.07f, 0.07f, 0.13f);
-	AddBuilding(FVector2D(-650, -820), FVector(320, 300, 430), Night, FLinearColor(0.1f, 0.8f, 1.0f), 1);
-	AddBuilding(FVector2D(-700, 820), FVector(300, 320, 520), Night, FLinearColor(1.0f, 0.15f, 0.6f), 1);
-	AddBuilding(FVector2D(-1150, -330), FVector(260, 260, 300), MapScale(Night, 1.3f), FLinearColor(1.0f, 0.6f, 0.15f), 1);
-	AddBuilding(FVector2D(-1150, 380), FVector(260, 260, 340), MapScale(Night, 1.3f), FLinearColor(0.6f, 0.3f, 1.0f), 1);
-	AddBuilding(FVector2D(1650, 0), FVector(340, 420, 760), Night, FLinearColor(0.1f, 0.8f, 1.0f), 1);
-	// The big screen between the two roads: the president's face (a ball), declaring.
-	AddBlock(FVector(960, 0, 330), FVector(80, 520, 330), FLinearColor(0.05f, 0.05f, 0.08f), 1);
-	AddMesh(CubeMesh, FVector(918, 0, 360), FRotator::ZeroRotator, FVector(0.02f, 4.6f, 2.6f), Mid(GlowMaterial, FLinearColor(0.9f, 0.05f, 0.08f), 2.5f), 1);
-	AddShape(SphereMesh, FVector(912, 0, 370), FVector(0.05f, 1.5f, 1.5f), FLinearColor(0.02f, 0.02f, 0.02f), 1);
-	AddShape(CylinderMesh, FVector(960, -200, 80), FVector(0.25f, 0.25f, 1.6f), FLinearColor(0.12f, 0.12f, 0.15f), 1);
-	AddShape(CylinderMesh, FVector(960, 200, 80), FVector(0.25f, 0.25f, 1.6f), FLinearColor(0.12f, 0.12f, 0.15f), 1);
-	// Neon tubes along the street round the start, and street lamps.
-	for (int32 I = 0; I < 10; ++I)
-	{
-		const float Angle = 2.0f * PI * (I + 0.5f) / 10;
-		const FVector2D Spot = FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * 760.0f;
-		if (!Clear(Spot, 140.0f))
-		{
-			continue;
-		}
-		AddShape(CylinderMesh, FVector(Spot, 110), FVector(0.1f, 0.1f, 2.2f), FLinearColor(0.15f, 0.15f, 0.2f), 1);
-		AddShape(SphereMesh, FVector(Spot, 225), FVector(0.32f), I % 2 ? FLinearColor(1.0f, 0.2f, 0.7f) : FLinearColor(0.1f, 0.85f, 1.0f), 1,
-			FRotator::ZeroRotator, true, 6.0f);
-	}
-	AddLight(FVector(-300, 0, 400), FLinearColor(0.5f, 0.4f, 1.0f), 60.0f, 1800.0f, 1);
-	AddLight(FVector(900, 0, 300), FLinearColor(1.0f, 0.2f, 0.3f), 50.0f, 1000.0f, 1);
-
-	// ---- 2-7: the sea. Water beyond the beach on the left, the harbour along it.
-	{
-		TArray<FVector2D> Coast;
-		for (int32 Id = 2; Id <= 7; ++Id)
-		{
-			Coast.Add(Nodes[NodeIndex(Id)].At + FVector2D(0.0, -1100.0));
-		}
-		AddSlab(HullAround(Coast, 1200.0f, 60.0f, 41.0f), 3.0f, 30.0f, 0.0f, FLinearColor::White, FLinearColor(0.04f, 0.2f, 0.4f), 2, false,
-			WaterMaterial ? UMaterialInstanceDynamic::Create(WaterMaterial, this) : nullptr);
-	}
-	const FLinearColor Wood(0.45f, 0.28f, 0.15f);
-	// 2 霧の桟橋: a long pier into the water, banks of mist.
-	AddBlock(FVector(1050, -1950, 16), FVector(170, 760, 12), Wood, 2);
-	for (int32 I = 0; I < 5; ++I)
-	{
-		AddShape(CylinderMesh, FVector(980 + (I % 2) * 140, -1650 - I * 160, 0), FVector(0.18f, 0.18f, 0.5f), MapScale(Wood, 0.7f), 2);
-	}
-	for (int32 I = 0; I < 6; ++I)
-	{
-		AddCloudPuff(FVector(700 + I * 160, -2300 - (I % 3) * 120, 60), 170.0f, 2, FLinearColor(0.85f, 0.88f, 0.92f));
-	}
-	// 3 満ち潮の倉庫街: warehouses with arched roofs on the shore.
-	for (int32 I = 0; I < 3; ++I)
-	{
-		const FVector2D Spot(1950 + I * 380, -2620 + (I % 2) * 60);
-		const FLinearColor Shed = I == 1 ? FLinearColor(0.85f, 0.4f, 0.15f) : FLinearColor(0.2f, 0.5f, 0.55f);
-		AddBlock(FVector(Spot, 110), FVector(300, 260, 220), Shed, 3);
-		AddMesh(CylinderMesh, FVector(Spot, 220), FRotator(0.0f, 0.0f, 90.0f), FVector(2.6f, 1.2f, 3.0f), Mid(LitMaterial, MapScale(Shed, 0.75f)), 3);
-	}
-	// 4 クレーン操車場: stacked containers and a gantry crane.
-	const FLinearColor Boxes[] = {{0.8f, 0.15f, 0.1f}, {0.1f, 0.35f, 0.75f}, {0.95f, 0.65f, 0.1f}, {0.15f, 0.55f, 0.3f}};
-	for (int32 I = 0; I < 10; ++I)
-	{
-		const FVector2D Spot(3250 + (I % 4) * 130, -2900 - (I / 4) * 70);
-		AddBlock(FVector(Spot, 30 + (I / 8) * 60), FVector(120, 55, 60), Boxes[I % 4], 4);
-	}
-	const FLinearColor Yellow(1.0f, 0.75f, 0.1f);
-	for (const float Y : {-2700.0f, -3150.0f})
-	{
-		AddBlock(FVector(3900, Y, 260), FVector(30, 30, 520), Yellow, 4);
-		AddBlock(FVector(4150, Y, 260), FVector(30, 30, 520), Yellow, 4);
-	}
-	AddBlock(FVector(4025, -2925, 530), FVector(320, 520, 30), Yellow, 4);
-	AddBlock(FVector(4025, -3300, 530), FVector(60, 400, 26), Yellow, 4);
-	AddBlock(FVector(4025, -3420, 380), FVector(110, 50, 55), Boxes[1], 4);
-	// 5 沈んだ灯台: a lighthouse, red and white, its lamp lit.
-	for (int32 I = 0; I < 5; ++I)
-	{
-		AddShape(CylinderMesh, FVector(4800, -2750, 50 + I * 100), FVector(1.3f - I * 0.12f, 1.3f - I * 0.12f, 1.0f),
-			I % 2 ? FLinearColor(0.85f, 0.1f, 0.1f) : FLinearColor(0.95f, 0.95f, 0.92f), 5);
-	}
-	AddShape(SphereMesh, FVector(4800, -2750, 560), FVector(0.9f), FLinearColor(1.0f, 0.95f, 0.6f), 5, FRotator::ZeroRotator, true, 8.0f);
-	AddShape(ConeMesh, FVector(4800, -2750, 650), FVector(1.1f, 1.1f, 0.8f), FLinearColor(0.2f, 0.2f, 0.25f), 5);
-	AddLight(FVector(4800, -2750, 600), FLinearColor(1.0f, 0.9f, 0.6f), 120.0f, 1600.0f, 5);
-	// 6 沖の的当て: target buoys out on the water.
-	for (int32 I = 0; I < 4; ++I)
-	{
-		const FVector Spot(5550 + I * 180, -3050 - (I % 2) * 220, 20);
-		for (int32 Band = 0; Band < 3; ++Band)
-		{
-			AddShape(CylinderMesh, Spot + FVector(0, 0, Band * 6), FVector(1.1f - Band * 0.35f, 1.1f - Band * 0.35f, 0.08f),
-				Band % 2 ? FLinearColor::White : FLinearColor(0.9f, 0.1f, 0.1f), 6);
-		}
-	}
-	// 7 港の司令塔: the harbour's command tower, the United States' flag on top.
-	const FLinearColor Steel(0.12f, 0.15f, 0.22f);
-	AddBlock(FVector(7150, -2500, 330), FVector(360, 360, 660), Steel, 7);
-	AddBlock(FVector(7150, -2500, 700), FVector(460, 460, 80), FLinearColor(0.7f, 0.08f, 0.1f), 7);
-	AddShape(CylinderMesh, FVector(7150, -2500, 860), FVector(0.1f, 0.1f, 2.4f), FLinearColor(0.4f, 0.4f, 0.45f), 7);
-	AddShape(SphereMesh, FVector(7150, -2500, 980), FVector(0.3f), FLinearColor(1.0f, 0.1f, 0.1f), 7, FRotator::ZeroRotator, true, 10.0f);
-	AddFlagPole(FVector2D(7000, -2250), FLinearColor(0.85f, 0.08f, 0.1f), 7, 420.0f);
-	// Boats.
-	for (const FVector2D& Spot : {FVector2D(2100, -3250), FVector2D(4500, -3350), FVector2D(6300, -2950)})
-	{
-		AddBlock(FVector(Spot, 18), FVector(260, 90, 40), FLinearColor(0.9f, 0.9f, 0.88f), 4);
-		AddBlock(FVector(Spot + FVector2D(-30, 0), 55), FVector(90, 70, 40), FLinearColor(0.2f, 0.4f, 0.75f), 4);
-	}
-
-	// ---- 8-13: 霧氷の森 (the shima-enaga's snowy forest). Snowy firs off the paths, drifts of snow, the little white birds everywhere.
-	{
-		int32 Placed = 0;
-		for (int32 Try = 0; Try < 900 && Placed < 100; ++Try)
-		{
-			const FVector2D Spot(Random.FRandRange(700.0f, 7600.0f), Random.FRandRange(500.0f, 3500.0f));
-			float Nearest = MAX_flt;
-			int32 NearestId = 8;
-			for (const int32 Id : {8, 9, 10, 11, 12, 13})
-			{
-				const float D = FVector2D::Distance(Spot, Nodes[NodeIndex(Id)].At);
-				if (D < Nearest)
-				{
-					Nearest = D;
-					NearestId = Id;
-				}
-			}
-			if (Nearest > 1050.0f || !Clear(Spot, 220.0f))
-			{
-				continue;
-			}
-			if (Random.FRand() < 0.78f)
-			{
-				AddSnowTree(Spot, Random.FRandRange(170.0f, 340.0f), NearestId, static_cast<float>(Try));
-			}
-			else
-			{
-				const float S = Random.FRandRange(1.2f, 2.6f);
-				AddShape(SphereMesh, FVector(Spot, 0.0f), FVector(S, S * 0.8f, S * 0.45f), FLinearColor(0.93f, 0.96f, 1.0f), NearestId);
-			}
-			++Placed;
-		}
-	}
-	// The birds: alone, in pairs and threes by the paths.
-	for (int32 Try = 0, Placed = 0; Try < 400 && Placed < 16; ++Try)
-	{
-		const FVector2D Spot(Random.FRandRange(800.0f, 7400.0f), Random.FRandRange(600.0f, 3300.0f));
-		int32 NearestId = 8;
-		float Nearest = MAX_flt;
-		for (const int32 Id : {8, 9, 10, 11, 12, 13})
-		{
-			const float D = FVector2D::Distance(Spot, Nodes[NodeIndex(Id)].At);
-			if (D < Nearest)
-			{
-				Nearest = D;
-				NearestId = Id;
-			}
-		}
-		if (Nearest > 900.0f || !Clear(Spot, 140.0f))
-		{
-			continue;
-		}
-		const int32 Flock = 1 + Placed % 3;
-		for (int32 B = 0; B < Flock; ++B)
-		{
-			AddSimae(FVector(Spot + FVector2D(B * 55.0f, (B % 2) * 40.0f), 0.0f), Random.FRandRange(120.0f, 240.0f), 2.2f, NearestId);
-		}
-		++Placed;
-	}
-	// 9 アリの巣: a mound poking out of the snow, dark holes.
-	AddShape(ConeMesh, FVector(2350, 2650, 100), FVector(5.5f, 5.5f, 2.0f), FLinearColor(0.45f, 0.3f, 0.16f), 9);
-	AddShape(ConeMesh, FVector(2350, 2650, 175), FVector(3.0f, 3.0f, 0.6f), FLinearColor(0.95f, 0.97f, 1.0f), 9);
-	for (const FVector& Hole : {FVector(2180, 2600, 70), FVector(2300, 2480, 110), FVector(2250, 2760, 60)})
-	{
-		AddShape(SphereMesh, Hole, FVector(0.4f, 0.4f, 0.25f), FLinearColor(0.03f, 0.02f, 0.01f), 9);
-	}
-	// 10 ふかふか雪原: deep drifts and snowmen.
-	for (int32 I = 0; I < 7; ++I)
-	{
-		const float Angle = 2.0f * PI * I / 7;
-		const FVector2D Spot = FVector2D(3650, 3000) + FVector2D(FMath::Cos(Angle) * 480.0f, FMath::Sin(Angle) * 340.0f);
-		if (!Clear(Spot, 140.0f))
-		{
-			continue;
-		}
-		if (I % 2)
-		{
-			AddShape(SphereMesh, FVector(Spot, 45), FVector(1.0f), FLinearColor(0.96f, 0.97f, 1.0f), 10);
-			AddShape(SphereMesh, FVector(Spot, 120), FVector(0.7f), FLinearColor(0.96f, 0.97f, 1.0f), 10);
-			AddMesh(ConeMesh, FVector(Spot + FVector2D(-38, 0), 122), FRotator(90.0f, 180.0f, 0.0f), FVector(0.12f, 0.12f, 0.35f),
-				Mid(LitMaterial, FLinearColor(1.0f, 0.45f, 0.05f)), 10);
-		}
-		else
-		{
-			AddShape(SphereMesh, FVector(Spot, 0), FVector(3.2f, 2.4f, 1.1f), FLinearColor(0.93f, 0.96f, 1.0f), 10);
-		}
-	}
-	// 11 妖精の舞踏会: a ring of glowing snowflakes.
-	for (int32 I = 0; I < 12; ++I)
-	{
-		const float Angle = 2.0f * PI * I / 12;
-		AddShape(SphereMesh, FVector(4750 + FMath::Cos(Angle) * 300, 2750 + FMath::Sin(Angle) * 300, 60 + (I % 3) * 30), FVector(0.22f),
-			I % 2 ? FLinearColor(0.5f, 0.9f, 1.0f) : FLinearColor(0.9f, 0.7f, 1.0f), 11, FRotator::ZeroRotator, true, 8.0f);
-	}
-	AddLight(FVector(4750, 2750, 150), FLinearColor(0.5f, 0.9f, 1.0f), 60.0f, 900.0f, 11);
-	// 12 大樹のぼり: the great tree, frosted white, birds on top.
-	AddShape(CylinderMesh, FVector(5950, 3250, 350), FVector(2.4f, 2.4f, 7.0f), FLinearColor(0.35f, 0.24f, 0.16f), 12);
-	AddShape(SphereMesh, FVector(5950, 3250, 760), FVector(7.0f, 7.0f, 4.0f), FLinearColor(0.85f, 0.92f, 0.98f), 12);
-	AddShape(SphereMesh, FVector(5700, 3050, 640), FVector(4.0f, 4.0f, 2.6f), FLinearColor(0.78f, 0.88f, 0.96f), 12);
-	AddShape(SphereMesh, FVector(6200, 3450, 650), FVector(4.0f, 4.0f, 2.6f), FLinearColor(0.78f, 0.88f, 0.96f), 12);
-	AddSimae(FVector(5800, 3000, 930), 200.0f, 2.6f, 12);
-	AddSimae(FVector(5880, 2960, 935), 160.0f, 2.6f, 12);
-	// 13 森の司令塔: a log fort under snow, the United States' flag.
-	for (int32 I = 0; I < 14; ++I)
-	{
-		const float Angle = 2.0f * PI * I / 14;
-		const FVector Post(7150 + FMath::Cos(Angle) * 330, 2550 + FMath::Sin(Angle) * 330, 110);
-		AddShape(CylinderMesh, Post, FVector(0.4f, 0.4f, 2.2f), FLinearColor(0.4f, 0.26f, 0.14f), 13);
-		AddShape(SphereMesh, Post + FVector(0, 0, 112), FVector(0.42f, 0.42f, 0.2f), FLinearColor(0.95f, 0.97f, 1.0f), 13);
-	}
-	AddBlock(FVector(7150, 2550, 280), FVector(260, 260, 560), FLinearColor(0.32f, 0.2f, 0.1f), 13);
-	AddBlock(FVector(7150, 2550, 590), FVector(340, 340, 60), FLinearColor(0.7f, 0.08f, 0.1f), 13);
-	AddBlock(FVector(7150, 2550, 628), FVector(330, 330, 18), FLinearColor(0.95f, 0.97f, 1.0f), 13);
-	AddFlagPole(FVector2D(7000, 2300), FLinearColor(0.85f, 0.08f, 0.1f), 13, 420.0f);
-
-	// ---- 14-15 and the gate: the path through the clouds to the temple.
-	for (int32 I = 0; I < 26; ++I)
-	{
-		const FVector2D Spot(Random.FRandRange(7300.0f, 11600.0f), Random.FRandRange(-2300.0f, 2300.0f));
-		if (!Clear(Spot, 380.0f))
-		{
-			continue;
-		}
-		const int32 PartOwner = Spot.X < 8800.0f ? 14 : Spot.X < 10100.0f ? 15 : ChaosImpactSolo::GateToMap2;
-		AddCloudPuff(FVector(Spot, Random.FRandRange(30.0f, 120.0f)), Random.FRandRange(150.0f, 300.0f), PartOwner, FLinearColor(0.98f, 0.97f, 1.0f));
-	}
-	// 14: red gates over the path, one after another.
-	for (const float X : {7500.0f, 8550.0f, 8900.0f})
-	{
-		const FLinearColor Red(0.85f, 0.12f, 0.08f);
-		AddShape(CylinderMesh, FVector(X, -300, 200), FVector(0.4f, 0.4f, 4.0f), Red, 14);
-		AddShape(CylinderMesh, FVector(X, 300, 200), FVector(0.4f, 0.4f, 4.0f), Red, 14);
-		AddBlock(FVector(X, 0, 410), FVector(50, 760, 36), Red, 14);
-		AddBlock(FVector(X, 0, 440), FVector(60, 840, 26), FLinearColor(0.08f, 0.06f, 0.06f), 14);
-	}
-	// 15 空中神殿: colonnades either side, a golden ring round the altar.
-	const FLinearColor Marble(0.92f, 0.88f, 0.8f);
-	for (const float Side : {-1.0f, 1.0f})
-	{
-		for (int32 I = 0; I < 5; ++I)
-		{
-			AddPillar(FVector2D(9000 + I * 220, Side * 560), 440.0f, 34.0f, Marble, 15);
-		}
-		AddBlock(FVector(9440, Side * 560, 470), FVector(1100, 150, 40), FLinearColor(1.0f, 0.75f, 0.3f), 15);
-		AddBlock(FVector(9440, Side * 620, 500), FVector(1060, 90, 30), Marble, 15);
-	}
-	AddSlab(Blob(FVector2D(9400, 0), FVector2D(470, 470), 48, 0.0f, 0.0f), 14.0f, 10.0f, 4.0f, FLinearColor(1.0f, 0.8f, 0.35f),
-		FLinearColor(0.6f, 0.4f, 0.1f), 15);
-	AddLight(FVector(9400, 0, 500), FLinearColor(1.0f, 0.8f, 0.5f), 80.0f, 1600.0f, 15);
-	// Floating islands off the edges.
-	for (int32 I = 0; I < 6; ++I)
-	{
-		const FVector2D Spot(1500 + I * 1700, (I % 2 ? 1.0f : -1.0f) * Random.FRandRange(4300.0f, 5000.0f));
-		const float Size = Random.FRandRange(260.0f, 480.0f);
-		const float Z = Random.FRandRange(-300.0f, 250.0f);
-		AddSlab(Blob(Spot, FVector2D(Size, Size * 0.8f), 12, 0.25f, I * 3.0f), Z, Size * 0.9f, 12.0f, FLinearColor(0.3f, 0.52f, 0.2f),
-			FLinearColor(0.35f, 0.24f, 0.15f));
-		AddTree(Spot, Size * 0.6f, FLinearColor(0.15f, 0.45f, 0.15f), 0, I * 7.0f);
-	}
-}
-
-void AChaosImpactWorldMap::BuildScenery2()
-{
-	FRandomStream Random(4321);
-	const auto Clear = [this](const FVector2D& P, const float Margin)
-	{
-		for (const FEdge& Edge : Edges)
-		{
-			for (int32 I = 0; I + 1 < Edge.Points.Num(); ++I)
-			{
-				FVector2D Closest;
-				if (MapSegDist(P, FVector2D(Edge.Points[I]), FVector2D(Edge.Points[I + 1]), Closest) < Margin)
-				{
-					return false;
-				}
-			}
-		}
-		for (const FNode& Node : Nodes)
-		{
-			if (FVector2D::Distance(P, Node.At) < NodeRadius + Margin)
-			{
-				return false;
-			}
-		}
-		return true;
-	};
-	const auto Nearest = [this](const FVector2D& P, std::initializer_list<int32> Ids)
-	{
-		int32 Best = *Ids.begin();
-		float BestDistance = MAX_flt;
-		for (const int32 Id : Ids)
-		{
-			const float D = FVector2D::Distance(P, Nodes[NodeIndex(Id)].At);
-			if (D < BestDistance)
-			{
-				BestDistance = D;
-				Best = Id;
-			}
-		}
-		return Best;
-	};
-	const FLinearColor RedGlow(1.0f, 0.08f, 0.12f);
-
-	// ---- The border: watchtowers with searchlights either side of the gate.
-	for (const float Side : {-1.0f, 1.0f})
-	{
-		const FVector2D Spot(300, Side * 900);
-		AddBlock(FVector(Spot, 260), FVector(180, 180, 520), FLinearColor(0.08f, 0.07f, 0.1f), ChaosImpactSolo::GateToMap1);
-		AddBlock(FVector(Spot, 540), FVector(260, 260, 60), FLinearColor(0.25f, 0.03f, 0.05f), ChaosImpactSolo::GateToMap1);
-		AddShape(SphereMesh, FVector(Spot, 600), FVector(0.5f), RedGlow, ChaosImpactSolo::GateToMap1, FRotator::ZeroRotator, true, 10.0f);
-		AddLight(FVector(Spot, 640), RedGlow, 80.0f, 1300.0f, ChaosImpactSolo::GateToMap1);
-	}
-	// Barbed wire walls along the border.
-	for (int32 I = 0; I < 7; ++I)
-	{
-		for (const float Side : {-1.0f, 1.0f})
-		{
-			const FVector2D Spot(-300 + I * 40, Side * (1300 + I * 120));
-			AddBlock(FVector(Spot, 70), FVector(60, 180, 140), FLinearColor(0.1f, 0.09f, 0.12f), ChaosImpactSolo::GateToMap1, Side * 30.0f);
-		}
-	}
-
-	// ---- 16-21: the ice state. Ice spikes and snow drifts, a station, mirrors, statues; the state hall.
-	for (int32 Try = 0, Placed = 0; Try < 700 && Placed < 70; ++Try)
-	{
-		const FVector2D Spot(Random.FRandRange(500.0f, 7600.0f), Random.FRandRange(-3600.0f, -500.0f));
-		const int32 PartOwner = Nearest(Spot, {16, 17, 18, 19, 20, 21});
-		if (FVector2D::Distance(Spot, Nodes[NodeIndex(PartOwner)].At) > 1050.0f || !Clear(Spot, 200.0f))
-		{
-			continue;
-		}
-		if (Random.FRand() < 0.6f)
-		{
-			const float H = Random.FRandRange(120.0f, 380.0f);
-			AddShape(ConeMesh, FVector(Spot, H * 0.5f), FVector(H / 260.0f, H / 260.0f, H / 100.0f), FLinearColor(0.35f, 0.75f, 1.0f), PartOwner,
-				FRotator(Random.FRandRange(-12.0f, 12.0f), 0.0f, Random.FRandRange(-12.0f, 12.0f)), true, 0.9f);
-		}
-		else
-		{
-			AddShape(SphereMesh, FVector(Spot, 0), FVector(Random.FRandRange(2.0f, 4.0f), Random.FRandRange(2.0f, 4.0f), 1.2f),
-				FLinearColor(0.75f, 0.82f, 0.95f), PartOwner);
-		}
-		++Placed;
-	}
-	// 16 雪原の駅: a platform and a train.
-	AddBlock(FVector(1250, -2050, 30), FVector(700, 160, 60), FLinearColor(0.3f, 0.32f, 0.38f), 16);
-	for (int32 I = 0; I < 3; ++I)
-	{
-		AddBlock(FVector(1000 + I * 260, -2280, 90), FVector(240, 130, 150), I == 0 ? RedGlow * 0.5f : FLinearColor(0.15f, 0.18f, 0.3f), 16);
-	}
-	// 18 氷鏡の回廊: tall mirror panels.
-	for (int32 I = 0; I < 5; ++I)
-	{
-		AddMesh(CubeMesh, FVector(3200 + I * 160, -2950 - (I % 2) * 80, 200), FRotator(0.0f, 20.0f * (I % 2 ? 1 : -1), 0.0f),
-			FVector(0.08f, 1.2f, 4.0f), Mid(GlowMaterial, FLinearColor(0.4f, 0.8f, 1.0f), 1.6f), 18);
-	}
-	// 20 氷像割り: statues of the president (a ball on a body) in ice.
-	for (int32 I = 0; I < 3; ++I)
-	{
-		const FVector2D Spot(5550 + I * 260, -3150 + (I % 2) * 140);
-		AddShape(CylinderMesh, FVector(Spot, 60), FVector(0.9f, 0.9f, 1.2f), FLinearColor(0.6f, 0.85f, 1.0f), 20);
-		AddShape(SphereMesh, FVector(Spot, 170), FVector(0.95f), FLinearColor(0.75f, 0.92f, 1.0f), 20, FRotator::ZeroRotator, true, 0.8f);
-	}
-	// 21 氷の州庁: an ice fortress.
-	AddBlock(FVector(7150, -2550, 300), FVector(420, 420, 600), FLinearColor(0.15f, 0.25f, 0.4f), 21);
-	for (const FVector2D& Corner : {FVector2D(-230, -230), FVector2D(230, -230), FVector2D(-230, 230), FVector2D(230, 230)})
-	{
-		AddShape(ConeMesh, FVector(FVector2D(7150, -2550) + Corner, 700), FVector(1.4f, 1.4f, 2.4f), FLinearColor(0.4f, 0.8f, 1.0f), 21,
-			FRotator::ZeroRotator, true, 1.4f);
-	}
-	AddFlagPole(FVector2D(7000, -2250), RedGlow * 0.8f, 21, 420.0f);
-	AddLight(FVector(7150, -2550, 700), FLinearColor(0.3f, 0.7f, 1.0f), 90.0f, 1500.0f, 21);
-
-	// ---- 22-27: the fire state. Rivers of lava, a volcano, hot springs, a foundry, an arena; the state hall.
-	for (int32 River = 0; River < 3; ++River)
-	{
-		TArray<FVector> Flow;
-		const float Y0 = 3500.0f - River * 400.0f;
-		for (int32 S = 0; S <= 24; ++S)
-		{
-			const float X = 600.0f + S * 290.0f;
-			Flow.Add(FVector(X, Y0 + FMath::Sin(S * 0.7f + River) * 260.0f + River * 120.0f, 0.0f));
-		}
-		FMapMesh Lava;
-		MapStrip(Lava, Flow, 0.0, MapLength(Flow), 110.0f - River * 20.0f, 9.0f, 4.0f, FLinearColor::White);
-		UProceduralMeshComponent* Part = AddProc(TEXT("Lava"), River == 0 ? 25 : River == 1 ? 23 : 22,
-			Mid(GlowMaterial, FLinearColor(1.0f, 0.3f, 0.02f), 5.0f), false);
-		Part->CreateMeshSection_LinearColor(0, Lava.V, Lava.T, Lava.N, Lava.UV, Lava.C, TArray<FProcMeshTangent>(), false);
-	}
-	// 24 噴火口: the volcano, glowing at its top.
-	AddShape(ConeMesh, FVector(3550, 3150, 380), FVector(12.0f, 12.0f, 7.6f), FLinearColor(0.12f, 0.05f, 0.04f), 24);
-	AddShape(CylinderMesh, FVector(3550, 3150, 745), FVector(2.2f, 2.2f, 0.12f), FLinearColor(1.0f, 0.35f, 0.02f), 24, FRotator::ZeroRotator, true, 8.0f);
-	AddLight(FVector(3550, 3150, 900), FLinearColor(1.0f, 0.35f, 0.05f), 200.0f, 2600.0f, 24);
-	// 22 温泉街: small houses, steam.
-	for (int32 I = 0; I < 5; ++I)
-	{
-		const FVector2D Spot(800 + I * 240, 2000 + (I % 2) * 220);
-		if (!Clear(Spot, 150.0f))
-		{
-			continue;
-		}
-		AddBlock(FVector(Spot, 70), FVector(160, 140, 140), FLinearColor(0.25f, 0.12f, 0.08f), 22);
-		AddMesh(ConeMesh, FVector(Spot, 175), FRotator(0.0f, 45.0f, 0.0f), FVector(2.4f, 2.4f, 0.8f), Mid(LitMaterial, FLinearColor(0.1f, 0.06f, 0.05f)), 22);
-		AddCloudPuff(FVector(Spot + FVector2D(0, 120), 240), 90.0f, 22, FLinearColor(0.5f, 0.45f, 0.48f));
-	}
-	// 23 鋳造所: blocks, chimneys, glowing vents.
-	AddBlock(FVector(2450, 2700, 160), FVector(520, 380, 320), FLinearColor(0.12f, 0.1f, 0.1f), 23);
-	for (int32 I = 0; I < 3; ++I)
-	{
-		AddShape(CylinderMesh, FVector(2300 + I * 150, 2780, 450), FVector(0.6f, 0.6f, 3.2f), FLinearColor(0.15f, 0.12f, 0.12f), 23);
-		AddMesh(CubeMesh, FVector(2190, 2580 + I * 110, 120), FRotator::ZeroRotator, FVector(0.02f, 0.7f, 0.5f), Mid(GlowMaterial, FLinearColor(1.0f, 0.35f, 0.02f), 6.0f), 23);
-	}
-	// 25 闘技場: a ring of walls.
-	for (int32 I = 0; I < 16; ++I)
-	{
-		const float Angle = 2.0f * PI * I / 16;
-		AddBlock(FVector(4750 + FMath::Cos(Angle) * 420, 2850 + FMath::Sin(Angle) * 420, 90), FVector(60, 160, 180),
-			FLinearColor(0.22f, 0.08f, 0.06f), 25, FMath::RadiansToDegrees(Angle));
-	}
-	// 26 炎と氷: half red, half blue.
-	AddSlab(Blob(FVector2D(5850, 3250), FVector2D(320, 320), 24, 0.0f, 0.0f), 14.0f, 10.0f, 4.0f, FLinearColor(0.9f, 0.2f, 0.05f), FLinearColor(0.4f, 0.1f, 0.0f), 26);
-	AddSlab(Blob(FVector2D(5850, 3250), FVector2D(160, 320), 24, 0.0f, 0.0f), 16.0f, 10.0f, 4.0f, FLinearColor(0.1f, 0.45f, 1.0f), FLinearColor(0.05f, 0.2f, 0.5f), 26);
-	// 27 炎の州庁.
-	AddBlock(FVector(7150, 2550, 300), FVector(420, 420, 600), FLinearColor(0.2f, 0.06f, 0.04f), 27);
-	AddBlock(FVector(7150, 2550, 640), FVector(480, 480, 80), FLinearColor(0.08f, 0.02f, 0.02f), 27);
-	AddShape(SphereMesh, FVector(7150, 2550, 760), FVector(1.6f), FLinearColor(1.0f, 0.3f, 0.02f), 27, FRotator::ZeroRotator, true, 6.0f);
-	AddFlagPole(FVector2D(7000, 2250), RedGlow * 0.8f, 27, 420.0f);
-	// Rocks of the fire state.
-	for (int32 Try = 0, Placed = 0; Try < 500 && Placed < 40; ++Try)
-	{
-		const FVector2D Spot(Random.FRandRange(500.0f, 7600.0f), Random.FRandRange(500.0f, 3600.0f));
-		const int32 PartOwner = Nearest(Spot, {22, 23, 24, 25, 26, 27});
-		if (FVector2D::Distance(Spot, Nodes[NodeIndex(PartOwner)].At) > 1050.0f || !Clear(Spot, 200.0f))
-		{
-			continue;
-		}
-		const float S = Random.FRandRange(0.6f, 1.6f);
-		AddMesh(CubeMesh, FVector(Spot, 30.0f * S), FRotator(Random.FRandRange(0.0f, 30.0f), Random.FRandRange(0.0f, 90.0f), Random.FRandRange(0.0f, 30.0f)),
-			FVector(S, S * 0.8f, S * 0.7f), Mid(LitMaterial, FLinearColor(0.1f, 0.05f, 0.04f)), PartOwner);
-		++Placed;
-	}
-
-	// ---- 28-30: the capital.
-	// 28 ボール没収工場: the factory, and a mountain of confiscated balls.
-	AddBlock(FVector(8100, -950, 250), FVector(600, 500, 500), FLinearColor(0.14f, 0.13f, 0.15f), 28);
-	for (int32 I = 0; I < 3; ++I)
-	{
-		AddShape(CylinderMesh, FVector(7900 + I * 200, -1100, 650), FVector(0.7f, 0.7f, 4.0f), FLinearColor(0.16f, 0.14f, 0.16f), 28);
-		AddShape(SphereMesh, FVector(7900 + I * 200, -1100, 880), FVector(0.5f), RedGlow, 28, FRotator::ZeroRotator, true, 6.0f);
-	}
-	const FLinearColor BallColors[] = {{1.0f, 0.2f, 0.1f}, {0.1f, 0.5f, 1.0f}, {1.0f, 0.8f, 0.1f}, {0.2f, 0.85f, 0.4f}, {0.95f, 0.95f, 0.95f}};
-	for (int32 I = 0; I < 46; ++I)
-	{
-		const float Angle = Random.FRandRange(0.0f, 2.0f * PI);
-		const float Dist = Random.FRandRange(0.0f, 340.0f);
-		const FVector2D Spot = FVector2D(8150, 950) + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Dist;
-		AddShape(SphereMesh, FVector(Spot, 30 + (340.0f - Dist) * 0.7f), FVector(0.6f), BallColors[I % 5], 28);
-	}
-	// 29 首都の大通り: red banners and lamps lining the avenue, ball statues.
-	for (int32 I = 0; I < 5; ++I)
-	{
-		for (const float Side : {-1.0f, 1.0f})
-		{
-			const FVector2D Spot(8600 + I * 300, Side * 430);
-			AddShape(CylinderMesh, FVector(Spot, 200), FVector(0.12f, 0.12f, 4.0f), FLinearColor(0.2f, 0.18f, 0.2f), 29);
-			AddMesh(CubeMesh, FVector(Spot + FVector2D(0, Side * 50), 260), FRotator::ZeroRotator, FVector(0.04f, 0.8f, 2.2f),
-				Mid(GlowMaterial, RedGlow, 1.6f), 29);
-			AddShape(SphereMesh, FVector(Spot, 410), FVector(0.3f), FLinearColor(1.0f, 0.75f, 0.4f), 29, FRotator::ZeroRotator, true, 5.0f);
-		}
-	}
-	for (const float Side : {-1.0f, 1.0f})
-	{
-		AddShape(CylinderMesh, FVector(9300, Side * 1000, 80), FVector(2.0f, 2.0f, 1.6f), FLinearColor(0.2f, 0.18f, 0.22f), 29);
-		AddShape(SphereMesh, FVector(9300, Side * 1000, 280), FVector(2.6f), FLinearColor(0.85f, 0.7f, 0.3f), 29);
-	}
-	AddLight(FVector(9300, 0, 500), RedGlow, 70.0f, 1800.0f, 29);
-	// 30 ホワイトボールハウス: the white house with a great ball for a dome, lit red from below.
-	const FLinearColor White(0.92f, 0.92f, 0.95f);
-	AddBlock(FVector(11350, 0, 220), FVector(700, 1600, 440), White, 30);
-	AddBlock(FVector(11350, 0, 455), FVector(760, 1660, 30), MapScale(White, 0.85f), 30);
-	for (int32 I = 0; I < 8; ++I)
-	{
-		AddPillar(FVector2D(10960, -630 + I * 180), 420.0f, 30.0f, White, 30);
-	}
-	AddShape(SphereMesh, FVector(11350, 0, 780), FVector(6.2f), White, 30);
-	AddShape(SphereMesh, FVector(11050, 0, 780), FVector(0.2f, 3.0f, 3.0f), FLinearColor(0.85f, 0.1f, 0.12f), 30);
-	AddFlagPole(FVector2D(11350, 0), RedGlow * 0.8f, 30, 1280.0f);
-	AddLight(FVector(10800, -700, 120), RedGlow, 160.0f, 1800.0f, 30);
-	AddLight(FVector(10800, 700, 120), RedGlow, 160.0f, 1800.0f, 30);
-	// Dark spires round the edge of the land.
-	for (int32 I = 0; I < 22; ++I)
-	{
-		const float Angle = 2.0f * PI * I / 22;
-		const FVector2D Spot = BoardBounds.GetCenter() + FVector2D(FMath::Cos(Angle) * (BoardBounds.GetExtent().X - 900.0f),
-			FMath::Sin(Angle) * (BoardBounds.GetExtent().Y - 700.0f));
-		if (!Clear(Spot, 500.0f) || Spot.X < BoardBounds.GetCenter().X - BoardBounds.GetExtent().X * 0.6f)
-		{
-			continue;
-		}
-		const float H = Random.FRandRange(400.0f, 900.0f);
-		AddShape(ConeMesh, FVector(Spot, H * 0.5f), FVector(H / 400.0f, H / 400.0f, H / 100.0f), FLinearColor(0.05f, 0.03f, 0.07f), 0);
-	}
-}
 
 // =====================================================================================================================
 // Progress on the map
@@ -1618,7 +753,7 @@ void AChaosImpactWorldMap::ApplyProgress(const bool bAnimate)
 	RevealQueue.Reset();
 	for (FNode& Node : Nodes)
 	{
-		const bool bGateHome = Node.Id == ChaosImpactSolo::GateToMap1;
+		const bool bGateHome = ChaosImpactSolo::IsEntrance(Node.Id);
 		Node.bRevealed = bGateHome || Progress->IsRevealed(Node.Id);
 		const bool bShown = !bAnimate || bGateHome || Progress->Shown.Contains(Node.Id);
 		if (!Node.bRevealed)
@@ -1692,7 +827,7 @@ void AChaosImpactWorldMap::UpdateEdgesOpen()
 void AChaosImpactWorldMap::UpdateNodeLook(const float DeltaSeconds)
 {
 	const float Time = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
-	const bool bDark = MapIndex == 2;
+	const FTheme& Theme = GetTheme();
 	for (FNode& Node : Nodes)
 	{
 		const bool bVisible = Node.Reveal > 0.01f;
@@ -1710,12 +845,14 @@ void AChaosImpactWorldMap::UpdateNodeLook(const float DeltaSeconds)
 		const FChaosImpactSoloStageInfo* Info = ChaosImpactSolo::FindStage(Node.Id);
 		const bool bGate = Info && Info->Kind == EChaosImpactSoloStageKind::Gate;
 		const bool bCleared = Progress->IsCleared(Node.Id);
-		const bool bAvailable = Node.Id == ChaosImpactSolo::GateToMap1 || Progress->IsAvailable(Node.Id);
+		const bool bAvailable = ChaosImpactSolo::IsEntrance(Node.Id) || Progress->IsAvailable(Node.Id);
 		const bool bReady = bGate || !ChaosImpactSolo::GetLevelPackage(Node.Id).IsEmpty();
 		const bool bBoss = Info && (Info->Kind == EChaosImpactSoloStageKind::Boss || Info->Kind == EChaosImpactSoloStageKind::Story);
-		const bool bChallenge = Info && Info->Kind == EChaosImpactSoloStageKind::Challenge;
+		const bool bChallenge = Info && Info->Kind == EChaosImpactSoloStageKind::MiniGame;
+		const bool bRoad = ChaosImpactSolo::IsRoadEnd(Node.Id);
 		// Colours by state: waiting to be played (fire), cleared (ice and gold), locked (grey), not made yet (dim).
-		FLinearColor Glow = bGate ? (bAvailable ? FLinearColor(0.6f, 0.3f, 1.0f) : FLinearColor(0.3f, 0.3f, 0.34f))
+		FLinearColor Glow = bRoad ? (bAvailable ? Theme.RoadDash : FLinearColor(0.3f, 0.3f, 0.34f))
+			: bGate ? (bAvailable ? FLinearColor(0.6f, 0.3f, 1.0f) : FLinearColor(0.3f, 0.3f, 0.34f))
 			: bCleared ? FLinearColor(0.3f, 0.75f, 1.0f)
 			: !bAvailable ? FLinearColor(0.3f, 0.3f, 0.34f)
 			: bBoss ? FLinearColor(1.0f, 0.12f, 0.1f)
@@ -1726,9 +863,10 @@ void AChaosImpactWorldMap::UpdateNodeLook(const float DeltaSeconds)
 			Glow = MapScale(Glow, 0.5f);
 		}
 		const float Pulse = bAvailable && !bCleared ? 0.75f + 0.25f * FMath::Sin(Time * 3.2f + Node.Id) : 1.0f;
-		const FLinearColor TopColor = bGate ? FLinearColor(0.32f, 0.2f, 0.5f)
+		const FLinearColor TopColor = bRoad ? MapScale(Theme.RoadEdge, 1.6f)
+			: bGate ? FLinearColor(0.32f, 0.2f, 0.5f)
 			: bCleared ? FLinearColor(0.82f, 0.9f, 1.0f)
-			: bAvailable ? (bDark ? FLinearColor(0.35f, 0.08f, 0.08f) : FLinearColor(0.95f, 0.85f, 0.6f))
+			: bAvailable ? Theme.TopOpen
 			: FLinearColor(0.32f, 0.31f, 0.33f);
 		if (Node.Top)
 		{
@@ -1918,16 +1056,37 @@ void AChaosImpactWorldMap::PlacePlayer()
 	}
 	if (!HasNode(At) || !Nodes[NodeIndex(At)].bRevealed)
 	{
-		At = MapIndex == 2 ? ChaosImpactSolo::GateToMap1 : 1;
+		// (The map's first node: where it is come onto.)
+		At = Nodes.Num() ? Nodes[0].Id : 1;
 	}
 	const float HalfHeight = Player->GetCapsuleComponent() ? Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
 	const FVector Spot = GetNodeLocation(At) + FVector(0.0f, 0.0f, HalfHeight + 4.0f);
 	Player->SetActorLocationAndRotation(Spot, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
 	Player->SetMapWalker(true);
+	// Stage to stage only (a push of the stick runs to the next): no walking about the board.
+	Player->SetMapNodeTravel(true);
+	Player->SetExplorationMode(true, 0.0f);
+	LastWorld = At == ChaosImpactSolo::GateToMap1 ? 3 : At == ChaosImpactSolo::GateToMap2 ? 4 : MapIndex;
+	if (At == ChaosImpactSolo::GateToMap1 || At == ChaosImpactSolo::GateToMap2)
+	{
+		// Out of the gate's white.
+		ArriveWhiteAt = FPlatformTime::Seconds();
+	}
+	if (ChaosImpactSolo::IsRoadEnd(At))
+	{
+		// Come by the road: in from off the board's edge along it (UpdateArrival), then on to the stage beside it.
+		bArriving = true;
+		bArrivalStarted = false;
+		ArriveNode = At;
+		AutoDashNode = ChaosImpactSolo::GetRoadNeighbour(At);
+		const FVector2D Out = GetRoadOutward(At);
+		Player->SetActorLocation(Spot + FVector(Out.X, Out.Y, 0.0f) * 1300.0f, false, nullptr, ETeleportType::TeleportPhysics);
+		Player->SetActorRotation(FRotator(0.0f, FMath::RadiansToDegrees(FMath::Atan2(-Out.Y, -Out.X)), 0.0f));
+	}
 	UE_LOG(LogTemp, Display, TEXT("World map %d: the player starts on %d at %s"), MapIndex, At, *Spot.ToString());
-	CameraFocus = Spot;
+	CameraFocus = bArriving ? Player->GetActorLocation() : Spot;
 	bCameraFocusSet = false;
-	if (IsRevealing())
+	if (IsRevealing() && !bArriving)
 	{
 		SetPlayerFrozen(true);
 	}
@@ -1970,10 +1129,16 @@ void AChaosImpactWorldMap::Tick(const float DeltaSeconds)
 	PaintFogMask();
 	if (Player && bPlaced)
 	{
-		UpdateConstraint(Player);
+		UpdateArrival(Player, DeltaSeconds);
+		if (!IsOnRoad())
+		{
+			UpdateConstraint(Player);
+		}
 		UpdateInput(Player);
 		UpdateAutoWalk(Player);
+		UpdateTravel(Player, DeltaSeconds);
 		UpdateFocus(Player, DeltaSeconds);
+		UpdateEnter();
 	}
 	// Over a second into the whole-map view and back, easing out of one view and into the other.
 	ChaosImpactEase::Toggle(OverviewLinear, bOverview, DeltaSeconds, 1.3f);
@@ -2152,6 +1317,7 @@ void AChaosImpactWorldMap::UpdateFocus(AChaosImpactCharacter* Player, const floa
 		{
 			ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiMove);
 			ArrivedAt = FPlatformTime::Seconds();
+			NoteWorldEntered(Found);
 		}
 		FocusedNode = Found;
 	}
@@ -2169,7 +1335,7 @@ void AChaosImpactWorldMap::UpdateFocus(AChaosImpactCharacter* Player, const floa
 void AChaosImpactWorldMap::UpdateInput(AChaosImpactCharacter* Player)
 {
 	AChaosImpactPlayerController* PC = Cast<AChaosImpactPlayerController>(Player->GetController());
-	if (!PC || !PC->IsGameplayActive() || bLeaving)
+	if (!PC || !PC->IsGameplayActive() || bLeaving || bArriving)
 	{
 		bConfirmHeld = true;
 		bClickHeld = true;
@@ -2195,10 +1361,26 @@ void AChaosImpactWorldMap::UpdateInput(AChaosImpactCharacter* Player)
 	if (!bInputReleasedSinceArrival)
 	{
 		const bool bAnyDown = PC->IsInputKeyDown(EKeys::LeftMouseButton) || PC->IsInputKeyDown(EKeys::Enter) || PC->IsInputKeyDown(EKeys::SpaceBar)
-			|| PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Bottom) || ChaosImpactSettings::IsActionDown(PC, EChaosImpactAction::Throw);
+			|| PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Bottom) || PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Right) || ChaosImpactSettings::IsActionDown(PC, EChaosImpactAction::Throw);
 		bInputReleasedSinceArrival = InputReadyAt >= 0.0 && Now >= InputReadyAt && !bAnyDown;
 		bConfirmHeld = true;
 		bClickHeld = true;
+		return;
+	}
+	// (2026-11-22) コースセレクト: open, it takes every button; Tab or the View / Select button opens it.
+	if (bCourse)
+	{
+		UpdateCourseInput(PC);
+		return;
+	}
+	if (bDifficultyPick)
+	{
+		UpdateDifficultyInput(PC);
+		return;
+	}
+	if (!IsRevealing() && (PC->WasInputKeyJustPressed(EKeys::Tab) || PC->WasInputKeyJustPressed(EKeys::Gamepad_Special_Left)))
+	{
+		OpenCourseSelect();
 		return;
 	}
 	const bool bClick = PC->IsInputKeyDown(EKeys::LeftMouseButton);
@@ -2212,11 +1394,15 @@ void AChaosImpactWorldMap::UpdateInput(AChaosImpactCharacter* Player)
 			: PC->DeprojectMousePositionToWorld(Origin, Direction);
 	};
 	bClickHeld = bClick;
+	// (The pad's decide as the player has it: a Switch's right button when set so.)
+	const EChaosImpactDevice PadDevice = ChaosImpactHints::IsPad(ChaosImpactHints::GetDevice(PC)) ? ChaosImpactHints::GetDevice(PC) : EChaosImpactDevice::Xbox;
+	const FKey PadConfirm = ChaosImpactHints::ConfirmKey(PadDevice);
+	const FKey PadBack = ChaosImpactHints::BackKey(PadDevice);
 	const bool bConfirm = PC->IsInputKeyDown(EKeys::Enter) || PC->IsInputKeyDown(EKeys::SpaceBar)
-		|| PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Bottom)
+		|| PC->IsInputKeyDown(PadConfirm)
 		|| (!bClick && ChaosImpactSettings::IsActionDown(PC, EChaosImpactAction::Throw));
 	const bool bConfirmEdge = (bConfirm && !bConfirmHeld) || PC->WasInputKeyJustPressed(EKeys::Enter)
-		|| PC->WasInputKeyJustPressed(EKeys::SpaceBar) || PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Bottom);
+		|| PC->WasInputKeyJustPressed(EKeys::SpaceBar) || PC->WasInputKeyJustPressed(PadConfirm);
 	bConfirmHeld = bConfirm;
 	if (IsRevealing())
 	{
@@ -2270,6 +1456,11 @@ void AChaosImpactWorldMap::UpdateInput(AChaosImpactCharacter* Player)
 			PC->GetViewportSize(SizeX, SizeY);
 			const FVector2D Size(SizeX / DpiScale, SizeY / DpiScale);
 			const FVector2D Local = TapStart / DpiScale;
+			if (!bOverview && UChaosImpactWorldMapWidget::PhoneCourseRect(Size).ExpandBy(8.0).IsInside(Local))
+			{
+				OpenCourseSelect();
+				return;
+			}
 			if (UChaosImpactWorldMapWidget::PhoneOverviewRect(Size).ExpandBy(8.0).IsInside(Local))
 			{
 				SetOverview(!bOverview);
@@ -2312,7 +1503,7 @@ void AChaosImpactWorldMap::UpdateInput(AChaosImpactCharacter* Player)
 	}
 	if (bOverview)
 	{
-		if (bConfirmEdge || PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Right))
+		if (bConfirmEdge || PC->WasInputKeyJustPressed(PadBack))
 		{
 			SetOverview(false);
 		}
@@ -2330,14 +1521,14 @@ void AChaosImpactWorldMap::UpdateInput(AChaosImpactCharacter* Player)
 					if (Node.bRevealed && Node.Reveal >= 0.99f && FVector2D::Distance(P, Node.At) < NodeRadius * 2.2f)
 					{
 						SetOverview(false);
-						const bool bOpen = Node.Id == ChaosImpactSolo::GateToMap1 || Progress->IsAvailable(Node.Id) || Progress->IsCleared(Node.Id);
+						const bool bOpen = ChaosImpactSolo::IsEntrance(Node.Id) || Progress->IsAvailable(Node.Id) || Progress->IsCleared(Node.Id);
 						if (bOpen)
 						{
 							WarpToNode(Node.Id);
 						}
 						else
 						{
-							WalkTo(Node.Id);
+							BeginDash(Node.Id);
 						}
 						break;
 					}
@@ -2379,22 +1570,25 @@ void AChaosImpactWorldMap::UpdateInput(AChaosImpactCharacter* Player)
 				}
 				else
 				{
-					WalkTo(Node.Id);
+					BeginDash(Node.Id);
 				}
 				return;
 			}
 		}
-		TArray<FVector> Route;
-		const FVector Goal = ClampToPaths(Hit);
-		if (IsWalkable(Hit) || FVector::Dist2D(Goal, Hit) < 400.0f)
+		int32 Nearest = 0;
+		double NearestDistance = 900.0;
+		for (const FNode& Node : Nodes)
 		{
-			if (PlanRoute(Player->GetActorLocation(), IsWalkable(Hit) ? Hit : Goal, Route))
+			const double Distance = FVector2D::Distance(P, Node.At);
+			if (Node.bRevealed && Node.Reveal >= 0.99f && Distance < NearestDistance)
 			{
-				AutoRoute = MoveTemp(Route);
-				AutoIndex = 0;
-				AutoWalkTime = 0.0f;
-				AutoGoalNode = 0;
+				Nearest = Node.Id;
+				NearestDistance = Distance;
 			}
+		}
+		if (Nearest && Nearest != FocusedNode)
+		{
+			BeginDash(Nearest);
 		}
 	}
 }
@@ -2581,6 +1775,12 @@ bool AChaosImpactWorldMap::PlanRoute(const FVector& From, const FVector& To, TAr
 
 void AChaosImpactWorldMap::WalkTo(const int32 Id)
 {
+	// (Every way to a stage is a run there now: the stick, a click, a tap.)
+	BeginDash(Id);
+}
+
+void AChaosImpactWorldMap::RouteTo(const int32 Id)
+{
 	AChaosImpactCharacter* Player = GetPlayer();
 	if (!Player || !HasNode(Id))
 	{
@@ -2622,16 +1822,7 @@ void AChaosImpactWorldMap::UpdateAutoWalk(AChaosImpactCharacter* Player)
 	{
 		return;
 	}
-	// The player's own steering takes over from a click's route.
-	if (const APlayerController* PC = Cast<APlayerController>(Player->GetController()))
-	{
-		bool bStick = false;
-		if (ChaosImpactSettings::GetMoveInput(PC, bStick).SizeSquared() > 0.09)
-		{
-			AutoRoute.Reset();
-			return;
-		}
-	}
+	// (A run from stage to stage goes on to its stage whatever is pushed meanwhile.)
 	const FVector Here = Player->GetActorLocation();
 	while (AutoRoute.IsValidIndex(AutoIndex) && FVector::Dist2D(Here, AutoRoute[AutoIndex]) < (AutoIndex + 1 == AutoRoute.Num() ? 30.0f : 70.0f))
 	{
@@ -2650,8 +1841,25 @@ void AChaosImpactWorldMap::UpdateAutoWalk(AChaosImpactCharacter* Player)
 	{
 		Left += static_cast<float>(FVector::Dist2D(AutoRoute[Index - 1], AutoRoute[Index]));
 	}
-	const float SetOff = FMath::Lerp(0.3f, 1.0f, ChaosImpactEase::InOut(AutoWalkTime / 0.5f));
-	const float Arrive = FMath::Lerp(0.3f, 1.0f, ChaosImpactEase::InOut(Left / 420.0f));
+	// A run lands right on the stage: within a step of it, it is there (fast, it would overshoot and come back).
+	if (bDashing)
+	{
+		const float Step = FMath::Max(static_cast<float>(Player->GetVelocity().Size2D()) * (GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.016f) * 1.5f, 60.0f);
+		if (Left < Step)
+		{
+			const FVector End = AutoRoute.Last();
+			Player->SetActorLocation(FVector(End.X, End.Y, Here.Z), false, nullptr, ETeleportType::TeleportPhysics);
+			if (UCharacterMovementComponent* Movement = Player->GetCharacterMovement())
+			{
+				Movement->StopMovementImmediately();
+			}
+			AutoRoute.Reset();
+			return;
+		}
+	}
+	// (A run between stages: off almost at once, and only the last stretch eases into the stop.)
+	const float SetOff = FMath::Lerp(bDashing ? 0.6f : 0.3f, 1.0f, ChaosImpactEase::InOut(AutoWalkTime / (bDashing ? 0.15f : 0.5f)));
+	const float Arrive = FMath::Lerp(bDashing ? 0.25f : 0.3f, 1.0f, ChaosImpactEase::InOut(Left / (bDashing ? 260.0f : 420.0f)));
 	Player->AddMovementInput((AutoRoute[AutoIndex] - Here).GetSafeNormal2D(), FMath::Min(SetOff, Arrive));
 }
 
@@ -2700,7 +1908,8 @@ void AChaosImpactWorldMap::UpdateCamera(AChaosImpactCharacter* Player, const flo
 	}
 	bCameraFocusSet = true;
 	const FRotator View(-55.0f, 0.0f, 0.0f);
-	const float Distance = 4300.0f;
+	const float Enter = ChaosImpactEase::InOut(FMath::Clamp(GetEnterTime() / 1.1f, 0.0f, 1.0f));
+	const float Distance = 4300.0f * (1.0f - 0.45f * Enter);
 	FVector Location = CameraFocus - View.Vector() * Distance;
 	FRotator Rotation = View;
 	if (OverviewBlend > 0.0f)
@@ -2847,21 +2056,22 @@ bool AChaosImpactWorldMap::ConfirmFocused()
 	{
 		return false;
 	}
-	const bool bAvailable = FocusedNode == ChaosImpactSolo::GateToMap1 || Progress->IsAvailable(FocusedNode);
+	const bool bAvailable = ChaosImpactSolo::IsEntrance(FocusedNode) || Progress->IsAvailable(FocusedNode);
 	if (!bAvailable)
 	{
 		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiDeny);
 		return false;
 	}
+	if (ChaosImpactSolo::IsRoadEnd(FocusedNode))
+	{
+		// On along the road to the next map.
+		BeginRoadLeave(FocusedNode);
+		return true;
+	}
 	if (Info->Kind == EChaosImpactSoloStageKind::Gate)
 	{
-		const bool bToMap2 = FocusedNode == ChaosImpactSolo::GateToMap2;
-		bLeaving = true;
-		Progress->LastNode = bToMap2 ? ChaosImpactSolo::GateToMap1 : ChaosImpactSolo::GateToMap2;
-		Progress->Save();
-		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::StageWarp);
-		// Through the gate: just a warp, no loading screen.
-		PC->OpenSoloWorldMap(bToMap2 ? 2 : 1, Progress->LastNode, false);
+		// Through the gate: into white, the other map out of it (UpdateEnter).
+		BeginEnter(FocusedNode, true);
 		return true;
 	}
 	if (ChaosImpactSolo::GetLevelPackage(FocusedNode).IsEmpty())
@@ -2874,11 +2084,8 @@ bool AChaosImpactWorldMap::ConfirmFocused()
 		}
 		return ClearFocused();
 	}
-	bLeaving = true;
-	Progress->LastNode = FocusedNode;
-	Progress->Save();
-	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiStart);
-	PC->OpenSoloLevel(FocusedNode);
+	// Its way in plays, then it loads (UpdateEnter).
+	BeginEnter(FocusedNode, false);
 	return true;
 }
 
@@ -2915,7 +2122,15 @@ bool AChaosImpactWorldMap::ClearFocused()
 		SetPlayerFrozen(true);
 	}
 	Progress->Save();
-	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::SoloClear);
+	if (ChaosImpactSolo::GetPlaceInWorld(Info->Number) == ChaosImpactSolo::StagesPerWorld)
+	{
+		// A world's boss counted as beaten: WORLD CLEAR (its fanfare instead of the clear's sound).
+		ShowWorldBanner(ChaosImpactSolo::GetWorld(Info->Number), true);
+	}
+	else
+	{
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::SoloClear);
+	}
 	UE_LOG(LogTemp, Display, TEXT("World map: stage %d counted as cleared"), Info->Number);
 	return true;
 }

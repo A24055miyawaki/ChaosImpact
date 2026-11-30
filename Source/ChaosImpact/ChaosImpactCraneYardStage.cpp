@@ -7,6 +7,7 @@
 #include "ChaosImpactCharacter.h"
 #include "ChaosImpactHook.h"
 #include "ChaosImpactPlayerController.h"
+#include "ChaosImpactSfx.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -114,50 +115,35 @@ namespace
 		const float Hand = Platforms[Hazard.Platform - 1].Top + AChaosImpactCraneYardStage::HandHeight;
 		return FTransform(FRotator(0.0f, FMath::RadiansToDegrees(FMath::Atan2(Way.Y, Way.X)), 0.0f), FVector((From + To) * 0.5f, Hand + Hazard.Cable));
 	}
-	const FVector CYLoadHalf(600.0f, 366.0f, 130.0f);
+	// (Three twenty-foot boxes side by side: it fits the gap it swings through.)
+	const FVector CYLoadHalf(290.0f, 366.0f, 130.0f);
 }
 
 // ---------------------------------------------------------------------------------------------------- The course
 
 const TArray<AChaosImpactCraneYardStage::FPlatform>& AChaosImpactCraneYardStage::GetPlatforms()
 {
-	// Laid out (and checked) with Scripts/Solo/craneyard_layout.py: four rows joined by U-turns, A along the yard off the
-	// crane's girder, B back along the next row, C over the berth on hanging boxes, D over the ship's deck to the goal.
+	// Laid out (and checked) with Scripts/Solo/craneyard_layout_short.py (2026-11-24, the user: shorter, the next landing in
+	// sight): along the quay off the crane's girder, a turn towards the sea, over the berth on hanging boxes, onto the
+	// ship's deck to the goal. Each hop about a quarter shorter than the first layout's (gaps still past a jump and a dash).
 	static const TArray<FPlatform> Platforms = {
 		{{0.0f, 0.0f}, 2000.0f, 1400.0f, 900.0f, 0.0f, 0.0f, 0.0f},
-		{{1950.0f, 0.0f}, 2000.0f, 610.0f, 488.0f, 0.0f, 0.0f, 0.0f},
-		{{3750.0f, 0.0f}, 1920.0f, 610.0f, 488.0f, 0.0f, 0.0f, 0.0f},
-		{{5394.0f, 599.0f}, 1860.0f, 488.0f, 488.0f, 20.0f, 0.0f, 0.0f},
-		{{7181.0f, 120.0f}, 1740.0f, 610.0f, 488.0f, -15.0f, 0.0f, 0.0f},
-		{{8905.0f, 424.0f}, 1780.0f, 488.0f, 488.0f, 10.0f, 0.0f, 0.0f},
-		{{10805.0f, 424.0f}, 1630.0f, 610.0f, 488.0f, 0.0f, 0.0f, 0.0f},
-		{{12605.0f, 424.0f}, 1570.0f, 488.0f, 488.0f, 0.0f, 0.0f, 0.0f},
-		{{12605.0f, 2274.0f}, 1570.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
-		{{12605.0f, 4124.0f}, 1530.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
-		{{10755.0f, 4124.0f}, 1450.0f, 488.0f, 244.0f, 180.0f, 0.0f, 0.0f},
-		{{9196.0f, 5024.0f}, 1450.0f, 488.0f, 244.0f, 150.0f, 0.0f, 0.0f},
-		{{7565.0f, 4263.0f}, 1360.0f, 488.0f, 244.0f, 205.0f, 0.0f, 0.0f},
-		{{5888.0f, 5045.0f}, 1390.0f, 488.0f, 244.0f, 155.0f, 0.0f, 0.0f},
-		{{3988.0f, 5045.0f}, 1290.0f, 610.0f, 244.0f, 180.0f, 0.0f, 0.0f},
-		{{2088.0f, 5045.0f}, 1290.0f, 244.0f, 1220.0f, 180.0f, 360.0f, 9.0f},
-		{{238.0f, 5045.0f}, 1230.0f, 488.0f, 244.0f, 180.0f, 0.0f, 0.0f},
-		{{238.0f, 6895.0f}, 1230.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
-		{{238.0f, 8745.0f}, 1230.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
-		{{2138.0f, 8745.0f}, 1170.0f, 244.0f, 1220.0f, 0.0f, 360.0f, 8.5f},
-		{{4038.0f, 8745.0f}, 1170.0f, 244.0f, 1220.0f, 0.0f, 360.0f, 10.0f},
-		{{5825.0f, 8266.0f}, 1210.0f, 488.0f, 488.0f, -15.0f, 0.0f, 0.0f},
-		{{7725.0f, 8266.0f}, 1130.0f, 244.0f, 1220.0f, 0.0f, 360.0f, 8.0f},
-		{{9625.0f, 8266.0f}, 1130.0f, 244.0f, 1220.0f, 0.0f, 360.0f, 9.0f},
-		{{11475.0f, 8266.0f}, 1070.0f, 488.0f, 488.0f, 0.0f, 0.0f, 0.0f},
-		{{11475.0f, 10116.0f}, 1070.0f, 488.0f, 244.0f, 90.0f, 0.0f, 0.0f},
-		{{11475.0f, 11966.0f}, 1030.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
-		{{9625.0f, 11966.0f}, 950.0f, 488.0f, 244.0f, 180.0f, 0.0f, 0.0f},
-		{{8246.0f, 13123.0f}, 950.0f, 488.0f, 244.0f, 140.0f, 0.0f, 0.0f},
-		{{6459.0f, 12644.0f}, 890.0f, 488.0f, 244.0f, 195.0f, 0.0f, 0.0f},
-		{{4944.0f, 13705.0f}, 920.0f, 488.0f, 244.0f, 145.0f, 0.0f, 0.0f},
-		{{3044.0f, 13705.0f}, 830.0f, 488.0f, 244.0f, 180.0f, 0.0f, 0.0f},
-		{{1144.0f, 13705.0f}, 830.0f, 244.0f, 1220.0f, 180.0f, 360.0f, 7.5f},
-		{{-706.0f, 13705.0f}, 790.0f, 732.0f, 732.0f, 180.0f, 0.0f, 0.0f},
+		{{1870.0f, 0.0f}, 2000.0f, 610.0f, 488.0f, 0.0f, 0.0f, 0.0f},
+		{{3270.0f, 0.0f}, 1920.0f, 488.0f, 488.0f, 0.0f, 0.0f, 0.0f},
+		{{4633.0f, 496.0f}, 1860.0f, 488.0f, 488.0f, 20.0f, 0.0f, 0.0f},
+		{{6062.0f, 113.0f}, 1780.0f, 488.0f, 488.0f, -15.0f, 0.0f, 0.0f},
+		{{7562.0f, 113.0f}, 1720.0f, 610.0f, 488.0f, 0.0f, 0.0f, 0.0f},
+		{{7562.0f, 1513.0f}, 1660.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
+		{{8287.0f, 2769.0f}, 1580.0f, 488.0f, 244.0f, 60.0f, 0.0f, 0.0f},
+		{{7808.0f, 4084.0f}, 1520.0f, 488.0f, 244.0f, 110.0f, 0.0f, 0.0f},
+		{{7808.0f, 5484.0f}, 1440.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
+		{{7808.0f, 6884.0f}, 1380.0f, 244.0f, 1220.0f, 90.0f, 300.0f, 9.0f},
+		{{7808.0f, 8384.0f}, 1340.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
+		{{8611.0f, 9531.0f}, 1280.0f, 244.0f, 1220.0f, 55.0f, 300.0f, 8.0f},
+		{{8611.0f, 10981.0f}, 1220.0f, 244.0f, 1220.0f, 90.0f, 300.0f, 9.5f},
+		{{8611.0f, 12381.0f}, 1160.0f, 488.0f, 488.0f, 90.0f, 0.0f, 0.0f},
+		{{9563.0f, 13515.0f}, 1100.0f, 488.0f, 244.0f, 50.0f, 0.0f, 0.0f},
+		{{11063.0f, 13515.0f}, 1060.0f, 732.0f, 732.0f, 0.0f, 0.0f, 0.0f},
 	};
 	return Platforms;
 }
@@ -167,31 +153,20 @@ const TArray<AChaosImpactCraneYardStage::FSniper>& AChaosImpactCraneYardStage::G
 	// On both sides of every hop, beside two stacks of nearly the same height: its drive ball flies level at its hand's
 	// height, which meets a player standing on (or flying between) them. Several are always in range.
 	static const TArray<FSniper> Snipers = {
-		{{2850.0f, 2300.0f}, 1910.0f}, {{2850.0f, -2300.0f}, 1910.0f}, {{4570.0f, 2600.0f}, 1840.0f}, {{5360.0f, -1860.0f}, 1840.0f},
-		{{6880.0f, 2580.0f}, 1750.0f}, {{7300.0f, -1820.0f}, 1750.0f}, {{8830.0f, 2430.0f}, 1710.0f}, {{9190.0f, -1720.0f}, 1710.0f},
-		{{14480.0f, 2020.0f}, 1550.0f}, {{11700.0f, -1880.0f}, 1550.0f}, {{14600.0f, 200.0f}, 1520.0f}, {{11060.0f, 5880.0f}, 1500.0f},
-		{{14770.0f, 3990.0f}, 1500.0f}, {{12830.0f, 6120.0f}, 1440.0f}, {{1110.0f, 2750.0f}, 1240.0f}, {{-680.0f, 3500.0f}, 1210.0f},
-		{{-1610.0f, 6650.0f}, 1210.0f}, {{-1750.0f, 4820.0f}, 1180.0f}, {{-1920.0f, 8610.0f}, 1180.0f}, {{1190.0f, 11040.0f}, 1150.0f},
-		{{3090.0f, 11040.0f}, 1120.0f}, {{5900.0f, 10590.0f}, 1140.0f}, {{7700.0f, 10800.0f}, 1120.0f}, {{13230.0f, 9820.0f}, 1050.0f},
-		{{13470.0f, 8040.0f}, 1020.0f}, {{9920.0f, 13730.0f}, 1000.0f}, {{13640.0f, 11830.0f}, 1000.0f}, {{11700.0f, 13960.0f}, 940.0f},
-		{{8520.0f, 14910.0f}, 900.0f}, {{6760.0f, 15110.0f}, 870.0f}, {{5080.0f, 15490.0f}, 855.0f}, {{3210.0f, 15870.0f}, 825.0f},
-		{{-430.0f, 11580.0f}, 780.0f}, {{1170.0f, 16240.0f}, 780.0f}, {{-2210.0f, 12300.0f}, 760.0f}, {{-570.0f, 15870.0f}, 760.0f},
+		{{2570.0f, 1900.0f}, 1920.0f}, {{4601.0f, -1537.0f}, 1860.0f}, {{5839.0f, 2140.0f}, 1780.0f}, {{6812.0f, -1787.0f}, 1720.0f},
+		{{9462.0f, 813.0f}, 1660.0f}, {{9833.0f, 4076.0f}, 1520.0f}, {{5908.0f, 4784.0f}, 1440.0f}, {{9708.0f, 6184.0f}, 1380.0f},
+		{{5908.0f, 7634.0f}, 1340.0f}, {{6653.0f, 10047.0f}, 1280.0f}, {{10511.0f, 10256.0f}, 1220.0f}, {{7631.0f, 14169.0f}, 1100.0f},
+		{{10313.0f, 15415.0f}, 1060.0f},
 	};
 	return Snipers;
 }
 
 const TArray<AChaosImpactCraneYardStage::FHazard>& AChaosImpactCraneYardStage::GetHazards()
 {
-	// Over the gap before these stacks (from the second row on), each its own swing.
+	// Over the gap before these stacks (one on the turn to the sea, one onto the ship), each its own swing.
 	static const TArray<FHazard> Hazards = {
-		{11, 19.0f, 5.6f, 2600.0f},
-		{14, 20.0f, 6.2f, 2600.0f},
-		{18, 19.0f, 5.2f, 2600.0f},
-		{21, 21.0f, 6.6f, 2600.0f},
-		{24, 19.0f, 5.0f, 2600.0f},
-		{27, 20.0f, 5.8f, 2600.0f},
-		{29, 21.0f, 6.0f, 2600.0f},
-		{31, 19.0f, 4.8f, 2600.0f},
+		{8, 19.0f, 5.6f, 2600.0f},
+		{14, 20.0f, 6.0f, 2600.0f},
 	};
 	return Hazards;
 }
@@ -589,6 +564,8 @@ void AChaosImpactCraneYardStage::BuildPost(const int32 Index)
 	// Characters pass it (a player just set down before it flies on past it); anchors and balls meet it.
 	Shaft->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	Shaft->ComponentTags.Add(TEXT("CI.AnchorPassNear"));
+	// (2026-11-24, the user: easier to hit) an anchor passing near it is taken to it (AChaosImpactHook::PlaceAnchor).
+	Shaft->ComponentTags.Add(TEXT("CI.AnchorMagnet"));
 	Shaft->RegisterComponent();
 	PostShafts.Add(Shaft);
 	// Black bands, the cyan ring at the height an anchor meets it, and a cap.
@@ -1225,26 +1202,26 @@ void AChaosImpactCraneYardStage::BuildHazards()
 		for (int32 Box = -1; Box <= 1; ++Box)
 		{
 			UMaterialInterface* Body = BoxColours[(Index * 2 + Box + 3) % BoxColours.Num()];
-			Piece(CubeMesh, FVector(0.0f, Box * 244.0f, Down), FVector(1200.0f, 238.0f, 255.0f), Body, false);
+			Piece(CubeMesh, FVector(0.0f, Box * 244.0f, Down), FVector(CYLoadHalf.X * 2.0f, 238.0f, 255.0f), Body, false);
 		}
 		for (const float End : {-1.0f, 1.0f})
 		{
 			for (int32 Band = 0; Band < 6; ++Band)
 			{
-				Piece(CubeMesh, FVector(End * 604.0f, -305.0f + Band * 122.0f, Down), FVector(8.0f, 122.0f, 262.0f), Band % 2 ? White : Red, false);
+				Piece(CubeMesh, FVector(End * (CYLoadHalf.X + 4.0f), -305.0f + Band * 122.0f, Down), FVector(8.0f, 122.0f, 262.0f), Band % 2 ? White : Red, false);
 			}
 			for (const float Side : {-1.0f, 1.0f})
 			{
-				Piece(CubeMesh, FVector(End * 560.0f, Side * 330.0f, Down + 150.0f), FVector(30.0f, 30.0f, 22.0f), Aviation, false);
+				Piece(CubeMesh, FVector(End * (CYLoadHalf.X - 40.0f), Side * 330.0f, Down + 150.0f), FVector(30.0f, 30.0f, 22.0f), Aviation, false);
 			}
 		}
-		Piece(CubeMesh, FVector(0.0f, 0.0f, Down + 150.0f), FVector(1160.0f, 70.0f, 40.0f), Yellow, false);
+		Piece(CubeMesh, FVector(0.0f, 0.0f, Down + 150.0f), FVector(CYLoadHalf.X * 2.0f - 40.0f, 70.0f, 40.0f), Yellow, false);
 		Piece(CubeMesh, FVector(0.0f, 0.0f, Down + 150.0f), FVector(70.0f, 700.0f, 40.0f), Yellow, false);
 		for (const float End : {-1.0f, 1.0f})
 		{
 			for (const float Side : {-1.0f, 1.0f})
 			{
-				const FVector Foot(End * 520.0f, Side * 300.0f, Down + 160.0f);
+				const FVector Foot(End * (CYLoadHalf.X - 80.0f), Side * 300.0f, Down + 160.0f);
 				const FVector Top(End * 60.0f, Side * 40.0f, -30.0f);
 				const FVector Line = Top - Foot;
 				UStaticMeshComponent* Cable = Piece(CylinderMesh, (Top + Foot) * 0.5f, FVector(10.0f, 10.0f, Line.Size()), Materials.FindRef(TEXT("Cable")), false);
@@ -1297,6 +1274,38 @@ void AChaosImpactCraneYardStage::TickHazards(const double Now)
 	}
 }
 
+void AChaosImpactCraneYardStage::BuildCheckpointFlags()
+{
+	Materials.Add(TEXT("CheckpointDim"), Glow(FLinearColor(0.15f, 0.55f, 1.0f), 2.5f));
+	Materials.Add(TEXT("CheckpointLit"), Glow(FLinearColor(1.0f, 0.78f, 0.15f), 6.0f));
+	UMaterialInterface* PoleLook = Glow(FLinearColor(0.85f, 0.88f, 0.95f), 0.6f);
+	for (const int32 Index : GetCheckpoints())
+	{
+		const FTransform Frame = GetPlatformFrame(Index);
+		const FPlatform& P = GetPlatforms()[Index];
+		// At a back corner of the stack, out of the way of the landing and the post.
+		const FVector Foot = Frame.TransformPosition(FVector(-P.Length * 0.5f + 50.0f, P.Width * 0.5f - 50.0f, 0.0f));
+		UStaticMeshComponent* Pole = NewObject<UStaticMeshComponent>(this);
+		Pole->SetupAttachment(Root);
+		Pole->SetStaticMesh(CylinderMesh);
+		Pole->SetMaterial(0, PoleLook);
+		Pole->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Pole->RegisterComponent();
+		Pole->SetWorldLocationAndRotation(Foot + FVector(0.0f, 0.0f, 160.0f), FRotator::ZeroRotator);
+		Pole->SetWorldScale3D(FVector(0.08f, 0.08f, 3.2f));
+		UStaticMeshComponent* Banner = NewObject<UStaticMeshComponent>(this);
+		Banner->SetupAttachment(Root);
+		Banner->SetStaticMesh(CubeMesh);
+		Banner->SetMaterial(0, Materials.FindRef(TEXT("CheckpointDim")));
+		Banner->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Banner->RegisterComponent();
+		Banner->SetWorldLocationAndRotation(Foot + FVector(0.0f, 0.0f, 270.0f) + Frame.GetRotation().RotateVector(FVector(55.0f, 0.0f, 0.0f)),
+			Frame.Rotator());
+		Banner->SetWorldScale3D(FVector(1.1f, 0.06f, 0.7f));
+		CheckpointFlags.Add(Banner);
+	}
+}
+
 void AChaosImpactCraneYardStage::BuildMarker()
 {
 	// The arrow over the next post: a cone pointing down with a ring round it, and a ring on the stack where the anchor
@@ -1337,6 +1346,43 @@ void AChaosImpactCraneYardStage::BuildMarker()
 	Piece(FootArrow, CubeMesh, FTransform(FRotator::ZeroRotator, FVector(-95.0f, 0.0f, 0.0f), FVector(1.3f, 0.26f, 0.04f)), ArrowGlow);
 }
 
+const TArray<int32>& AChaosImpactCraneYardStage::GetCheckpoints()
+{
+	static const TArray<int32> Checkpoints = {5, 11};
+	return Checkpoints;
+}
+
+void AChaosImpactCraneYardStage::ReachCheckpoint(AChaosImpactCharacter* Player, const int32 Index)
+{
+	Checkpoint = Index;
+	CheckpointsReached = GetCheckpoints().IndexOfByKey(Index) + 1;
+	CheckpointShownAt = FPlatformTime::Seconds();
+	UE_LOG(LogChaosImpact, Log, TEXT("Crane yard: checkpoint %d (stack %d)"), CheckpointsReached, Index);
+	if (Player)
+	{
+		// Health full, and a knockout from here on comes back here.
+		Player->RefillHealth();
+		LastPlayerHealth = Player->GetHealth();
+		const FVector Back = GetLandingPoint(Index) + FVector(0.0f, 0.0f, Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 4.0f);
+		Player->SetRespawnPoint(Back, GetPlatformFrame(Index).Rotator());
+	}
+	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::SoloClear, 0.7f, 1.15f);
+	if (CheckpointFlags.IsValidIndex(CheckpointsReached - 1) && CheckpointFlags[CheckpointsReached - 1])
+	{
+		CheckpointFlags[CheckpointsReached - 1]->SetMaterial(0, Materials.FindRef(TEXT("CheckpointLit")));
+	}
+}
+
+bool AChaosImpactCraneYardStage::GetNextMarker(FVector& Out) const
+{
+	if (!Marker || bGoalReached || !GetPlatforms().IsValidIndex(FMath::Max(Reached, 0) + 1))
+	{
+		return false;
+	}
+	Out = Marker->GetComponentLocation();
+	return true;
+}
+
 void AChaosImpactCraneYardStage::TickMarker(const double Now)
 {
 	if (!Marker)
@@ -1360,6 +1406,10 @@ void AChaosImpactCraneYardStage::TickMarker(const double Now)
 				Reached = Index;
 			}
 		}
+	}
+	if (Reached > Checkpoint && GetCheckpoints().Contains(Reached) && HasAuthority())
+	{
+		ReachCheckpoint(Player, Reached);
 	}
 	const int32 Next = Reached + 1;
 	const bool bShow = Platforms.IsValidIndex(Next) && !bGoalReached;
@@ -1408,6 +1458,7 @@ void AChaosImpactCraneYardStage::BeginPlay()
 	BuildGoal();
 	BuildSkyline();
 	BuildMarker();
+	BuildCheckpointFlags();
 	bBuilt = true;
 	TickSwings(GetSwingTime());
 	int32 Instances = 0;
@@ -1536,7 +1587,8 @@ void AChaosImpactCraneYardStage::TickSnipers(const double Now, const float Delta
 	const bool bPlayerOk = Player && !Player->IsEliminated() && !bGoalReached && !bOnGirder;
 	const TArray<FSniper>& Snipers = GetSnipers();
 	constexpr float Range = 4600.0f;
-	constexpr double WarnSeconds = 0.6;
+	// (2026-11-20, eased: a longer warning before each shot.)
+	constexpr double WarnSeconds = 1.0;
 	constexpr double ChargeSeconds = 0.25;
 	for (int32 Index = 0; Index < SniperStates.Num(); ++Index)
 	{
@@ -1565,15 +1617,22 @@ void AChaosImpactCraneYardStage::TickSnipers(const double Now, const float Delta
 		if (Enemy->IsDriving())
 		{
 			// Steering its drive ball after the player (where they will be when it gets there).
+			// (2026-11-20, eased: it no longer chases the player. Aimed once, at where they stood as it set off, it flies
+			// straight there: a step aside, or a hop on, gets clear.)
 			if (AChaosImpactBall* Driven = Enemy->GetDrivenBall(); Driven && bPlayerOk)
 			{
+				if (State.DrivenBall != Driven)
+				{
+					State.DrivenBall = Driven;
+					State.DriveAim = Player->GetActorLocation();
+				}
 				const FVector BallAt = Driven->GetActorLocation();
-				const float Speed = FMath::Max(static_cast<float>(Driven->GetVelocity().Size2D()), 1.0f);
-				const float Arrival = FMath::Min(static_cast<float>(FVector::Dist2D(BallAt, Player->GetActorLocation())) / Speed, 0.8f);
-				const FVector Aim = Player->GetActorLocation() + Player->GetVelocity() * Arrival * 0.55f;
-				Enemy->SetAIDriveSteer((Aim - BallAt).GetSafeNormal2D());
+				if (FVector::Dist2D(BallAt, State.DriveAim) > 150.0f)
+				{
+					Enemy->SetAIDriveSteer((State.DriveAim - BallAt).GetSafeNormal2D());
+				}
 			}
-			State.NextFireAt = Now + 1.1 + CYHash(Index, static_cast<int32>(Now)) * 1.2;
+			State.NextFireAt = Now + 2.6 + CYHash(Index, static_cast<int32>(Now)) * 1.6;
 			continue;
 		}
 		if (!bPlayerOk || bSnipersQuiet)
@@ -1606,7 +1665,7 @@ void AChaosImpactCraneYardStage::TickSnipers(const double Now, const float Delta
 			State.ReleaseAt = Now + ChargeSeconds;
 			continue;
 		}
-		if (State.WarnUntil < 0.0 && State.ReleaseAt < 0.0 && Now >= State.NextFireAt && ToPlayer.Size2D() < Range && IsAmongNearest(Index, 3))
+		if (State.WarnUntil < 0.0 && State.ReleaseAt < 0.0 && Now >= State.NextFireAt && ToPlayer.Size2D() < Range && IsAmongNearest(Index, 2))
 		{
 			State.WarnUntil = Now + WarnSeconds;
 			State.NextFireAt = Now + 30.0;
@@ -1659,7 +1718,38 @@ void AChaosImpactCraneYardStage::HandleFall(AChaosImpactCharacter* Player)
 {
 	++Falls;
 	Player->LoseHealthToStage(1.0f);
-	if (Player->GetHealth() <= 0.0f || Reached <= 0)
+	// 残機 (2026-11-24): the last health gone is a life lost; with none left, GAME OVER (it takes them off the stage).
+	if (Player->GetHealth() <= 0.0f)
+	{
+		if (AChaosImpactPlayerController* PC = Cast<AChaosImpactPlayerController>(Player->GetController());
+			PC && PC->NotifySoloLifeLost(TEXT("crane yard fall")))
+		{
+			return;
+		}
+	}
+	if ((Player->GetHealth() <= 0.0f || Reached <= 0) && Checkpoint > 0)
+	{
+		// No health left past a checkpoint: back on it, health full.
+		UE_LOG(LogChaosImpact, Log, TEXT("Crane yard: fell (%d), back to checkpoint %d"), Falls, CheckpointsReached);
+		Player->RefillHealth();
+		for (TActorIterator<AChaosImpactHook> It(GetWorld()); It; ++It)
+		{
+			if (It->GetSourcePawn() == Player)
+			{
+				It->Destroy();
+			}
+		}
+		Player->BreakAnchorZip();
+		const FVector Back = GetLandingPoint(Checkpoint) + FVector(0.0f, 0.0f, Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 4.0f);
+		Player->SetActorLocation(Back, false, nullptr, ETeleportType::TeleportPhysics);
+		if (UCharacterMovementComponent* Movement = Player->GetCharacterMovement())
+		{
+			Movement->StopMovementImmediately();
+			Movement->SetMovementMode(MOVE_Walking);
+		}
+		Reached = Checkpoint;
+	}
+	else if (Player->GetHealth() <= 0.0f || Reached <= 0)
 	{
 		// No health left (or not yet off the girder): from the start, health full.
 		UE_LOG(LogChaosImpact, Log, TEXT("Crane yard: fell (%d), back to the start"), Falls);

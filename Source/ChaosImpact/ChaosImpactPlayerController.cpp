@@ -2,6 +2,16 @@
 
 
 #include "ChaosImpactPlayerController.h"
+#include "ChaosImpactMusic.h"
+#include "ChaosImpactPresidentBoss.h"
+#include "ChaosImpactSimaeBoss.h"
+#include "ChaosImpactSoloRoom.h"
+#include "Components/BoxComponent.h"
+#include "ChaosImpactMovies.h"
+#include "ChaosImpactProfileCard.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactPhonePad.h"
+#include "ChaosImpactMyChara.h"
 #include "ChaosImpactBossScene.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "ChaosImpactBodyPaint.h"
@@ -126,6 +136,8 @@ void AChaosImpactPlayerController::BeginPlay()
 		bSoloWorldMap = true;
 		bTrainingMode = false;
 	}
+	// ソロの残機: the file's count (stages and the map), and the combo's watch on the stage's hits.
+	BeginSoloLives();
 	// The title's demo play (?CIDemo=1): a CPUs' VS match watched (AChaosImpactDemoPlay).
 	bDemoPlay = GetWorld() && GetWorld()->URL.HasOption(TEXT("CIDemo=1"));
 	// Solo mode's title (?CISoloTitle=1): its own screen over the dusk temple (AChaosImpactSoloTitle).
@@ -334,6 +346,7 @@ void AChaosImpactPlayerController::BeginPlay()
 		{
 			ServerSetPlayerName(Sessions->GetPlayerName());
 		}
+		SendProfileCard();
 	}
 	if (GetNetMode() == NM_Client && !bOnlineAnyInput)
 	{
@@ -890,6 +903,12 @@ void AChaosImpactPlayerController::HandleBoundKeyPressed(const FKey Key)
 {
 	using namespace ChaosImpactSettings;
 	// (スマホ版: the phone's back button pauses, as Esc does.)
+	if ((IsActionKey(this, EChaosImpactAction::Pause, Key) || Key == EKeys::Android_Back) && ChaosImpactMovies::IsMovieWorld(GetWorld()) && bSoloMode)
+	{
+		// ムービーモード: 戻る is back to the list.
+		ReturnToMovieRoom();
+		return;
+	}
 	if (IsActionKey(this, EChaosImpactAction::Pause, Key) || Key == EKeys::Android_Back)
 	{
 		TogglePauseMenu();
@@ -916,6 +935,12 @@ void AChaosImpactPlayerController::HandleBoundKeyPressed(const FKey Key)
 	else if (IsActionKey(this, EChaosImpactAction::LobbyReady, Key))
 	{
 		ToggleReadyForMatch();
+	}
+	else if (Key == EKeys::P && IsOnlineRoom() && IsGameplayActive() && CurrentScreen == EChaosImpactScreen::Playing
+		&& !IsActionKey(this, EChaosImpactAction::Throw, Key))
+	{
+		// (2026-11-26) P in a room: the members' cards.
+		OpenMemberCards(false);
 	}
 	else if (IsActionKey(this, EChaosImpactAction::LobbyTeam, Key) && CanChangeLobbyTeam() && IsGameplayActive()
 		&& !(IsActionKey(this, EChaosImpactAction::FuseBalls, Key) && Cast<AChaosImpactCharacter>(GetPawn())
@@ -1109,8 +1134,8 @@ FString AChaosImpactPlayerController::GetLocalInputAssignmentText(const int32 Pl
 		{
 			const int32 PadIndex = GetPadIndexForPlayer(PlayerIndex);
 			Assignments.Add(FString::Printf(TEXT("%dP  %s"), PlayerIndex + 1,
-				JoinedInputDeviceIds.IsValidIndex(PadIndex)
-					? TEXT("コントローラー READY") : TEXT("ボタンを押して参加")));
+				!JoinedInputDeviceIds.IsValidIndex(PadIndex) ? TEXT("ボタンを押して参加")
+				: UChaosImpactPhonePadSubsystem::IsPhoneDevice(this, JoinedInputDeviceIds[PadIndex]) ? TEXT("スマートフォン READY") : TEXT("コントローラー READY")));
 		}
 	}
 	return FString::Join(Assignments, TEXT("   /   "));
@@ -1127,8 +1152,8 @@ FString AChaosImpactPlayerController::GetLocalInputAssignmentForPlayer(const int
 		return TEXT("キーボード ＋ マウス");
 	}
 	const int32 PadIndex = GetPadIndexForPlayer(PlayerIndex);
-	return JoinedInputDeviceIds.IsValidIndex(PadIndex)
-		? TEXT("コントローラー  READY") : TEXT("何かボタンを押してください");
+	return !JoinedInputDeviceIds.IsValidIndex(PadIndex) ? TEXT("何かボタンを押してください")
+		: UChaosImpactPhonePadSubsystem::IsPhoneDevice(this, JoinedInputDeviceIds[PadIndex]) ? TEXT("スマートフォン  READY") : TEXT("コントローラー  READY");
 }
 
 bool AChaosImpactPlayerController::AreControllerAssignmentsComplete() const
@@ -1431,7 +1456,8 @@ void AChaosImpactPlayerController::ShowMenuScreen(const EChaosImpactScreen NewSc
 		const bool bBack = CurrentScreen == EChaosImpactScreen::CharacterSelect || CurrentScreen == EChaosImpactScreen::MultiReady
 			|| CurrentScreen == EChaosImpactScreen::ControllerAssignment;
 		const EChaosImpactScreen ScreenBefore = PlayFlow == EChaosImpactPlayFlow::VersusOnline ? EChaosImpactScreen::VSSelect
-			: PlayFlow == EChaosImpactPlayFlow::VersusLocal ? EChaosImpactScreen::TrainingSetup : EChaosImpactScreen::ModeSelect;
+			: PlayFlow == EChaosImpactPlayFlow::VersusLocal ? EChaosImpactScreen::TrainingSetup
+			: PlayFlow == EChaosImpactPlayFlow::Training ? EChaosImpactScreen::PracticeSelect : EChaosImpactScreen::ModeSelect;
 		if (NewScreen == EChaosImpactScreen::ControllerAssignment)
 		{
 			if (bBack)
@@ -1460,7 +1486,7 @@ void AChaosImpactPlayerController::ShowMenuScreen(const EChaosImpactScreen NewSc
 		{
 			if (bBack)
 			{
-				ShowMenuScreen(EChaosImpactScreen::ModeSelect);
+				ShowMenuScreen(EChaosImpactScreen::PracticeSelect);
 			}
 			else
 			{
@@ -1611,6 +1637,13 @@ void AChaosImpactPlayerController::TogglePauseMenu()
 	// Solo mode's title takes its own back button; in the demo any button goes back to the title.
 	if (bSoloTitle || bDemoPlay)
 	{
+		return;
+	}
+	// The world map's コースセレクト open: the pause button (Esc) closes it instead.
+	if (AChaosImpactWorldMap* Map = bSoloWorldMap ? AChaosImpactWorldMap::Find(this) : nullptr; Map && (Map->IsCourseSelect() || Map->IsDifficultyPick()))
+	{
+		Map->CloseCourseSelect();
+		Map->CloseDifficultyPick();
 		return;
 	}
 	// A boss scene playing (登場ムービー, 会話): the pause button skips it instead.
@@ -2818,6 +2851,31 @@ void AChaosImpactPlayerController::ServerSkipTournamentResults_Implementation()
 	}
 }
 
+void AChaosImpactPlayerController::RequestRoyaleSkip()
+{
+	const AChaosImpactGameState* Match = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr;
+	if (!Match || !Match->CanSkipRoyale(this))
+	{
+		return;
+	}
+	if (HasAuthority())
+	{
+		ServerSkipRoyale_Implementation();
+	}
+	else
+	{
+		ServerSkipRoyale();
+	}
+}
+
+void AChaosImpactPlayerController::ServerSkipRoyale_Implementation()
+{
+	if (AChaosImpactGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AChaosImpactGameMode>() : nullptr)
+	{
+		GameMode->SkipRoyaleToResults(this);
+	}
+}
+
 void AChaosImpactPlayerController::UpdateTournamentWidget()
 {
 	const AChaosImpactGameState* Match = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr;
@@ -3693,6 +3751,179 @@ void AChaosImpactPlayerController::UpdateMatchmadeProgress()
 	}
 }
 
+void AChaosImpactPlayerController::OpenMovie(const int32 Movie)
+{
+	using ChaosImpactMovies::EMovie;
+	if (bTravelPending)
+	{
+		return;
+	}
+	const EMovie Which = static_cast<EMovie>(FMath::Clamp(Movie, 0, static_cast<int32>(EMovie::Count) - 1));
+	bTravelPending = true;
+	ExitTrainingOverlayPresentation();
+	SetPause(false);
+	if (Which == EMovie::Opening)
+	{
+		if (UChaosImpactLoadingSubsystem* Loading = UChaosImpactLoadingSubsystem::Get(this))
+		{
+			Loading->BeginTravel(EChaosImpactLoadingKind::SoloTitle);
+		}
+		UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/ChaosImpact/Opening/L_Opening")), true, FString::Printf(TEXT("CIMovie=%d"), Movie));
+		return;
+	}
+	// A boss stage, only its scene played (the room is started at once: UpdateMovie).
+	const int32 Stage = Which == EMovie::SimaeArrival || Which == EMovie::SimaeAfter ? 10 : ChaosImpactSolo::StageCount;
+	CurrentSoloStage = Stage;
+	const FString MapPackage = ChaosImpactSolo::GetLevelPackage(Stage);
+	if (UChaosImpactLoadingSubsystem* Loading = UChaosImpactLoadingSubsystem::Get(this))
+	{
+		Loading->BeginTravel(EChaosImpactLoadingKind::SoloStage);
+		Loading->SetSoloStage(Stage);
+	}
+	UGameplayStatics::OpenLevel(this, FName(*MapPackage), true,
+		FString::Printf(TEXT("CISolo=1?CIStage=%d?CIMovie=%d?CITargets=0?CICPUCount=0?%s"), Stage, Movie, *BuildLocalSetupOptions()));
+}
+
+void AChaosImpactPlayerController::ReturnToMovieRoom()
+{
+	if (bTravelPending)
+	{
+		return;
+	}
+	bTravelPending = true;
+	UGameplayStatics::SetGlobalTimeDilation(this, 1.0f);
+	SetPause(false);
+	if (UChaosImpactLoadingSubsystem* Loading = UChaosImpactLoadingSubsystem::Get(this))
+	{
+		Loading->BeginTravel(EChaosImpactLoadingKind::Title);
+	}
+	const FString MapPackage = TrainingLevel.GetLongPackageName();
+	UGameplayStatics::OpenLevel(this, FName(MapPackage.IsEmpty() ? *UGameMapsSettings::GetGameDefaultMap() : *MapPackage), true, TEXT("CIMovieRoom=1"));
+}
+
+void AChaosImpactPlayerController::UpdateMovie()
+{
+	using ChaosImpactMovies::EMovie;
+	if (!bMovieRoomShown && !bAwaitingStartupLoad && MenuWidget && CurrentScreen == EChaosImpactScreen::Title && GetWorld()
+		&& GetWorld()->URL.HasOption(TEXT("CIMovieRoom")))
+	{
+		// Back from a movie: on the movie list.
+		bMovieRoomShown = true;
+		ShowMenuScreen(EChaosImpactScreen::MovieRoom);
+	}
+	const int32 Movie = ChaosImpactMovies::GetWorldMovie(GetWorld());
+	if (Movie < 0 || Movie == static_cast<int32>(EMovie::Opening) || bTravelPending || !IsLocalController())
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	AChaosImpactCharacter* Hero = Cast<AChaosImpactCharacter>(GetPawn());
+	if (!Hero)
+	{
+		MovieStepAt = Now;
+		return;
+	}
+	AChaosImpactSoloRoom* Room = nullptr;
+	for (TActorIterator<AChaosImpactSoloRoom> It(GetWorld()); It; ++It)
+	{
+		if (It->HasBoss())
+		{
+			Room = *It;
+		}
+	}
+	const bool bAfter = Movie == static_cast<int32>(EMovie::SimaeAfter) || Movie == static_cast<int32>(EMovie::Ending);
+	if (MovieStep == 0)
+	{
+		// The stage settled: straight into its boss room (the arrival, or, for what comes after, the fight at once).
+		if (!Room || !Room->GetBoss() || Now - MovieStepAt < 1.2)
+		{
+			return;
+		}
+		Room->SetBossSceneSeen(bAfter);
+		Hero->TeleportTo(Room->EntryTrigger->GetComponentLocation() + FVector(0.0f, 0.0f, 60.0f), Hero->GetActorRotation());
+		Room->StartRoom(Hero);
+		MovieStep = 1;
+		MovieStepAt = Now;
+		return;
+	}
+	if (MovieStep == 1 && bAfter && Room && Now - MovieStepAt > 0.3)
+	{
+		// The boss beaten at once: its words after the fight follow (and, for the President, the ending).
+		AChaosImpactCharacter* Foe = Room->GetBoss();
+		if (AChaosImpactPresidentBoss* President = Cast<AChaosImpactPresidentBoss>(Foe))
+		{
+			President->bHarmless = true;
+			President->BeatForMovie();
+			if (President->IsBeaten())
+			{
+				MovieStep = 2;
+			}
+		}
+		else if (AChaosImpactSimaeBoss* Simae = Cast<AChaosImpactSimaeBoss>(Foe))
+		{
+			UGameplayStatics::ApplyDamage(Simae, Simae->GetMaxHealth() * 4.0f, this, Hero, nullptr);
+			if (Simae->IsBeaten())
+			{
+				MovieStep = 2;
+			}
+		}
+	}
+}
+
+void AChaosImpactPlayerController::OpenMemberCards(const bool bFromPause)
+{
+	if (!IsOnlineRoom())
+	{
+		return;
+	}
+	bMemberCardsFromPause = bFromPause;
+	ShowMenuScreen(EChaosImpactScreen::MemberCards);
+}
+
+void AChaosImpactPlayerController::CloseMemberCards()
+{
+	if (CurrentScreen != EChaosImpactScreen::MemberCards)
+	{
+		return;
+	}
+	if (bMemberCardsFromPause)
+	{
+		ShowMenuScreen(EChaosImpactScreen::Pause);
+	}
+	else
+	{
+		EnterPlayingScreen();
+	}
+}
+
+void AChaosImpactPlayerController::SendProfileCard()
+{
+	if (!IsLocalController() || !IsOnlineRoom() || GetThisLocalPlayerIndex() != 0)
+	{
+		return;
+	}
+	const UChaosImpactSessionSubsystem* Sessions = UChaosImpactSessionSubsystem::Get(this);
+	ServerSetProfileCard(ChaosImpactProfileCard::MakeOwn(Sessions ? Sessions->GetPlayerName() : FString()));
+}
+
+void AChaosImpactPlayerController::ServerSetProfileCard_Implementation(const FChaosImpactProfileCard& Card)
+{
+	AChaosImpactPlayerState* Member = GetPlayerState<AChaosImpactPlayerState>();
+	if (!Member)
+	{
+		return;
+	}
+	// Kept to what a card holds; its name is the member's own.
+	FChaosImpactProfileCard Kept = Card;
+	Kept.bValid = true;
+	Kept.Name = Member->GetPlayerName();
+	Kept.Showcase.SetNum(FMath::Min(Kept.Showcase.Num(), 3));
+	Kept.Favorite = static_cast<uint8>(FMath::Clamp(static_cast<int32>(Kept.Favorite), 0, ChaosImpactRecords::CharacterCount() - 1));
+	Kept.FavoriteLevel = static_cast<uint8>(FMath::Clamp(static_cast<int32>(Kept.FavoriteLevel), 1, ChaosImpactRecords::MaxLevel));
+	Kept.Background = static_cast<uint8>(FMath::Clamp(static_cast<int32>(Kept.Background), 0, ChaosImpactProfileCard::BackgroundCount - 1));
+	Member->ProfileCard = Kept;
+}
+
 void AChaosImpactPlayerController::ServerSetPlayerName_Implementation(const FString& Name)
 {
 	const FString Trimmed = Name.TrimStartAndEnd().Left(UChaosImpactSessionSubsystem::MaxNameLength);
@@ -4233,6 +4464,21 @@ void AChaosImpactPlayerController::AdjustMatchRule(const int32 Row, const int32 
 {
 	const int32 Humans = GetMatchHumanCount();
 	FChaosImpactMatchRules& Rules = PendingMatchRules;
+	// Row 5 (2026-11-26): the battle's music, ランダム then each song (where 合体ボール can be chosen: local and 合言葉).
+	if (Row == 5)
+	{
+		if (CanChooseFusionRule())
+		{
+			const int32 Choices = UChaosImpactMusic::GetBattleSongCount() + 1;
+			Rules.BattleSong = ((Rules.BattleSong + 1 + Direction) % Choices + Choices) % Choices - 1;
+			// (Listening already: the new one plays.)
+			if (UChaosImpactMusic::GetBattlePreview(this) >= 0 && Rules.BattleSong >= 0)
+			{
+				UChaosImpactMusic::SetBattlePreview(this, Rules.BattleSong);
+			}
+		}
+		return;
+	}
 	// Row 4: 合体ボール あり / なし (in every rule, the tournament's too).
 	if (Row == 4)
 	{
@@ -4247,7 +4493,13 @@ void AChaosImpactPlayerController::AdjustMatchRule(const int32 Row, const int32 
 	if (Rules.bTournament && Row != 1)
 	{
 		FChaosImpactTournamentSettings& Tournament = Rules.Tournament;
-		if (Row == 0)
+		if (Row == 0 && Tournament.bLeague)
+		{
+			// リーグ戦: one at a time or all at once (no 順位決定戦: the standings give every place).
+			Tournament.Mode = Tournament.Mode == EChaosImpactTournamentMode::Simultaneous ? EChaosImpactTournamentMode::OneAtATime
+				: EChaosImpactTournamentMode::Simultaneous;
+		}
+		else if (Row == 0)
 		{
 			// Four ways round: one at a time / with 順位決定戦 / all at once / with 順位決定戦.
 			const int32 Way = (Tournament.Mode == EChaosImpactTournamentMode::Simultaneous ? 2 : 0) + (Tournament.bPlacementMatches ? 1 : 0);
@@ -4257,7 +4509,7 @@ void AChaosImpactPlayerController::AdjustMatchRule(const int32 Row, const int32 
 		}
 		else if (Row == 2)
 		{
-			const int32 MaxCPUs = FMath::Max(0, ChaosImpactTournament::MaxEntrants - Humans);
+			const int32 MaxCPUs = FMath::Max(0, (Tournament.bLeague ? ChaosImpactTournament::LeagueMaxEntrants : ChaosImpactTournament::MaxEntrants) - Humans);
 			const int32 Count = Wrap(Tournament.CPUs.Num() + Direction, MaxCPUs + 1);
 			const int32 Level = Tournament.CPUs.IsEmpty() ? INDEX_NONE : Tournament.CPUs.Last().Level;
 			while (Tournament.CPUs.Num() < Count)
@@ -4286,6 +4538,18 @@ void AChaosImpactPlayerController::AdjustMatchRule(const int32 Row, const int32 
 	{
 		// クラウンキープ: three minutes or five.
 		Rules.Minutes = ChaosImpactMatch::SanitizeCrownMinutes(Rules.Minutes) == 3 ? 5 : 3;
+	}
+	else if (Row == 0 && Rules.IsZombieDodge())
+	{
+		// ゾンビドッジ: two minutes or three.
+		Rules.Minutes = ChaosImpactMatch::SanitizeZombieMinutes(Rules.Minutes) == 2 ? 3 : 2;
+	}
+	else if (Row == 0 && Rules.IsBombDodge())
+	{
+		// 爆弾ドッジ: no bell; the fuse's length instead (10 seconds to 2 minutes, every 10 seconds, round again).
+		const int32 ChoiceCount = (ChaosImpactMatch::BombFuseMaxSeconds - ChaosImpactMatch::BombFuseMinSeconds) / ChaosImpactMatch::BombFuseStepSeconds + 1;
+		const int32 Current = (ChaosImpactMatch::SanitizeBombFuse(Rules.BombFuse) - ChaosImpactMatch::BombFuseMinSeconds) / ChaosImpactMatch::BombFuseStepSeconds;
+		Rules.BombFuse = static_cast<uint8>(ChaosImpactMatch::BombFuseMinSeconds + Wrap(Current + Direction, ChoiceCount) * ChaosImpactMatch::BombFuseStepSeconds);
 	}
 	else if (Row == 0 && !Rules.bCrashBall && !Rules.bDuel && !Rules.bBattleRoyale)
 	{
@@ -4343,10 +4607,11 @@ void AChaosImpactPlayerController::AdjustMatchRule(const int32 Row, const int32 
 
 void AChaosImpactPlayerController::ApplyMatchMode(FChaosImpactMatchRules& Rules, const int32 Mode)
 {
-	static constexpr int32 Teams[] = {0, 2, 3, 4, 2, 0, 0, 2, 3, 4, 0, 0, 0};
+	static constexpr int32 Teams[] = {0, 2, 3, 4, 2, 0, 0, 2, 3, 4, 0, 0, 0, 0, 0};
 	static_assert(UE_ARRAY_COUNT(Teams) == MatchModeCount);
 	const int32 Kind = FMath::Clamp(Mode, 0, MatchModeCount - 1);
-	Rules.PartyRule = Kind == 11 ? ChaosImpactMatch::PartyRuby : Kind == 12 ? ChaosImpactMatch::PartyCrown : 0;
+	Rules.PartyRule = Kind == 11 ? ChaosImpactMatch::PartyRuby : Kind == 12 ? ChaosImpactMatch::PartyCrown
+		: Kind == 13 ? ChaosImpactMatch::PartyZombie : Kind == 14 ? ChaosImpactMatch::PartyBomb : 0;
 	Rules.bTournament = Kind == 10;
 	Rules.bCrashBall = Kind == 4;
 	Rules.bDuel = Kind == 5 || Kind == 10;
@@ -4357,7 +4622,7 @@ void AChaosImpactPlayerController::ApplyMatchMode(FChaosImpactMatchRules& Rules,
 int32 AChaosImpactPlayerController::GetMatchMode() const
 {
 	const FChaosImpactMatchRules& Rules = PendingMatchRules;
-	return Rules.bTournament ? 10 : Rules.IsRubyRush() ? 11 : Rules.IsCrownKeep() ? 12
+	return Rules.bTournament ? 10 : Rules.IsRubyRush() ? 11 : Rules.IsCrownKeep() ? 12 : Rules.IsZombieDodge() ? 13 : Rules.IsBombDodge() ? 14
 		: Rules.bBattleRoyale ? (Rules.TeamCount >= 2 ? Rules.TeamCount + 5 : 6)
 		: Rules.bDuel ? 5 : Rules.bCrashBall ? 4 : (Rules.TeamCount >= 2 ? Rules.TeamCount - 1 : 0);
 }
@@ -4403,17 +4668,37 @@ void AChaosImpactPlayerController::SetMatchMode(const int32 Mode)
 int32 AChaosImpactPlayerController::GetMatchModeChoice() const
 {
 	const int32 Mode = GetMatchMode();
-	return Mode == 10 && PendingMatchRules.Tournament.Mode == EChaosImpactTournamentMode::Simultaneous ? TournamentAllAtOnceChoice : Mode;
+	if (Mode != 10)
+	{
+		return Mode;
+	}
+	const bool bAllAtOnce = PendingMatchRules.Tournament.Mode == EChaosImpactTournamentMode::Simultaneous;
+	return PendingMatchRules.Tournament.bLeague ? (bAllAtOnce ? LeagueAllAtOnceChoice : LeagueOneAtATimeChoice)
+		: bAllAtOnce ? TournamentAllAtOnceChoice : Mode;
+}
+
+void AChaosImpactPlayerController::ApplyMatchChoice(FChaosImpactMatchRules& Rules, const int32 Choice)
+{
+	ApplyMatchMode(Rules, GetChoiceMode(Choice));
+	if (Rules.bTournament)
+	{
+		Rules.Tournament.Mode = Choice == TournamentAllAtOnceChoice || Choice == LeagueAllAtOnceChoice ? EChaosImpactTournamentMode::Simultaneous
+			: EChaosImpactTournamentMode::OneAtATime;
+		Rules.Tournament.bLeague = Choice == LeagueOneAtATimeChoice || Choice == LeagueAllAtOnceChoice;
+	}
 }
 
 void AChaosImpactPlayerController::SetMatchModeChoice(const int32 Choice)
 {
-	const bool bTournament = Choice == 10 || Choice == TournamentAllAtOnceChoice;
-	SetMatchMode(bTournament ? 10 : Choice);
-	if (bTournament && PendingMatchRules.bTournament)
+	const int32 Mode = GetChoiceMode(Choice);
+	SetMatchMode(Mode);
+	if (Mode == 10 && PendingMatchRules.bTournament)
 	{
-		PendingMatchRules.Tournament.Mode = Choice == TournamentAllAtOnceChoice ? EChaosImpactTournamentMode::Simultaneous
-			: EChaosImpactTournamentMode::OneAtATime;
+		PendingMatchRules.Tournament.Mode = Choice == TournamentAllAtOnceChoice || Choice == LeagueAllAtOnceChoice
+			? EChaosImpactTournamentMode::Simultaneous : EChaosImpactTournamentMode::OneAtATime;
+		PendingMatchRules.Tournament.bLeague = Choice == LeagueOneAtATimeChoice || Choice == LeagueAllAtOnceChoice;
+		// (A league: no 順位決定戦, and not more entrants than it takes.)
+		PendingMatchRules = ChaosImpactMatch::Sanitize(PendingMatchRules, GetMatchHumanCount());
 	}
 }
 
@@ -4529,6 +4814,7 @@ void AChaosImpactPlayerController::ConfirmMatchRules()
 
 void AChaosImpactPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	EndSoloLives();
 	FTSTicker::GetCoreTicker().RemoveTicker(WarmUpTicker);
 	WarmUpTicker.Reset();
 	if (UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
@@ -4630,6 +4916,8 @@ void AChaosImpactPlayerController::PlayVersusCardThenOpen()
 			Preview->ShowPresetPaint(Loadout.Character, Loadout.ColourPreset);
 			Entrant.Picture = Preview->GetPicture();
 			VersusCardPreviews.Add(Preview);
+			VersusCardPaintKeys.Add(0);
+			VersusCardPaintLoading.Add(nullptr);
 		}
 		++Human;
 	}
@@ -4668,6 +4956,8 @@ void AChaosImpactPlayerController::PlayVersusCardThenOpen()
 			}
 		}
 		VersusCardPreviews.Reset();
+		VersusCardPaintKeys.Reset();
+		VersusCardPaintLoading.Reset();
 		// The same card, carrying on from where it is, is the VS level's loading screen. (Playing in the editor
 		// has no loading screen: the card's last frame simply stays on screen while the level loads.)
 		FLoadingScreenAttributes Loading;
@@ -4761,19 +5051,32 @@ void AChaosImpactPlayerController::UpdateOnlineVersusCard(const float DeltaSecon
 				AChaosImpactCharacterPreview::StaticClass(), FVector(Index * 1600.0f, -84000.0f, 40000.0f), FRotator::ZeroRotator, Parameters))
 			{
 				Preview->ShowLoadout(Member->CharacterIndex, FMath::Max(Member->ColourChoice, 0), Entrant.Color);
+				int32 WaitedKey = 0;
+				TSharedPtr<bool> Loading;
 				// Each fighter's カスタムカラー, as everyone receives it.
 				if (!Member->IsABot())
 				{
 					Preview->ShowCustomColours(Member->CustomColours);
+					Preview->ShowMyCharaData(Member->MyCharaData);
 					// (Someone else's pictures only when the settings show them.)
 					const bool bOwn = Member->GetPlayerController() && Member->GetPlayerController()->IsLocalController();
 					if (Preview->GetModel() && Member->CharacterIndex == Preview->GetModel()->GetCharacterIndex() && (bOwn || ChaosImpactSettings::IsOthersPaintShown()))
 					{
 						Preview->ShowPaintKey(Member->PaintKey);
+						// Not here yet (fetched now): a loading mark on their picture until it is.
+						const UChaosImpactPaintCache* Cache = UChaosImpactPaintCache::Get(this);
+						if (Member->PaintKey != 0 && Cache && !Cache->Has(Member->PaintKey))
+						{
+							WaitedKey = Member->PaintKey;
+							Loading = MakeShared<bool>(true);
+							Entrant.PaintLoading = Loading;
+						}
 					}
 				}
 				Entrant.Picture = Preview->GetPicture();
 				VersusCardPreviews.Add(Preview);
+				VersusCardPaintKeys.Add(WaitedKey);
+				VersusCardPaintLoading.Add(Loading);
 			}
 		}
 		VersusCard = SNew(SChaosImpactVersusCard).Info(Info);
@@ -4785,6 +5088,24 @@ void AChaosImpactPlayerController::UpdateOnlineVersusCard(const float DeltaSecon
 	if (!bOnlineCardUp)
 	{
 		return;
+	}
+	for (int32 Index = 0; Index < VersusCardPreviews.Num(); ++Index)
+	{
+		// A ペイント that was on its way: on the model as soon as it is here, its loading mark gone.
+		const int32 Waited = VersusCardPaintKeys.IsValidIndex(Index) ? VersusCardPaintKeys[Index] : 0;
+		if (Waited != 0 && IsValid(VersusCardPreviews[Index]))
+		{
+			const UChaosImpactPaintCache* Cache = UChaosImpactPaintCache::Get(this);
+			if (Cache && Cache->Has(Waited))
+			{
+				VersusCardPreviews[Index]->ShowPaintKey(Waited);
+				VersusCardPaintKeys[Index] = 0;
+				if (VersusCardPaintLoading.IsValidIndex(Index) && VersusCardPaintLoading[Index].IsValid())
+				{
+					*VersusCardPaintLoading[Index] = false;
+				}
+			}
+		}
 	}
 	for (AChaosImpactCharacterPreview* Preview : VersusCardPreviews)
 	{
@@ -4813,6 +5134,8 @@ void AChaosImpactPlayerController::UpdateOnlineVersusCard(const float DeltaSecon
 		}
 	}
 	VersusCardPreviews.Reset();
+	VersusCardPaintKeys.Reset();
+	VersusCardPaintLoading.Reset();
 	if (VersusCard.IsValid())
 	{
 		Viewport->RemoveViewportWidgetContent(VersusCard.ToSharedRef());
@@ -4978,7 +5301,25 @@ void AChaosImpactPlayerController::SendLoadout()
 	{
 		ServerSetLoadout(Loadout.Character, Loadout.Colour, Custom);
 	}
-	SendPaint(Loadout.Character, Custom.IsEmpty() ? INDEX_NONE : Loadout.ColourPreset);
+	// マイキャラ: its look, from this machine's ten (the one picked: the loadout's colour preset is which).
+	TArray<uint8> MyChara;
+	int32 MyCharaSlot = INDEX_NONE;
+	if (ChaosImpactRoster::IsMyChara(Loadout.Character))
+	{
+		const UChaosImpactMyCharaSave* Made = UChaosImpactMyCharaSave::Load();
+		MyCharaSlot = Made->Slots.IsValidIndex(Loadout.ColourPreset) && Made->Slots[Loadout.ColourPreset].bMade ? Loadout.ColourPreset : Made->LastSlot;
+		MyChara = ChaosImpactMyChara::Encode(Made->GetLook(MyCharaSlot));
+	}
+	if (HasAuthority())
+	{
+		ServerSetMyChara_Implementation(MyChara);
+	}
+	else
+	{
+		ServerSetMyChara(MyChara);
+	}
+	// (マイキャラ: its paint, kept with its look.)
+	SendPaint(Loadout.Character, MyCharaSlot != INDEX_NONE ? MyCharaSlot : Custom.IsEmpty() ? INDEX_NONE : Loadout.ColourPreset);
 }
 
 void AChaosImpactPlayerController::SendPaint(const int32 PaintCharacter, const int32 Preset)
@@ -5109,6 +5450,15 @@ void AChaosImpactPlayerController::ClientPaintPiece_Implementation(const int32 K
 		// The host has none of it (yet), or it came wrong: asked again a little later.
 		Cache->FinishFetch(Key, true);
 		FetchingPaint = 0;
+	}
+}
+
+void AChaosImpactPlayerController::ServerSetMyChara_Implementation(const TArray<uint8>& InLook)
+{
+	if (AChaosImpactPlayerState* State = GetPlayerState<AChaosImpactPlayerState>())
+	{
+		State->MyCharaData = InLook.Num() <= 512 ? InLook : TArray<uint8>();
+		State->ForceNetUpdate();
 	}
 }
 
@@ -5255,6 +5605,7 @@ void AChaosImpactPlayerController::PlayerTick(const float DeltaTime)
 {
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(CIPlayerTick);
 	Super::PlayerTick(DeltaTime);
+	UpdateMovie();
 	SyncCursorToLastDevice();
 	// ペイント someone here is shown with but this machine does not have: fetched from the host, one set at a time.
 	if (FetchingPaint == 0 && !HasAuthority() && IsLocalController() && IsPrimaryLocalPlayerController())
@@ -5556,8 +5907,10 @@ void AChaosImpactPlayerController::UpdateMatchIntroCamera()
 	const float DuelViewYaw = Match->IsDuel() || bTournamentOpening ? PlayerCharacter->GetTopDownCameraRotation().Yaw : 0.f;
 	// (A 1v1 stage is smaller, inside its own sky: the sweep stays within it, never outside looking at the sky's back.)
 	const bool bDuelSweep = Match->IsDuel() || bTournamentOpening;
-	const float SweepFrom = bDuelSweep ? 3100.0f : 5600.0f;
-	const float RiseFrom = bDuelSweep ? 2300.0f : 3400.0f;
+	// (バトルロイヤル: high and wide over the whole field round the stage.)
+	const bool bRoyaleSweep = Match->IsBattleRoyale() && Match->StageHalfExtent > 5000.0f;
+	const float SweepFrom = bDuelSweep ? 3100.0f : bRoyaleSweep ? 10500.0f : 5600.0f;
+	const float RiseFrom = bDuelSweep ? 2300.0f : bRoyaleSweep ? 6800.0f : 3400.0f;
 	const auto FlyoverPose = [&StageCenter, DuelViewYaw, SweepFrom, RiseFrom](const float Alpha, FVector& OutLocation, FRotator& OutRotation)
 	{
 		const float Ease = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp(Alpha, 0.0f, 1.0f), 2.0f);
@@ -5699,6 +6052,7 @@ void AChaosImpactPlayerController::OpenSoloLevel(const int32 StageIndex)
 	if (UChaosImpactLoadingSubsystem* Loading = UChaosImpactLoadingSubsystem::Get(this))
 	{
 		Loading->BeginTravel(EChaosImpactLoadingKind::SoloStage);
+		Loading->SetSoloStage(CurrentSoloStage);
 	}
 	UGameplayStatics::OpenLevel(this, FName(*MapPackage), true, Options);
 }
@@ -5725,7 +6079,7 @@ void AChaosImpactPlayerController::OpenSoloWorldMap(const int32 Map, const int32
 	UGameplayStatics::OpenLevel(this, FName(*ChaosImpactSolo::GetMapPackage(Map)), true, Options);
 }
 
-void AChaosImpactPlayerController::OpenSoloTitle()
+void AChaosImpactPlayerController::OpenSoloTitle(const bool bLoadingScreen)
 {
 	const TCHAR* Map = TEXT("/Game/ChaosImpact/solo/Title/Lvl_SoloTitle");
 	if (bTravelPending)
@@ -5747,7 +6101,7 @@ void AChaosImpactPlayerController::OpenSoloTitle()
 	{
 		Viewport->SetForceDisableSplitscreen(false);
 	}
-	if (UChaosImpactLoadingSubsystem* Loading = UChaosImpactLoadingSubsystem::Get(this))
+	if (UChaosImpactLoadingSubsystem* Loading = bLoadingScreen ? UChaosImpactLoadingSubsystem::Get(this) : nullptr)
 	{
 		Loading->BeginTravel(EChaosImpactLoadingKind::SoloTitle);
 	}
@@ -5758,14 +6112,40 @@ void AChaosImpactPlayerController::StartSoloFile(const int32 Slot)
 {
 	UChaosImpactSoloProgress::SetActiveSlot(Slot);
 	UChaosImpactSoloProgress* Progress = UChaosImpactSoloProgress::Load();
-	if (!UChaosImpactSoloProgress::DoesSlotExist(Slot))
+	const bool bNewFile = !UChaosImpactSoloProgress::DoesSlotExist(Slot);
+	if (bNewFile)
 	{
-		// A new file: saved at once, so its card shows it begun.
+		// A new file: its difficulty (picked on the title), saved at once, so its card shows it begun.
+		Progress->Difficulty = FMath::Clamp(UChaosImpactSoloProgress::PendingNewDifficulty, ChaosImpactSolo::DifficultyEasy, ChaosImpactSolo::DifficultyExtreme);
+		UChaosImpactSoloProgress::PendingNewDifficulty = ChaosImpactSolo::DifficultyNormal;
 		Progress->Save();
 	}
 	const int32 Node = Progress ? Progress->LastNode : 1;
 	const FChaosImpactSoloStageInfo* Info = ChaosImpactSolo::FindStage(Node);
-	OpenSoloWorldMap(Info ? Info->Map : 1, Info ? Node : 1);
+	const int32 Map = Info ? Info->Map : 1;
+	const int32 At = Info ? Node : 1;
+	// A new file starts with solo mode's opening movie (AChaosImpactOpening, skippable); the movie goes on to this world map.
+	const TCHAR* Movie = TEXT("/Game/ChaosImpact/Opening/L_Opening");
+	if (bNewFile && FPackageName::DoesPackageExist(Movie) && !bTravelPending)
+	{
+		GetWorldTimerManager().ClearTimer(SoloReturnTimer);
+		bTravelPending = true;
+		ExitTrainingOverlayPresentation();
+		SetPause(false);
+		bIntroFullScreen = false;
+		if (UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
+		{
+			Viewport->SetForceDisableSplitscreen(false);
+		}
+		if (UChaosImpactLoadingSubsystem* Loading = UChaosImpactLoadingSubsystem::Get(this))
+		{
+			Loading->BeginTravel(EChaosImpactLoadingKind::SoloMap);
+		}
+		UGameplayStatics::OpenLevel(this, FName(Movie), true,
+			FString::Printf(TEXT("CIOpeningMap=%d?CIOpeningAt=%d?%s"), Map, At, *BuildLocalSetupOptions()));
+		return;
+	}
+	OpenSoloWorldMap(Map, At);
 }
 
 void AChaosImpactPlayerController::OpenSoloFromMenu()
@@ -5776,6 +6156,12 @@ void AChaosImpactPlayerController::OpenSoloFromMenu()
 
 void AChaosImpactPlayerController::NotifySoloStageCleared()
 {
+	if (ChaosImpactMovies::IsMovieWorld(GetWorld()))
+	{
+		// ムービーモード: nothing cleared; the film over, back to the list.
+		ReturnToMovieRoom();
+		return;
+	}
 	const FChaosImpactSoloStageInfo* Info = ChaosImpactSolo::FindStage(CurrentSoloStage);
 	if (!bSoloMode || !Info || GetWorldTimerManager().IsTimerActive(SoloReturnTimer))
 	{
@@ -5785,6 +6171,34 @@ void AChaosImpactPlayerController::NotifySoloStageCleared()
 	Progress->MarkCleared(CurrentSoloStage);
 	Progress->LastNode = CurrentSoloStage;
 	Progress->Save();
+	{
+		// コレクション: the stage cleared with this character (熟練度, 実績).
+		const AChaosImpactCharacter* Own = Cast<AChaosImpactCharacter>(GetPawn());
+		ChaosImpactRecords::NoteAdventureClear(this, CurrentSoloStage, Progress->Difficulty, Own ? Own->GetShownCharacter() : 0);
+		// (2026-11-26) What it earned (and what the stage's knockouts earned on the way), shown by STAGE CLEAR!, each card with its sound.
+		SoloNoticeAchievements = ChaosImpactRecords::TakeNewlyEarned();
+		SoloNoticeLevels = ChaosImpactRecords::TakeLevelUps();
+		SoloNoticeCoins = ChaosImpactRecords::TakeCoinsGained();
+		const int32 Cards = FMath::Min(SoloNoticeAchievements.Num() + SoloNoticeLevels.Num(), 3);
+		for (int32 Card = 0; Card < Cards; ++Card)
+		{
+			const bool bLevel = Card >= SoloNoticeAchievements.Num();
+			FTimerHandle Sound;
+			GetWorldTimerManager().SetTimer(Sound, FTimerDelegate::CreateWeakLambda(this, [this, bLevel]()
+			{
+				ChaosImpactSfx::Play2D(this, bLevel ? EChaosImpactSfx::RecMasteryUp : EChaosImpactSfx::RecAchievement);
+			}), 1.1f + Card * 0.45f, false);
+		}
+	}
+	// 残機: not one lost on the way: a life more (a moment after STAGE CLEAR! has landed).
+	if (SoloMissesHere == 0 && !IsSoloGameOver())
+	{
+		FTimerHandle Bonus;
+		GetWorldTimerManager().SetTimer(Bonus, FTimerDelegate::CreateWeakLambda(this, [this]()
+		{
+			AddSoloLives(1, TEXT("ノーミスクリア"));
+		}), 0.9f * 0.35f, false);
+	}
 	// The clear: a flash and a moment of slow motion, STAGE CLEAR! on the HUD (UChaosImpactChargeWidget::PaintSoloClear)
 	// over fireworks round the player, then back to the map (where the way on opens).
 	SoloClearedAt = FPlatformTime::Seconds();
@@ -5963,6 +6377,16 @@ bool AChaosImpactPlayerController::HandleWorldMapPauseChoice(const FString& Choi
 	if (Choice == TEXT("goto_title"))
 	{
 		ShowMenuScreen(EChaosImpactScreen::Title);
+		return true;
+	}
+	if (Choice == TEXT("solo_difficulty"))
+	{
+		// The cards, over the map (as when a file is made).
+		ResumeGameplay();
+		if (AChaosImpactWorldMap* Map = AChaosImpactWorldMap::Find(this))
+		{
+			Map->OpenDifficultyPick();
+		}
 		return true;
 	}
 	if (Choice == TEXT("map_unlock"))

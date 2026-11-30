@@ -1,4 +1,6 @@
 ﻿#include "ChaosImpactSessionSubsystem.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactProfileCard.h"
 
 #include "ChaosImpact.h"
 #include "ChaosImpactGameState.h"
@@ -1457,6 +1459,8 @@ void UChaosImpactSessionSubsystem::QueueJoin()
 	Profile->SetNumberField(TEXT("color"), FMath::Max(0, Loadout.Colour));
 	Profile->SetStringField(TEXT("device"), UChaosImpactMenuWidget::IsPhoneBuild() ? GetLocalDeviceKey() : KeyboardPlayer == 0 ? TEXT("key") : TEXT("pad"));
 	Profile->SetStringField(TEXT("platform"), GetLocalPlatformKey());
+	// (2026-11-25) The プロフィールカード: the opponent sees it, the ranking keeps it.
+	Profile->SetObjectField(TEXT("card"), ChaosImpactProfileCard::MakeOwn(GetPlayerName()).ToJson());
 	Message->SetObjectField(TEXT("profile"), Profile);
 	ChaosImpactRelay::Request(Message, [WeakThis = TWeakObjectPtr<UChaosImpactSessionSubsystem>(this), Generation](
 		TSharedPtr<FJsonObject> Reply, const int32 RoundTripMs)
@@ -1780,6 +1784,9 @@ void UChaosImpactSessionSubsystem::ReadDuelOffer(const TSharedPtr<FJsonObject>& 
 		DuelOffer.Device = (*Opponent)->GetStringField(TEXT("device"));
 		DuelOffer.bKeyboard = DuelOffer.Device == TEXT("key");
 		DuelOffer.bPhone = (*Opponent)->GetStringField(TEXT("platform")) == TEXT("phone");
+		const TSharedPtr<FJsonObject>* OpponentCard = nullptr;
+		DuelOffer.Card = (*Opponent)->TryGetObjectField(TEXT("card"), OpponentCard) ? FChaosImpactProfileCard::FromJson(*OpponentCard) : FChaosImpactProfileCard();
+		DuelOffer.Card.Name = DuelOffer.Name;
 		const TSharedPtr<FJsonObject>* Record = nullptr;
 		if ((*Opponent)->TryGetObjectField(TEXT("record"), Record))
 		{
@@ -1788,6 +1795,9 @@ void UChaosImpactSessionSubsystem::ReadDuelOffer(const TSharedPtr<FJsonObject>& 
 	}
 	DuelOffer.PingMs = static_cast<int32>(Reply->GetNumberField(TEXT("ping")));
 	DuelOffer.EndsAt = FPlatformTime::Seconds() + Reply->GetNumberField(TEXT("left"));
+	// 下剋上: both ratings as they stand before this 1v1.
+	ChaosImpactRecords::NoteRatedDuel(Records.Duel.Rating.bMeasured ? Records.Duel.Rating.Rate : 0,
+		DuelOffer.Record.Rating.bMeasured ? DuelOffer.Record.Rating.Rate : 0);
 	// (This side's yes counts at once; the relay's word catches up.)
 	DuelOffer.bAccepted = DuelOffer.bAccepted || Reply->GetBoolField(TEXT("accepted"));
 	DuelOffer.bOpponentAccepted = Reply->GetBoolField(TEXT("opponent_accepted"));
@@ -1952,6 +1962,8 @@ void UChaosImpactSessionSubsystem::RefreshRecords()
 	Message->SetStringField(TEXT("token"), GetPlayerToken());
 	Message->SetStringField(TEXT("name"), GetPlayerName());
 	Message->SetStringField(TEXT("platform"), GetLocalPlatformKey());
+	// (2026-11-26) The card too: the ranking shows it.
+	Message->SetObjectField(TEXT("card"), ChaosImpactProfileCard::MakeOwn(GetPlayerName()).ToJson());
 	ChaosImpactRelay::Request(Message, [WeakThis = TWeakObjectPtr<UChaosImpactSessionSubsystem>(this)](
 		TSharedPtr<FJsonObject> Reply, const int32 RoundTripMs)
 	{

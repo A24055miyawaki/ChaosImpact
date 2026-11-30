@@ -1,6 +1,8 @@
 ﻿#include "ChaosImpactHints.h"
 
 #include "ChaosImpactPlayerController.h"
+#include "ChaosImpactPhonePad.h"
+#include "ChaosImpactScreen.h"
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/CommandLine.h"
@@ -15,6 +17,8 @@ namespace
 	/** The machine's last press. */
 	EDevice LastDevice = EDevice::KeyboardMouse;
 	bool bTracking = false;
+	/** スマホコントローラー: the last press came from a phone. */
+	bool bLastFromPhone = false;
 
 	/** Watches every press before the game and the menus see it (which device it came from). */
 	class FHintInputWatcher final : public IInputProcessor
@@ -43,6 +47,7 @@ namespace
 			if (!MouseEvent.IsTouchEvent())
 			{
 				LastDevice = EDevice::KeyboardMouse;
+				bLastFromPhone = false;
 			}
 			return false;
 		}
@@ -53,6 +58,7 @@ namespace
 			if (!MouseEvent.IsTouchEvent() && MouseEvent.GetCursorDelta().Size() > 4.0f)
 			{
 				LastDevice = EDevice::KeyboardMouse;
+				bLastFromPhone = false;
 			}
 			return false;
 		}
@@ -63,6 +69,7 @@ namespace
 		static void Note(const FKey& Key, const int32 InputDeviceId)
 		{
 			LastDevice = Key.IsGamepadKey() ? ChaosImpactSettings::DetectPadDeviceForInput(InputDeviceId) : EDevice::KeyboardMouse;
+			bLastFromPhone = Key.IsGamepadKey() && UChaosImpactPhonePadSubsystem::IsPhoneInputDevice(InputDeviceId);
 		}
 	};
 
@@ -109,8 +116,68 @@ namespace
 		return Found ? *Found : FString();
 	}
 
+	/** スマホコントローラー: the hint being written is for a phone (1: in a menu, 2: playing), 0: not. */
+	int32 GPhoneHints = 0;
+
+	/** A phone's button by a template's name: as its own buttons are labelled (in play: what they do). */
+	FString PhoneName(const FString& Name, const bool bPlay)
+	{
+		const auto Is = [&Name](const TCHAR* Token) { return Name.Equals(Token, ESearchCase::IgnoreCase); };
+		if (Is(TEXT("Confirm"))) { return TEXT("［決定］"); }
+		if (Is(TEXT("Back"))) { return TEXT("［もどる］"); }
+		if (Is(TEXT("A"))) { return bPlay ? TEXT("［ジャンプ］") : TEXT("［決定］"); }
+		if (Is(TEXT("B"))) { return bPlay ? TEXT("［ダッシュ］") : TEXT("［もどる］"); }
+		if (Is(TEXT("X"))) { return bPlay ? TEXT("［投げる］") : TEXT("［X］"); }
+		if (Is(TEXT("Y"))) { return bPlay ? TEXT("［タックル］") : TEXT("［Y］"); }
+		if (Is(TEXT("LB"))) { return bPlay ? TEXT("［入れ替え］") : TEXT("［L］"); }
+		if (Is(TEXT("RB"))) { return bPlay ? TEXT("［ダッシュ］") : TEXT("［R］"); }
+		if (Is(TEXT("LT"))) { return TEXT("［やめる］"); }
+		if (Is(TEXT("RT"))) { return TEXT("［投げる］"); }
+		if (Is(TEXT("Start"))) { return TEXT("［ポーズ］"); }
+		if (Is(TEXT("Select"))) { return TEXT("［メニュー］"); }
+		if (Is(TEXT("R3"))) { return TEXT("［全体マップ］"); }
+		if (Is(TEXT("L3"))) { return TEXT("［ルール］"); }
+		if (Is(TEXT("DPad"))) { return TEXT("［十字キー］"); }
+		if (Is(TEXT("Up"))) { return TEXT("［十字キー▲］"); }
+		if (Is(TEXT("Down"))) { return TEXT("［十字キー▼］"); }
+		if (Is(TEXT("Left"))) { return TEXT("［十字キー◀］"); }
+		if (Is(TEXT("Right"))) { return bPlay ? TEXT("［合体］") : TEXT("［十字キー▶］"); }
+		if (Is(TEXT("LStick"))) { return TEXT("［スティック］"); }
+		if (Is(TEXT("RStick"))) { return TEXT("［向き］"); }
+		return FString::Printf(TEXT("［%s］"), *Name);
+	}
+
+	/** One player alone, a pad's hint, and the phone the last thing pressed: written in the phone's own names. */
+	bool UsePhoneNames(const EDevice Device)
+	{
+		return bLastFromPhone && Device != EDevice::KeyboardMouse && UChaosImpactPhonePadSubsystem::IsSoleLocalPlayer();
+	}
+
+	/** A pad button by its key, in the phone's names. */
+	FString PhoneKeyName(const FKey& Key)
+	{
+		const TCHAR* Name = Key == EKeys::Gamepad_FaceButton_Bottom ? TEXT("A") : Key == EKeys::Gamepad_FaceButton_Right ? TEXT("B")
+			: Key == EKeys::Gamepad_FaceButton_Left ? TEXT("X") : Key == EKeys::Gamepad_FaceButton_Top ? TEXT("Y")
+			: Key == EKeys::Gamepad_LeftShoulder ? TEXT("LB") : Key == EKeys::Gamepad_RightShoulder ? TEXT("RB")
+			: Key == EKeys::Gamepad_LeftTrigger || Key == EKeys::Gamepad_LeftTriggerAxis ? TEXT("LT")
+			: Key == EKeys::Gamepad_RightTrigger || Key == EKeys::Gamepad_RightTriggerAxis ? TEXT("RT")
+			: Key == EKeys::Gamepad_Special_Right ? TEXT("Start") : Key == EKeys::Gamepad_Special_Left ? TEXT("Select")
+			: Key == EKeys::Gamepad_LeftThumbstick ? TEXT("L3") : Key == EKeys::Gamepad_RightThumbstick ? TEXT("R3")
+			: Key == EKeys::Gamepad_DPad_Up ? TEXT("Up") : Key == EKeys::Gamepad_DPad_Down ? TEXT("Down")
+			: Key == EKeys::Gamepad_DPad_Left ? TEXT("Left") : Key == EKeys::Gamepad_DPad_Right ? TEXT("Right") : nullptr;
+		return Name ? PhoneName(Name, UChaosImpactPhonePadSubsystem::IsLastPhonePlaying()) : FString();
+	}
+
 	FString PadName(const FString& Name, const EDevice Device)
 	{
+		if (GPhoneHints != 0)
+		{
+			return PhoneName(Name, GPhoneHints == 2);
+		}
+		if (UsePhoneNames(Device))
+		{
+			return PhoneName(Name, UChaosImpactPhonePadSubsystem::IsLastPhonePlaying());
+		}
 		if (Name == TEXT("Confirm"))
 		{
 			return ChaosImpactHints::Confirm(Device);
@@ -228,16 +295,31 @@ FKey ChaosImpactHints::BackKey(const EChaosImpactDevice Device)
 
 FString ChaosImpactHints::Confirm(const EChaosImpactDevice Device)
 {
+	if (UsePhoneNames(Device))
+	{
+		return TEXT("［決定］");
+	}
 	return Device == EDevice::KeyboardMouse ? FString(TEXT("Enter")) : ChaosImpactSettings::GetKeyName(ConfirmKey(Device), Device);
 }
 
 FString ChaosImpactHints::Back(const EChaosImpactDevice Device)
 {
+	if (UsePhoneNames(Device))
+	{
+		return TEXT("［もどる］");
+	}
 	return Device == EDevice::KeyboardMouse ? FString(TEXT("Esc")) : ChaosImpactSettings::GetKeyName(BackKey(Device), Device);
 }
 
 FString ChaosImpactHints::Key(const EChaosImpactDevice Device, const FKey& PadKey, const FString& KeyboardText)
 {
+	if (UsePhoneNames(Device))
+	{
+		if (const FString Phone = PhoneKeyName(PadKey); !Phone.IsEmpty())
+		{
+			return Phone;
+		}
+	}
 	return Device == EDevice::KeyboardMouse ? KeyboardText : ChaosImpactSettings::GetKeyName(PadKey, Device);
 }
 
@@ -291,5 +373,15 @@ FString ChaosImpactHints::Text(const EChaosImpactDevice Device, const FString& T
 
 FString ChaosImpactHints::Text(const APlayerController* Player, const FString& Template)
 {
+	// スマホコントローラー: a phone player's hints in the phone's own button names.
+	if (const AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(Player);
+		Controller && UChaosImpactPhonePadSubsystem::IsPhoneController(Controller))
+	{
+		const int32 Was = GPhoneHints;
+		GPhoneHints = Controller->GetCurrentScreen() == EChaosImpactScreen::Playing ? 2 : 1;
+		const FString Out = Text(EChaosImpactDevice::Xbox, Template);
+		GPhoneHints = Was;
+		return Out;
+	}
 	return Text(GetDevice(Player), Template);
 }

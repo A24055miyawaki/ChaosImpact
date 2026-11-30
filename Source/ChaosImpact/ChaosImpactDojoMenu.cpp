@@ -164,7 +164,37 @@ int32 UChaosImpactDojoMenu::FirstVisible() const
 {
 	const FDojoLayout& DL = DojoL();
 	const int32 Count = ChaosImpactDojo::GetCategories()[Tab].Lessons.Num();
-	return FMath::Clamp(Selected - DL.Rows / 2, 0, FMath::Max(Count - DL.Rows, 0));
+	// (2026-11-26, the user: a cursor resting on a lower row scrolled the list.) The list stays where it is while the chosen
+	// lesson is on it; it moves just enough to show it when the keys take it off an edge.
+	if (Selected < ScrollTop)
+	{
+		ScrollTop = Selected;
+	}
+	else if (Selected >= ScrollTop + DL.Rows)
+	{
+		ScrollTop = Selected - DL.Rows + 1;
+	}
+	ScrollTop = FMath::Clamp(ScrollTop, 0, FMath::Max(Count - DL.Rows, 0));
+	return ScrollTop;
+}
+
+void UChaosImpactDojoMenu::HandleWheel(const float Delta)
+{
+	const FDojoLayout& DL = DojoL();
+	const int32 Count = ChaosImpactDojo::GetCategories()[Tab].Lessons.Num();
+	const int32 Before = FirstVisible();
+	ScrollTop = FMath::Clamp(Before + (Delta > 0.0f ? -1 : 1), 0, FMath::Max(Count - DL.Rows, 0));
+	if (ScrollTop != Before)
+	{
+		// The chosen lesson kept on the list.
+		const int32 Kept = FMath::Clamp(Selected, ScrollTop, ScrollTop + DL.Rows - 1);
+		if (Kept != Selected)
+		{
+			Selected = Kept;
+			TellPreview();
+		}
+		MovedAt = FPlatformTime::Seconds();
+	}
 }
 
 FBox2D UChaosImpactDojoMenu::RowRect(const int32 Row) const
@@ -220,6 +250,7 @@ void UChaosImpactDojoMenu::TellPreview() const
 
 void UChaosImpactDojoMenu::SetTab(const int32 NewTab)
 {
+	ScrollTop = 0;
 	const int32 Count = ChaosImpactDojo::GetCategories().Num();
 	const int32 Wrapped = (NewTab % Count + Count) % Count;
 	if (Wrapped != Tab)
@@ -271,7 +302,7 @@ void UChaosImpactDojoMenu::Leave()
 	{
 		ChaosImpactSfx::Play2D(PC, EChaosImpactSfx::UiBack);
 		bOpen = false;
-		PC->ShowMenuScreen(EChaosImpactScreen::ModeSelect);
+		PC->ShowMenuScreen(EChaosImpactScreen::PracticeSelect);
 	}
 }
 

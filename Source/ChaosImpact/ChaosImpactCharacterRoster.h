@@ -91,6 +91,9 @@ namespace ChaosImpactRoster
 		// (Three arms a side; the select screen plays its own pose clip, A_President_Select.)
 		{TEXT("元ドッチ・ボール大統領"), TEXT("/Game/ChaosImpact/President"), TEXT("President"), EChaosImpactModelKind::Skinned, false,
 			TEXT("大統領を辞任したことで身綺麗になった男。"), TEXT("今現在は避球（カオスインパクト）を"), TEXT("広めるための旅をしている。")},
+		// (2026-11-20) The player's own, made in キャラクリエイト: the look comes with the player (ChaosImpactMyChara).
+		{TEXT("マイキャラ"), TEXT("/Game/ChaosImpact/MyChara"), TEXT("MyChara"), EChaosImpactModelKind::Skinned, false,
+			TEXT("キャラクリエイトで作った、"), TEXT("あなただけのキャラクター。")},
 	};
 	inline constexpr int32 SmileyIndex = 0;
 	inline constexpr int32 SimaeIndex = 1;
@@ -103,6 +106,13 @@ namespace ChaosImpactRoster
 	inline constexpr int32 CatIndex = 12;
 	inline constexpr int32 BirdIndex = 13;
 	inline constexpr int32 PresidentIndex = 14;
+	inline constexpr int32 MyCharaIndex = 15;
+
+	/** The player's own マイキャラ: never given to a CPU. */
+	inline bool IsMyChara(const int32 Index)
+	{
+		return Index == MyCharaIndex;
+	}
 
 	/** Tiles on the select screen; the ones past the roster show as locked, so it reads as a roster that grows. */
 	inline constexpr int32 TileCount = ((UE_ARRAY_COUNT(Characters) + 3) / 4) * 4;

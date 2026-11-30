@@ -19,7 +19,8 @@ bool ChaosImpactBallTypes::IsPrisonMode(const UWorld* World)
 		return Match->Phase == EChaosImpactOnlinePhase::Match;
 	}
 	const auto* PC = Cast<AChaosImpactPlayerController>(World->GetFirstPlayerController());
-	return PC && PC->IsTrainingMode() && PC->ShowsTrainingPauseEntries();
+	// (Training, and the 訓練場: its prison lesson traps the CPU.)
+	return PC && ((PC->IsTrainingMode() && PC->ShowsTrainingPauseEntries()) || PC->IsDojo());
 }
 
 namespace

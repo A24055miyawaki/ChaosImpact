@@ -244,13 +244,37 @@ public:
 	}
 };
 
+namespace
+{
+	TArray<FChaosImpactNameEntry*>& NeOpenEntries()
+	{
+		static TArray<FChaosImpactNameEntry*> Entries;
+		return Entries;
+	}
+}
+
 FChaosImpactNameEntry::~FChaosImpactNameEntry()
 {
+	NeOpenEntries().Remove(this);
 	StopIme();
+}
+
+const TArray<FChaosImpactNameEntry*>& FChaosImpactNameEntry::GetOpenEntries()
+{
+	return NeOpenEntries();
+}
+
+void FChaosImpactNameEntry::SetTextFromPhone(const FString& InText)
+{
+	const int32 OldLength = Text.Len();
+	Text = InText.Replace(TEXT("\n"), TEXT(" ")).Left(ChaosImpactSettings::MaxNameLength);
+	ImeTextChanged(OldLength);
 }
 
 void FChaosImpactNameEntry::Open(const FString& Initial, const FString& InTitle, const int32 InOwner)
 {
+	NeOpenEntries().Remove(this);
+	NeOpenEntries().Add(this);
 	StopIme();
 	Text = Initial.Left(ChaosImpactSettings::MaxNameLength);
 	Title = InTitle;
@@ -274,6 +298,7 @@ void FChaosImpactNameEntry::SetHintPlayer(const APlayerController* Player)
 
 void FChaosImpactNameEntry::Close()
 {
+	NeOpenEntries().Remove(this);
 	bOpen = false;
 	StopIme();
 }

@@ -13,7 +13,9 @@ do); where that does not work, every packet passes through this relay, so no one
     close  {room, key}                            -> {ok}
 
     Matchmaking (mode "random": up to 8 players, free-for-all; mode "duel": 1 v 1 for fun; mode "rank": 1 v 1 ranked):
-    mm_join  {ver, mode, token, name, players, rtt, profile:{chara, color, device, platform}}  -> {ok, ticket}
+    mm_join  {ver, mode, token, name, players, rtt, profile:{chara, color, device, platform, card?}}  -> {ok, ticket}
+             (card: the プロフィールカード {icon, title, show, fav, favlv, bg, games, wins, ko, ach}, passed on to the
+              opponent with the rest of the profile and kept for the ranking's rows as "cd")
              (device "key" | "pad" | "touch"; platform "pc" | "phone": shown to the other side and in the ranking)
     mm_poll  {ticket, rtt}                        -> {ok, state:"waiting", waiting, elapsed, starts_in, notice}
                                                      {ok, state:"proposed", match, left, accepted, opponent_accepted,
@@ -74,6 +76,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
 import logging
 import os
 import secrets
@@ -181,6 +184,29 @@ def clean_detail(detail, mode):
     return out
 
 
+CARD_ID = re.compile(r"^[A-Za-z0-9_]{1,40}$")
+
+
+def clean_card(card):
+    """(2026-11-25) The player's プロフィールカード as the game sends it (icon, title, showcase, favourite, background and a
+    few totals): only those, each kept to its range; ids that are not 実績 ids are dropped. None when there is none."""
+    if not isinstance(card, dict) or "icon" not in card:
+        return None
+
+    def number(key, low, high, default=0):
+        try:
+            return max(low, min(high, int(card.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+    title = card.get("title")
+    shown = card.get("show") if isinstance(card.get("show"), list) else []
+    return {"icon": number("icon", 0, 65535), "title": title if isinstance(title, str) and CARD_ID.match(title) else "",
+            "show": [v for v in shown if isinstance(v, str) and CARD_ID.match(v)][:3],
+            "fav": number("fav", 0, 63), "favlv": number("favlv", 1, 10, 1), "bg": number("bg", 0, 255),
+            "games": number("games", 0, 10 ** 9), "wins": number("wins", 0, 10 ** 9), "ko": number("ko", 0, 10 ** 9),
+            "ach": number("ach", 0, 10000)}
+
+
 def clean_profile(profile):
     """What a player shows of themselves to a 1 v 1 opponent: character, colour, how they play (keyboard, pad or touch)
     and on what (a PC or a phone)."""
@@ -192,8 +218,12 @@ def clean_profile(profile):
         except (TypeError, ValueError):
             return 0
     device = profile.get("device")
-    return {"chara": number("chara"), "color": number("color"), "device": device if device in ("key", "pad", "touch") else "pad",
-            "platform": "phone" if profile.get("platform") == "phone" else "pc"}
+    out = {"chara": number("chara"), "color": number("color"), "device": device if device in ("key", "pad", "touch") else "pad",
+           "platform": "phone" if profile.get("platform") == "phone" else "pc"}
+    card = clean_card(profile.get("card"))
+    if card:
+        out["card"] = card
+    return out
 
 
 class Room:
@@ -670,6 +700,8 @@ class RankBook:
             duel, ffa = self.records(other)
             row = {"k": ranks[other], "n": entry.get("name", ""), "r": -negative, "g": rating.get("games", 0),
                    "c": rating.get("chara", 0), "o": rating.get("color", -1), "p": entry.get("platform", "pc"), "me": other == pid}
+            if entry.get("card"):
+                row["cd"] = entry["card"]
             if mode == "duel":
                 row.update(w=duel["wins"], l=duel["losses"])
             else:
@@ -768,6 +800,12 @@ class Relay:
         self.mux_transport = None
         self.mux_addrs = {}               # (ip, port) heard on the one-port entry -> when last heard
 
+    def keep_card(self, pid, card):
+        """(2026-11-26) The player's プロフィールカード, kept for the ranking whenever their records are asked for."""
+        kept = clean_card(card)
+        if kept:
+            self.ranks.player(pid)["card"] = kept
+
     async def handle(self, request, addr):
         op = request.get("op")
         if op == "ping":
@@ -793,6 +831,7 @@ class Relay:
                 return {"ok": False, "error": "bad request"}
             pid = token_id(request["token"])
             self.ranks.player(pid, request.get("name"), request.get("platform"))
+            self.keep_card(pid, request.get("card"))
             return dict(ok=True, **self.ranks.describe_records(pid))
         if op == "record_report":
             return self.record_report(request)
@@ -802,6 +841,7 @@ class Relay:
                 return {"ok": False, "error": "bad request"}
             pid = token_id(request["token"])
             self.ranks.player(pid, request.get("name"), request.get("platform"))
+            self.keep_card(pid, request.get("card"))
             try:
                 page = int(request.get("page", 0))
             except (TypeError, ValueError):
@@ -885,6 +925,9 @@ class Relay:
             del self.tickets[old.id]
         ticket = Ticket(secrets.token_hex(8), request, pid)
         self.ranks.player(pid, ticket.name, ticket.profile["platform"])
+        if ticket.profile.get("card"):
+            # Kept with the player: the ranking shows it.
+            self.ranks.player(pid)["card"] = ticket.profile["card"]
         if mode == "rank":
             self.ranks.player(pid, ticket.name)
             ticket.mmr = self.ranks.mmr(pid)

@@ -4,6 +4,8 @@
 #include "ChaosImpactBallSpawner.h"
 #include "ChaosImpactCharacter.h"
 #include "ChaosImpactLoadingScreen.h"
+#include "ChaosImpactMenuWidget.h"
+#include "ChaosImpactOpening.h"
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactScreen.h"
 #include "ChaosImpactSoloRoom.h"
@@ -51,6 +53,19 @@ namespace
 					World = Context.World();
 				}
 			}
+			if (World && World->GetMapName().Contains(TEXT("L_Opening")))
+			{
+				// A new file's opening movie (AChaosImpactOpening): skipped, on to the file's world map.
+				for (TActorIterator<AChaosImpactOpening> It(World); It; ++It)
+				{
+					if (It->GetGameTimeSinceCreation() > 1.0f)
+					{
+						bSawOpening = true;
+						It->Skip();
+					}
+				}
+				return false;
+			}
 			AChaosImpactPlayerController* PC = World ? Cast<AChaosImpactPlayerController>(World->GetFirstPlayerController()) : nullptr;
 			if (!PC)
 			{
@@ -71,7 +86,16 @@ namespace
 				// The mode select starts on ソロ.
 				UChaosImpactSoloProgress::DeleteSlot(1);
 				PC->ShowMenuScreen(EChaosImpactScreen::ModeSelect);
-				Press(EKeys::Enter);
+				Step = 9;
+				NextAt = Now + 1.2;
+				return false;
+			case 9:
+				// ソロ (the first tile) chosen, as its button would.
+				if (UChaosImpactMenuWidget* Menu = PC->GetMenuWidget())
+				{
+					Test->TestEqual(TEXT("Mode select starts on ソロ"), Menu->GetSelectedIndex(), 0);
+					Menu->ConfirmSelection();
+				}
 				Step = 10;
 				NextAt = Now + 0.5;
 				return false;
@@ -108,6 +132,7 @@ namespace
 					return false;
 				}
 				Test->TestTrue(TEXT("File 1 opens the world map"), World->GetMapName().Contains(TEXT("Lvl_SoloWorldMap1")));
+				Test->TestTrue(TEXT("A new file plays the opening first"), bSawOpening);
 				Test->TestTrue(TEXT("File 1 saved"), UChaosImpactSoloProgress::DoesSlotExist(1) && UChaosImpactSoloProgress::GetActiveSlot() == 1);
 				Press(EKeys::Enter);
 				Step = 2;
@@ -159,6 +184,7 @@ namespace
 		FAutomationTestBase* Test;
 		double StartedAt = FPlatformTime::Seconds();
 		double NextAt = 0.0;
+		bool bSawOpening = false;
 		int32 Step = 0;
 	};
 }

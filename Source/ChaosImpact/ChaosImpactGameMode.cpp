@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ChaosImpactGameMode.h"
+#include "ChaosImpactCharacterSelect.h"
+#include "ChaosImpactPartyTag.h"
 #include "ChaosImpactParty.h"
 #include "ChaosImpactBallSwitch.h"
 
@@ -30,6 +32,7 @@
 #include "ChaosImpactSnowStage.h"
 #include "ChaosImpactForgeStage.h"
 #include "ChaosImpactDuelStage.h"
+#include "ChaosImpactRoyaleField.h"
 #include "ChaosImpactPlayerController.h"
 #include "GameFramework/GameSession.h"
 #include "Components/CapsuleComponent.h"
@@ -248,6 +251,8 @@ void AChaosImpactGameMode::BeginPlay()
 			AutoLobby.ParseIntoArray(Parts, TEXT(":"));
 			DevAutoLobbyRules.TeamCount = Parts.IsValidIndex(0) ? FCString::Atoi(*Parts[0]) : 0;
 			DevAutoLobbyRules.CPUCount = Parts.IsValidIndex(1) ? FCString::Atoi(*Parts[1]) : 0;
+			// (A fourth part "royale": バトルロイヤル, as a 合言葉 room picks it.)
+			DevAutoLobbyRules.bBattleRoyale = Parts.IsValidIndex(3) && Parts[3] == TEXT("royale");
 			const float Delay = Parts.IsValidIndex(2) ? FMath::Max(1.0f, FCString::Atof(*Parts[2])) : 20.0f;
 			GetWorldTimerManager().SetTimer(DevAutoLobbyTimer, this, &AChaosImpactGameMode::RunDevAutoLobby, Delay, false);
 		}
@@ -308,7 +313,24 @@ void AChaosImpactGameMode::BeginPlay()
 			if (DevAutoVersusRules.bCrashBall) { DevAutoVersusRules.TeamCount = 2; }
 			// ("ruby" / "crown": ルビーラッシュ / クラウンキープ, everyone for themselves.)
 			DevAutoVersusRules.PartyRule = !Parts.IsValidIndex(3) ? 0 : Parts[3] == TEXT("ruby") ? ChaosImpactMatch::PartyRuby
-				: Parts[3] == TEXT("crown") ? ChaosImpactMatch::PartyCrown : 0;
+				: Parts[3] == TEXT("crown") ? ChaosImpactMatch::PartyCrown : Parts[3] == TEXT("zombie") ? ChaosImpactMatch::PartyZombie
+				: Parts[3] == TEXT("bomb") ? ChaosImpactMatch::PartyBomb : 0;
+			// ("league" / "leagueall": a リーグ戦 of the room and that many CPUs, one match at a time / all at once.)
+			if (Parts.IsValidIndex(3) && Parts[3].StartsWith(TEXT("league")))
+			{
+				DevAutoVersusRules.bTournament = true;
+				DevAutoVersusRules.bDuel = true;
+				DevAutoVersusRules.Tournament.bLeague = true;
+				DevAutoVersusRules.Tournament.Mode = Parts[3] == TEXT("leagueall") ? EChaosImpactTournamentMode::Simultaneous
+					: EChaosImpactTournamentMode::OneAtATime;
+				DevAutoVersusRules.Tournament.bSkipCPUMatches = true;
+				for (int32 Index = 0; Index < DevAutoVersusRules.CPUCount; ++Index)
+				{
+					FChaosImpactTournamentCPU CPU;
+					CPU.Name = FString::Printf(TEXT("CPU%d"), Index + 1);
+					DevAutoVersusRules.Tournament.CPUs.Add(CPU);
+				}
+			}
 			// (A fifth part: the stage, 1 to 6.)
 			if (Parts.IsValidIndex(4)) { DevAutoVersusRules.StageIndex = FMath::Clamp(FCString::Atoi(*Parts[4]) - 1, 0, ChaosImpactMatch::StageCount - 1); }
 			const float Delay = Parts.IsValidIndex(2) ? FMath::Max(1.0f, FCString::Atof(*Parts[2])) : 20.0f;
@@ -1610,16 +1632,23 @@ void AChaosImpactGameMode::ConfigureVersusMatch(const FChaosImpactMatchRules& In
 	SetupCrashMatch();
 	SetupPartyMatch();
 	// The battle music: picked here (before anyone loads the match), the same on every machine of the room.
-	Match->BattleSong = UChaosImpactMusic::PickNextBattleSong();
+	// (2026-11-26: the one chosen on the rules; ランダム: picked here.)
+	Match->BattleSong = Rules.BattleSong >= 0 ? Rules.BattleSong % UChaosImpactMusic::GetBattleSongCount() : UChaosImpactMusic::PickNextBattleSong();
 	Match->StageCenter = VersusStage->GetCenter();
 	Match->StageHalfExtent = VersusStage->GetHalfExtent();
+	// バトルロイヤル: the field round the stage (six times its size); any other match takes it away.
+	EnsureRoyaleField(Rules);
+	if (RoyaleField)
+	{
+		Match->StageHalfExtent = RoyaleField->GetHalfExtent();
+	}
 	for (TActorIterator<AChaosImpactTrainingTarget> It(GetWorld()); It; ++It)
 	{
 		It->SetTrainingEnabled(false);
 	}
 	// New CPUs appear on the stage's own spawn points: the middle of a stage may be taken (the splash stage's
 	// tower), and the intro moves everyone to their start point anyway.
-	CPUSpawnPoints = VersusStage->GetSpawnPoints();
+	CPUSpawnPoints = RoyaleField ? RoyaleField->GetSpawnPoints() : VersusStage->GetSpawnPoints();
 	SyncTrainingCPUCount(Rules.CPUCount, VersusStage->GetCenter() + FVector(0.0f, 0.0f, 110.0f), FRotator::ZeroRotator);
 	CPUSpawnPoints.Reset();
 	// Every CPU in the match, new or kept from before, plays at the chosen strength.
@@ -1943,8 +1972,18 @@ void AChaosImpactGameMode::StartMatchIntro()
 
 	ClearMatchBalls();
 	DestroyStageBallSpawners();
-	TArray<FVector> SupplyPoints = VersusStage->GetBallPoints();
+	// (2026-11-24) 爆弾ドッジ: no ball but the bomb: no pads at all (so no specials, no nova parts), the level's own put away.
+	if (Match->Rules.IsBombDodge())
+	{
+		for (TActorIterator<AChaosImpactBallSpawner> It(GetWorld()); It; ++It)
+		{
+			It->Destroy();
+		}
+	}
+	TArray<FVector> SupplyPoints = Match->Rules.IsBombDodge() ? TArray<FVector>() : VersusStage->GetBallPoints();
 	if (Match->Rules.bCrashBall) { SupplyPoints.Append(VersusStage->GetCrashBallExtraBallPoints()); }
+	// バトルロイヤル: pads out on the field too.
+	if (RoyaleField && Match->IsBattleRoyale()) { SupplyPoints.Append(RoyaleField->GetBallPoints()); }
 	// クラウンキープ: twice the pads (the crown's chase wants balls to hand).
 	if (Match->Rules.IsCrownKeep()) { SupplyPoints.Append(GetPartyExtraBallPoints(SupplyPoints)); }
 	for (const FVector& Point : SupplyPoints)
@@ -1971,6 +2010,14 @@ void AChaosImpactGameMode::StartMatchIntro()
 	{
 		SpawnPoints.Swap(Index, FMath::RandRange(0, Index));
 	}
+	// 爆弾ドッジ: everyone round the middle, close together.
+	if (Match->Rules.IsBombDodge())
+	{
+		if (const TArray<FVector> Centre = GetPartyCentreStarts(Competitors.Num()); Centre.Num() >= Competitors.Num())
+		{
+			SpawnPoints = Centre;
+		}
+	}
 	// クラウンキープ: everyone round the edge, the same way from the crown in the middle.
 	if (Match->Rules.IsCrownKeep())
 	{
@@ -1993,6 +2040,8 @@ void AChaosImpactGameMode::StartMatchIntro()
 			}
 		}
 	}
+	// バトルロイヤル: spread round the field's edge, each team together.
+	const TArray<FVector> RoyaleStarts = RoyaleField && Match->IsBattleRoyale() ? GetRoyaleStarts(Competitors) : TArray<FVector>();
 	for (int32 Index = 0; Index < Competitors.Num() && !SpawnPoints.IsEmpty(); ++Index)
 	{
 		AChaosImpactCharacter* Character = Cast<AChaosImpactCharacter>(Competitors[Index]->GetPawn());
@@ -2000,7 +2049,7 @@ void AChaosImpactGameMode::StartMatchIntro()
 		{
 			continue;
 		}
-		FVector Floor = SpawnPoints[Index % SpawnPoints.Num()];
+		FVector Floor = RoyaleStarts.IsValidIndex(Index) ? RoyaleStarts[Index] : SpawnPoints[Index % SpawnPoints.Num()];
 		// The duel: each side at its own start (the stage lists them first), facing the other.
 		if (const int32 Side = Match->Duel.SideOf(Competitors[Index]); Match->Rules.bDuel && Side != INDEX_NONE)
 		{
@@ -2058,6 +2107,14 @@ void AChaosImpactGameMode::StartReadyCountdown()
 		return;
 	}
 	const double Now = Match->GetServerWorldTimeSeconds();
+	// (Every screen has its opening by now: anyone who never took their start is sent there again.)
+	for (AChaosImpactPlayerState* Member : Match->GetCompetitors(true))
+	{
+		if (AChaosImpactCharacter* Character = Cast<AChaosImpactCharacter>(Member->GetPawn()))
+		{
+			Character->ReassertMatchStart();
+		}
+	}
 	Match->ReadyStartedAt = Now;
 	Match->PhaseEndsAt = Now + ChaosImpactMatch::ReadySeconds;
 	Match->ForceNetUpdate();
@@ -2091,11 +2148,24 @@ void AChaosImpactGameMode::BeginMatchPlay()
 		UE_LOG(LogChaosImpact, Log, TEXT("Duel GO: first to %d rounds, %.0f s each"), ChaosImpactMatch::DuelRoundsToWin, GetDuelRoundSeconds());
 		return;
 	}
-	const float Seconds = MatchDurationOverride > 0.0f ? MatchDurationOverride : Match->Rules.Minutes * 60.0f;
+	// (爆弾ドッジ: no bell; it goes on to the last one standing.)
+	const float Seconds = MatchDurationOverride > 0.0f ? MatchDurationOverride
+		: Match->Rules.IsBombDodge() ? ChaosImpactPartyTag::BombMatchSafetySeconds : Match->Rules.Minutes * 60.0f;
+	for (AChaosImpactPlayerState* Member : Match->GetCompetitors(true))
+	{
+		if (AChaosImpactCharacter* Character = Cast<AChaosImpactCharacter>(Member->GetPawn()))
+		{
+			Character->ReassertMatchStart();
+		}
+	}
 	SetMatchPhase(EChaosImpactOnlinePhase::Match, Seconds);
 	GetWorldTimerManager().SetTimer(MatchPhaseTimer, this, &AChaosImpactGameMode::HandleMatchTimeExpired, Seconds, false);
-	if (Match->IsBattleRoyale())
+	if (Match->UsesSurvival())
 	{
+		if (Match->IsBattleRoyale())
+		{
+			StartRoyaleZone();
+		}
 		GetWorldTimerManager().SetTimer(RoyaleTimer, this, &AChaosImpactGameMode::UpdateRoyale, .1f, true);
 	}
 	if (Match->Rules.bCrashBall)
@@ -2105,6 +2175,8 @@ void AChaosImpactGameMode::BeginMatchPlay()
 	if (Match->Rules.IsParty())
 	{
 		GetWorldTimerManager().SetTimer(PartyMatchTimer, this, &AChaosImpactGameMode::UpdatePartyMatch, 0.05f, true);
+		// ゾンビドッジ / 爆弾ドッジ: the first zombies or bombs, drawn now.
+		StartTagParty();
 	}
 	// The graph starts at 0 for everyone at GO.
 	for (AChaosImpactPlayerState* Member : Match->GetCompetitors(true))
@@ -2120,6 +2192,7 @@ void AChaosImpactGameMode::BeginMatchPlay()
 void AChaosImpactGameMode::EndMatch()
 {
 	GetWorldTimerManager().ClearTimer(RoyaleTimer);
+	ClearRoyaleZone();
 	GetWorldTimerManager().ClearTimer(DuelTimer);
 	GetWorldTimerManager().ClearTimer(CrashMatchTimer);
 	GetWorldTimerManager().ClearTimer(PartyMatchTimer);
@@ -2207,6 +2280,9 @@ void AChaosImpactGameMode::ReturnToLobbyAfterMatch()
 	ClearPartyMatch();
 	DestroyStageBallSpawners();
 	ClearMatchBalls();
+	ClearRoyaleZone();
+	ClearRoyaleField();
+	if (VersusStage) { Match->StageHalfExtent = VersusStage->GetHalfExtent(); }
 	Match->bVersusMatch = false;
 	Match->Royale = FChaosImpactRoyaleState();
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
@@ -2314,7 +2390,7 @@ void AChaosImpactGameMode::SampleMatchHistory()
 		// A very long match keeps its first ten minutes or so in full; the final score is always the last point.
 		const auto* Character = Cast<AChaosImpactCharacter>(Member->GetPawn());
 		const int32 Side = Match->Duel.SideOf(Member);
-		const int32 Sample = Match->IsBattleRoyale() ? (Character && !Character->IsEliminated() ? FMath::CeilToInt(Character->GetHealth()) : 0)
+		const int32 Sample = Match->UsesSurvival() ? (Character && !Character->IsEliminated() ? FMath::CeilToInt(Character->GetHealth()) : 0)
 			: Match->IsDuel() && Side != INDEX_NONE ? Match->Duel.Wins[Side] : Member->Points;
 		if (Member->PointsHistory.Num() < 400)
 		{
@@ -2680,6 +2756,10 @@ void AChaosImpactGameMode::AwardMatchPoints(APlayerState* Scorer, const int32 Po
 
 bool AChaosImpactGameMode::IsOutsideStage(const FVector& Location) const
 {
+	if (RoyaleField)
+	{
+		return RoyaleField->IsOutside(Location);
+	}
 	return VersusStage && VersusStage->IsOutside(Location);
 }
 
@@ -2733,6 +2813,13 @@ void AChaosImpactGameMode::StartLocalMatchFromURL()
 
 void AChaosImpactGameMode::RunDevAutoVersus()
 {
+	if (AChaosImpactGameState* Room = GetGameState<AChaosImpactGameState>(); Room && IsOnlineRoom() && !bRoomMatchLevel && DevAutoVersusRules.bTournament)
+	{
+		// (A tournament or a league is played in the room's own world.)
+		Room->Rules = ChaosImpactMatch::Sanitize(DevAutoVersusRules, Room->CountHumanMembers());
+		StartTournament();
+		return;
+	}
 	if (AChaosImpactGameState* Room = GetGameState<AChaosImpactGameState>(); Room && IsOnlineRoom() && !bRoomMatchLevel)
 	{
 		// An online room plays it in its own level (the teams are confirmed there by itself: UpdateRoomArrivals).
@@ -2915,10 +3002,24 @@ int32 AChaosImpactGameMode::PickCPUCharacter(const APlayerState* NewCPU) const
 			}
 		}
 	}
+	// (マイキャラ is a player's own: CPUs never take it, nor is it counted.)
+	if (Uses.IsValidIndex(ChaosImpactRoster::MyCharaIndex))
+	{
+		Uses[ChaosImpactRoster::MyCharaIndex] = MAX_int32;
+	}
+	// (2026-11-24) Nor the former President while he is still locked here (solo mode not cleared).
+	if (Uses.IsValidIndex(ChaosImpactRoster::PresidentIndex) && !UChaosImpactCharacterSelect::IsTileUnlocked(ChaosImpactRoster::PresidentIndex))
+	{
+		Uses[ChaosImpactRoster::PresidentIndex] = MAX_int32;
+	}
 	const int32 Fewest = FMath::Min(Uses);
 	TArray<int32, TInlineAllocator<8>> Candidates;
 	for (int32 Character = 0; Character < Uses.Num(); ++Character)
 	{
+		if (ChaosImpactRoster::IsMyChara(Character))
+		{
+			continue;
+		}
 		if (Uses[Character] == Fewest)
 		{
 			Candidates.Add(Character);

@@ -13,6 +13,8 @@ struct FChaosImpactTackleState
     UPROPERTY() double Started = -100;
     UPROPERTY() double ReadyAt = 0;
     UPROPERTY() double StunnedUntil = 0;
+    /** (2026-11-26) A tackle that met no one leaves its rusher stumbling until here (0: it hit, or none yet). */
+    UPROPERTY() double WhiffUntil = 0;
     UPROPERTY() FVector_NetQuantizeNormal Direction = FVector::ForwardVector;
 };
 
@@ -26,6 +28,8 @@ public:
     UPROPERTY(EditAnywhere, Category="Chaos Impact|Tackle") float ActiveSeconds = .20f;
     UPROPERTY(EditAnywhere, Category="Chaos Impact|Tackle") float RecoverySeconds = .22f;
     UPROPERTY(EditAnywhere, Category="Chaos Impact|Tackle") float CooldownSeconds = 1.1f;
+    /** A miss (no one met) stumbles this much longer than a hit's recovery: a tackle is a commitment. */
+    UPROPERTY(EditAnywhere, Category="Chaos Impact|Tackle", meta=(ClampMin="0")) float WhiffRecoverySeconds = .38f;
     UPROPERTY(EditAnywhere, Category="Chaos Impact|Tackle") float StaminaCost = 1.f;
     UPROPERTY(EditAnywhere, Category="Chaos Impact|Tackle") float RushSpeed = 1100.f;
     UPROPERTY(EditAnywhere, Category="Chaos Impact|Tackle", meta=(ClampMin="0")) float KnockbackSpeed = 1500.f;

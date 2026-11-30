@@ -9,6 +9,10 @@
 #include "ChaosImpactTouchLayoutEditor.h"
 #include "ChaosImpactMenuWidget.h"
 #include "ChaosImpactCharacter.h"
+#include "ChaosImpactBall.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "ChaosImpactTouchControls.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -113,12 +117,20 @@ bool FChaosImpactTouchGestureTest::RunTest(const FString&)
 		One.Gestures.bButtons = false;
 		One.Gestures.bOneHand = true;
 		const FChaosImpactTouchLayout OL = FChaosImpactTouchGestures::MakeLayout(One.View, false, false, nullptr, true);
-		TestTrue(TEXT("One hand: its layout"), OL.bOneHand && OL.Radius[FChaosImpactTouchCustom::Throw] <= 0.0f
-			&& OL.Radius[FChaosImpactTouchCustom::Tackle] > 0.0f && FMath::Abs(OL.Jump.Y - OL.Fuse.Y) < 1.0);
-		F = One.Stroke(FVector2D(560, 1100), FVector2D(561, 1100), 0.08);
-		TestTrue(TEXT("One hand: a tap on the right, a quick throw"), F.bQuickThrow && !F.bJump);
+		// (2026-11-24) A fan round the thumb's corner: 投げる the biggest, ジャンプ next, every button within the thumb's reach.
+		const FVector2D Corner(One.View.X, One.View.Y);
+		const float Reach = 540.0f * OL.Scale;
+		TestTrue(TEXT("One hand: its layout"), OL.bOneHand && OL.Radius[FChaosImpactTouchCustom::Throw] > OL.Radius[FChaosImpactTouchCustom::Jump]
+			&& FVector2D::Distance(OL.Throw, Corner) < Reach
+			&& OL.Radius[FChaosImpactTouchCustom::Tackle] > 0.0f
+			&& OL.Radius[FChaosImpactTouchCustom::Jump] > OL.Radius[FChaosImpactTouchCustom::Tackle]
+			&& FVector2D::Distance(OL.Jump, Corner) < Reach && FVector2D::Distance(OL.Tackle, Corner) < Reach
+			&& FVector2D::Distance(OL.Swap, Corner) < Reach && FVector2D::Distance(OL.Fuse, Corner) < Reach);
+		// (2026-11-24 later) Throws are 投げる's: a tap on it throws at once; a tap on the field throws nothing.
+		F = One.Stroke(OL.Throw, OL.Throw + FVector2D(1, 0), 0.08);
+		TestTrue(TEXT("One hand: a tap on 投げる, a quick throw"), OL.Radius[FChaosImpactTouchCustom::Throw] > 0.0f && F.bQuickThrow && !F.bJump);
 		F = One.Stroke(FVector2D(200, 1000), FVector2D(202, 1001), 0.08);
-		TestTrue(TEXT("One hand: a tap on the left, a quick throw too"), F.bQuickThrow);
+		TestFalse(TEXT("One hand: a tap on the field throws nothing"), F.bQuickThrow);
 		// (Moving off at once: held still a moment first, the thumb would charge instead.)
 		F = One.Stroke(FVector2D(560, 1100), FVector2D(700, 1100), 0.4, 12, false);
 		TestTrue(TEXT("One hand: the right half moves the body"), F.Move.X > 0.5 && !F.bQuickThrow && !F.bCharging);
@@ -177,6 +189,8 @@ namespace
 			case 1:
 				// (Standing: not knocked out at the start.)
 				if (Own->IsEliminated()) { return false; }
+				// (ボタン方式, whatever this machine's settings say.)
+				ChaosImpactSettings::SetTouchStyle(ChaosImpactSettings::GetPlayerProfile(PC), 0);
 				Own->GiveBallsForTests(EChaosImpactBallType::Normal, EChaosImpactBallType::Normal);
 				Own->SetTouchForTests({Right});
 				WaitUntil = Now + 0.3;
@@ -454,16 +468,39 @@ namespace
 					Other->SetActorLocation(Own->GetActorLocation() + Own->GetActorForwardVector() * 900.0f + FVector(0.0f, 0.0f, 20.0f));
 				}
 				Own->GiveBallsForTests(EChaosImpactBallType::Normal, EChaosImpactBallType::Normal);
-				// The thumb held still: after a moment, it charges.
-				Own->SetTouchForTests({FVector2D(360.0, 900.0)});
+				// (2026-11-24, later) Walking never charges; 投げる held charges, dragged from it aims, let go throws.
+				Own->SetTouchForTests({FVector2D(200.0, 500.0)});
+				WalkFrom = Own->GetActorLocation();
 				StepAt = Now;
-				WaitUntil = Now + 0.5;
+				WaitUntil = Now + 0.1;
 				Step = 3;
 				return false;
 			case 3:
-				Test->TestTrue(TEXT("One hand: a held thumb charges"), Own->IsTouchOneHand() && Own->IsChargingThrow());
-				// Dragged to aim (to the right of the screen).
-				Own->SetTouchForTests({FVector2D(520.0, 900.0)});
+			{
+				Own->SetTouchForTests({FVector2D(310.0, 500.0)});
+				if (Now - StepAt < 0.6)
+				{
+					return false;
+				}
+				Test->TestFalse(TEXT("One hand: walking does not charge"), Own->IsChargingThrow());
+				Test->TestTrue(TEXT("...it walks"), FVector::Dist2D(Own->GetActorLocation(), WalkFrom) > 60.0);
+				int32 VX = 0, VY = 0;
+				PC->GetViewportSize(VX, VY);
+				ThrowAt = FChaosImpactTouchGestures::MakeLayout(FVector2D(VX, VY), false, false, nullptr, true).Throw;
+				Own->SetTouchForTests({});
+				Step = 30;
+				WaitUntil = Now + 0.3;
+				return false;
+			}
+			case 30:
+				Own->SetTouchForTests({ThrowAt});
+				WaitUntil = Now + 0.5;
+				Step = 31;
+				return false;
+			case 31:
+				Test->TestTrue(TEXT("One hand: 投げる held charges"), Own->IsChargingThrow());
+				// Dragged up from it: aimed up the screen.
+				Own->SetTouchForTests({ThrowAt + FVector2D(0.0, -140.0)});
 				Shot(TEXT("OneHand_Charging.png"));
 				WaitUntil = Now + 0.3;
 				Step = 4;
@@ -475,8 +512,8 @@ namespace
 				return false;
 			case 5:
 				Test->TestEqual(TEXT("One hand: let go, thrown"), Own->GetCarriedBallCount(), 1);
-				// A tap: the other at once.
-				Own->SetTouchForTests({FVector2D(360.0, 520.0)});
+				// A tap on 投げる: the other at once.
+				Own->SetTouchForTests({ThrowAt});
 				WaitUntil = Now + 0.06;
 				Step = 6;
 				return false;
@@ -488,8 +525,73 @@ namespace
 			case 7:
 				Test->TestEqual(TEXT("One hand: a tap throws the other"), Own->GetCarriedBallCount(), 0);
 				Shot(TEXT("OneHand_Thrown.png"));
-				WaitUntil = Now + 0.5;
+				WaitUntil = Now + 2.5;
 				Step = 8;
+				return false;
+			case 8:
+			{
+				// A ball thrown straight at them: dodged by itself.
+				const FVector From = Own->GetActorLocation() + Own->GetActorForwardVector() * 700.0f;
+				FActorSpawnParameters Params;
+				Params.Instigator = Other;
+				Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				if (AChaosImpactBall* Incoming = World->SpawnActor<AChaosImpactBall>(AChaosImpactBall::StaticClass(), From, FRotator::ZeroRotator, Params))
+				{
+					Incoming->Launch((Own->GetActorLocation() - From).GetSafeNormal2D(), 2200.0f, EChaosImpactBallFlightMode::Straight);
+				}
+				DodgeFrom = Own->GetActorLocation();
+				WaitUntil = Now + 0.7;
+				Step = 9;
+				return false;
+			}
+			case 9:
+				Test->TestTrue(TEXT("One hand: a ball coming straight at them is dodged"), Own->GetTouchAutoDodgeAtForTests() > 0.0
+					&& FVector::Dist2D(Own->GetActorLocation(), DodgeFrom) > 120.0);
+				WaitUntil = Now + 0.5;
+				Step = 10;
+				return false;
+			case 10:
+			{
+				// A step 90 high just ahead, the thumb walking into it: up by itself.
+				const FVector Feet = Own->GetActorLocation() - FVector(0.0f, 0.0f, Own->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+				const FRotator CameraYaw(0.0f, PC->PlayerCameraManager->GetCameraRotation().Yaw, 0.0f);
+				const FVector Up = FRotationMatrix(CameraYaw).GetUnitAxis(EAxis::Y);
+				FActorSpawnParameters Params;
+				Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				if (AStaticMeshActor* Block = World->SpawnActor<AStaticMeshActor>(Feet + Up * 300.0f + FVector(0.0f, 0.0f, 45.0f), CameraYaw, Params))
+				{
+					Block->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+					Block->GetStaticMeshComponent()->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+					Block->SetActorScale3D(FVector(4.0f, 2.0f, 0.9f));
+				}
+				StepFeetZ = Feet.Z;
+				Own->SetTouchForTests({FVector2D(360.0, 900.0)});
+				WaitUntil = Now + 0.05;
+				Step = 11;
+				StepAt = Now;
+				return false;
+			}
+			case 11:
+				// (Pushed to the right of the screen and held, as the charge's walk did.)
+				Own->SetTouchForTests({FVector2D(470.0, 900.0)});
+				// (Stood on it at some moment: up on the step.)
+				if (Own->GetCharacterMovement()->IsMovingOnGround()
+					&& Own->GetActorLocation().Z - Own->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() > StepFeetZ + 60.0f)
+				{
+					if (!bUpOnStep)
+					{
+						Shot(TEXT("OneHand_Step.png"));
+					}
+					bUpOnStep = true;
+				}
+				if (Now - StepAt < 1.6)
+				{
+					return false;
+				}
+				Test->TestTrue(TEXT("One hand: a step in the way is jumped up by itself"), bUpOnStep);
+				Own->SetTouchForTests({});
+				WaitUntil = Now + 0.3;
+				Step = 12;
 				return false;
 			default:
 				ChaosImpactSettings::SetTouchStyle(Profile, StyleBefore);
@@ -504,6 +606,11 @@ namespace
 		double StepAt = 0.0;
 		int32 Step = 0;
 		int32 StyleBefore = 0;
+		FVector WalkFrom = FVector::ZeroVector;
+		FVector DodgeFrom = FVector::ZeroVector;
+		double StepFeetZ = 0.0;
+		bool bUpOnStep = false;
+		FVector2D ThrowAt = FVector2D::ZeroVector;
 	};
 }
 

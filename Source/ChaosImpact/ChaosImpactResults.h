@@ -31,6 +31,12 @@ struct FChaosImpactResultEntry
 	TArray<uint8> CustomColours;
 	/** ペイント: the pictures drawn on it (UChaosImpactPaintCache key; 0: none, or others' hidden by the settings). */
 	int32 PaintKey = 0;
+	/** マイキャラ: its look as sent (ChaosImpactMyChara::Encode). */
+	TArray<uint8> MyCharaData;
+	/** (2026-11-26) Their プロフィールカード's icon and 称号 (people with one; never a CPU). */
+	bool bHasCard = false;
+	uint16 Icon = 0;
+	FName Title;
 	int32 Team = INDEX_NONE;
 	bool bBot = false;
 	/** Which player on this machine (P1-P4), or INDEX_NONE. */
@@ -68,12 +74,20 @@ struct FChaosImpactResultsData
 	bool bBattleRoyale = false;
 	/** パーティルール (ChaosImpactMatch::PartyRuby / PartyCrown): the points are rubies, or the crown's counts. */
 	uint8 PartyRule = 0;
+	/** ゾンビドッジ: 1 the humans won, 2 the zombies. */
+	uint8 TagWinner = 0;
+	/** (2026-11-25, 実績) Played online; matched by the queue (ランダム / ランク / 1v1), not a 合言葉 room. */
+	bool bOnline = false;
+	bool bMatchmade = false;
+	/** The stage: 0-5 the VS stages, 6-9 the 1v1 stages (プロフィール背景 are opened by playing on them). */
+	int32 StageId = INDEX_NONE;
 	FString ScoreText(const FChaosImpactResultEntry& Entry) const
 	{
 		return bBattleRoyale ? FString::Printf(TEXT("%d位"), Entry.Rank)
 			: bDuel ? FString::Printf(TEXT("%d勝"), Entry.RoundsWon)
 			: PartyRule == 1 ? FString::Printf(TEXT("%d ルビー"), Entry.Points)
-			: PartyRule == 2 ? FString::Printf(TEXT("%d カウント"), Entry.Points) : FString::Printf(TEXT("%d pt"), Entry.Points);
+			: PartyRule == 2 ? FString::Printf(TEXT("%d カウント"), Entry.Points)
+			: PartyRule == 3 ? FString(Entry.Points > 0 ? TEXT("勝ち") : TEXT("負け")) : FString::Printf(TEXT("%d pt"), Entry.Points);
 	}
 	bool bCrashKnockout = false;
 	/** Team battle: (team, points), best first. */
@@ -133,6 +147,8 @@ public:
 	UTextureRenderTarget2D* GetPicture() const { return Picture; }
 	/** Where a point in the world shows in the picture (0-1 across and down); false behind the camera. */
 	bool Project(const FVector& WorldPoint, FVector2D& OutPicture) const;
+	/** Where on the picture (0..1) the standing figures whose ペイント is still coming are (their middle). */
+	void GetPaintLoading(TArray<FVector2D>& OutSpots) const;
 	/** Above the head of the figure for results entry EntryIndex (false when they have none, or not yet); when it appeared. */
 	bool GetFigureHead(int32 EntryIndex, FVector& OutWorld, float* OutAppearAt = nullptr) const;
 	/** The results entries standing on the pedestal. */
@@ -310,6 +326,19 @@ private:
 	TObjectPtr<AChaosImpactPodiumStage> Podium;
 
 	mutable FSlateBrush PictureBrush;
+	/** コレクション: what this match earned, shown one card at a time in the podium's top right. */
+	struct FNotice
+	{
+		FName Achievement;
+		int32 Character = INDEX_NONE;
+		int32 Level = 0;
+	};
+	TArray<FNotice> Notices;
+	int32 CoinsGained = 0;
+	double NoticesFrom = 0.0;
+	int32 NoticeSounded = INDEX_NONE;
+	void TakeNotices();
+	int32 PaintNotices(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer) const;
 	double ResultsKey = -1.0;
 	double StartedAtReal = 0.0;
 	double PageChangedAt = 0.0;

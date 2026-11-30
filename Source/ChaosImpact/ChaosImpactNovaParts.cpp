@@ -1,4 +1,5 @@
 #include "ChaosImpactNovaParts.h"
+#include "ChaosImpactDojo.h"
 #include "ChaosImpactBallSwitch.h"
 
 #include "ChaosImpact.h"
@@ -73,7 +74,8 @@ namespace
 	bool NovaIsTournament(const UWorld* World)
 	{
 		const AChaosImpactGameState* Match = World ? World->GetGameState<AChaosImpactGameState>() : nullptr;
-		return Match && (Match->IsTournament() || Match->bPublicTournament);
+		// (爆弾ドッジ too: no ball but the bomb, so never a part or a nova.)
+		return Match && (Match->IsTournament() || Match->bPublicTournament || Match->IsBombDodge());
 	}
 }
 
@@ -164,7 +166,8 @@ AChaosImpactNovaPart::AChaosImpactNovaPart()
 
 AChaosImpactNovaPart* AChaosImpactNovaPart::Spawn(UWorld* World, const EChaosImpactNovaPart InPart, const FVector& Location)
 {
-	if (!World)
+	const AChaosImpactGameState* Match = World ? World->GetGameState<AChaosImpactGameState>() : nullptr;
+	if (!World || (Match && Match->IsBombDodge()))
 	{
 		return nullptr;
 	}
@@ -398,8 +401,9 @@ void UChaosImpactNovaDirector::Tick(const float DeltaTime)
 		}
 		return;
 	}
-	if (!ChaosImpact::IsTrainingWorld(World))
+	if (!ChaosImpact::IsTrainingWorld(World) || AChaosImpactDojo::Find(World))
 	{
+		// (The 訓練場 is no training: no parts dropping in on its lessons; its nova lesson places its own.)
 		return;
 	}
 	// Training: a new set some seconds after the last nova and all its parts are gone.

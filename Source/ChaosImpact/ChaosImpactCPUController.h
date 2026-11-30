@@ -44,6 +44,8 @@ public:
 	 */
 	void SetDifficulty(int32 Level);
 	int32 GetDifficulty() const { return Difficulty; }
+	/** ソロ (2026-11-22, 星降る舞踏会's dodge fairies): notices every ball and dodges at once, whatever its strength. */
+	void SetNimble() { DodgeChance = 1.0f; ExtraReactionSeconds = 0.0f; MoveSpeedScale = FMath::Max(MoveSpeedScale, 1.0f); }
 
 	/**
 	 * Spawned by the game mode for a VS match or training (call before possessing). Otherwise it took over a character
@@ -65,6 +67,54 @@ private:
 	bool UpdateCrashObjective(AChaosImpactCharacter* Self, AChaosImpactCharacter* Enemy, float Now, bool bEvading);
 	/** パーティルール: where to go (rubies to collect; the crown to take, or opponents to run from while wearing it). */
 	void UpdatePartyObjective(AChaosImpactCharacter* Self, float Now, bool bEvading);
+	/** バトルロイヤル: into the area (the next one once it is about to close), before anything else but a dodge. */
+	void UpdateRoyaleZone(AChaosImpactCharacter* Self, float Now, bool bEvading);
+	/**
+	 * (2026-11-25, the user: CPUs use the heart too, staying alive is hard.) バトルロイヤル: hurt, a heal ball is fetched,
+	 * set down at its feet once nobody is pressing (at once when one hit from going down), and stood on until it heals;
+	 * the heal ball is never thrown at anyone. True while it walks to (or stands on) its own heal spot.
+	 */
+	bool UpdateRoyaleHealing(AChaosImpactCharacter* Self, float Now, bool bEvading);
+	/** The heal ball counts in this match for this CPU (バトルロイヤル only; solo CPUs leave it to the player). */
+	bool UsesHealBalls() const;
+	/** Balls in hand that can be thrown at someone (a heal ball is not one). */
+	int32 CountThrowableBalls(const AChaosImpactCharacter* Self) const;
+	bool HoldsHealBall(const AChaosImpactCharacter* Self) const;
+	/** A heal ball would be fetched now: バトルロイヤル, hurt, none in hand, no own spot waiting. */
+	bool WantsHealBall(const AChaosImpactCharacter* Self) const;
+	TWeakObjectPtr<class AChaosImpactGadget> OwnHealSpot;
+	float HealPlacedAt = -10.0f;
+	/** Setting its heal ball down: the throw begun (let go a moment later, a short lob that lands at its feet). */
+	bool bPlacingHeal = false;
+	float HealChargeAt = 0.0f;
+public:
+	/** Its own heal spot it is making for (tests). */
+	const class AChaosImpactGadget* GetOwnHealSpotForTests() const { return OwnHealSpot.Get(); }
+private:
+	/**
+	 * (2026-11-23, the user: CPUs were weak against burning ground, black holes and the like.) After every plan of where to
+	 * go: never walk into what an opponent left on the floor, and out of it at once (by a dash from a black hole's pull or
+	 * the middle of a fire). Every strength; the weaker ones notice a little later and only once they stand in it.
+	 */
+	void ApplyHazardGuard(AChaosImpactCharacter* Self, float Now, bool bEvading);
+	float HazardSince = -1.0f;
+	float NextHazardDashAt = 0.0f;
+	/** チーム戦: a teammate going for the same opponent (the nearest one near it), for coming at them from another side. */
+	const AChaosImpactCharacter* FindFlankMate(const AChaosImpactCharacter* Self, const AChaosImpactCharacter* Target) const;
+	/** チーム戦 is being played (teammates to work with). */
+	bool IsTeamPlay() const;
+public:
+	/** The opponent it is after (tests). */
+	const AChaosImpactCharacter* GetCurrentTarget() const { return CurrentTarget.Get(); }
+private:
+	/**
+	 * (2026-11-24) Holding an opponent caught in a prison ball: thrown out past the area's edge when it is close
+	 * (バトルロイヤル), else left to the usual throw at a nearby opponent in sight, else smashed into the nearest wall.
+	 * True while it does so.
+	 */
+	bool TryThrowCaptive(AChaosImpactCharacter* Self, const AChaosImpactCharacter* Target, float Now);
+	/** This tick it stands to throw a captive (it does not walk meanwhile). */
+	bool bThrowingCaptive = false;
 	float PartyTraceAt = 0.0f;
 	struct FShotPlan
 	{

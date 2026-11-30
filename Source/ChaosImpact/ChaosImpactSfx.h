@@ -59,6 +59,27 @@ enum class EChaosImpactSfx : uint8
 	// Its hall's scenes: the great doors, footsteps in the hall, the lights going out, the soldiers' stamp, a ball lighting
 	// in a hand, the soldiers' rush, the hero's special ball (its wind-up and its blast), soldiers flying off into stars.
 	HallDoor, HallStep, HallLightOff, HallStomp, HallBallLight, HallRush, HeroSpecialCharge, HeroSpecialBlast, HallStarFly,
+	// The worlds' stages (2026-11-22): a geyser erupting, the lighthouse's beam, a train's signal bell and its rush past;
+	// the minigames: snowman pins struck and toppling, a cloud ring passed, the bell rung, an ice statue shattered, lava
+	// frozen, the frozen crust cracking before it melts, a fall into the lava, a confiscated ball taken back.
+	SoloGeyser, SoloBeacon, SoloTrainBell, SoloTrainPass, PinStrike, PinFall, RingPass, BellRing, StatueShatter, LavaFreeze,
+	LavaCrack, LavaSink, BallReclaim,
+	// The world map's journey: running stage to stage, picking a stage (its way in), a world's name, WORLD CLEAR.
+	MapDash, MapEnter, WorldEnter, WorldClear,
+	// ゾンビドッジ / 爆弾ドッジ (2026-11-24): the first zombie rising, a human turned, a zombie stopped, the last human; a new
+	// bomb dropping in, its fuse ticking (and its last seconds), passed on, burnt shorter, going off.
+	PartyZombieStart, PartyZombieInfect, PartyZombieStun, PartyLastHuman, PartyBombNew, PartyBombTick, PartyBombTickFast, PartyBombPass,
+	PartyBombBurn, PartyBombBlast,
+	// ソロの残機 (2026-11-24): a life gained (1UP), the last life lost (GAME OVER), a kill counted on the combo.
+	SoloOneUp, SoloGameOver, SoloCombo,
+	// コレクション (2026-11-25): a 実績 earned (on the results), a character's 熟練度 up a level.
+	RecAchievement, RecMasteryUp,
+	// ショップ: something bought.
+	RecBuy,
+	// タイトル画面の登場 (2026-11-26): the dark splitting open, the ball flying in, its landing (the logo down), PRESS START.
+	TitleOpen, TitleBallFly, TitleImpact, TitlePrompt,
+	// (2026-11-26) A tackle that met no one: the stumble.
+	TackleWhiff,
 	Count
 };
 

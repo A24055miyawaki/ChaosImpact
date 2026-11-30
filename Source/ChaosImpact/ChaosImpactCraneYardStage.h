@@ -29,8 +29,8 @@ class UStaticMeshComponent;
  * next post (and a ring where the anchor will set them down) shows where to go.
  *
  * Everything is built when play begins (the level holds this actor, its lighting and the player start). The course is
- * fixed data (34 stacks, 36 enemies), checked by ChaosImpact.Solo.CraneYard: every hop reachable by the anchor, no stack
- * near another but its neighbours.
+ * fixed data (17 stacks, 13 enemies: the short course of 2026-11-24), checked by ChaosImpact.Solo.CraneYard: every hop
+ * reachable by the anchor, no stack near another but its neighbours. An anchor thrown near the next post is taken to it.
  */
 UCLASS(meta=(DisplayName="Chaos Impact Crane Yard Stage"))
 class AChaosImpactCraneYardStage : public AActor
@@ -103,6 +103,16 @@ public:
 	void GetHazardBox(int32 Index, FVector& OutCentre, FQuat& OutRotation, FVector& OutHalf) const;
 	/** Tests: the loads held still at the far end of their swing, out of the way. */
 	void SetHazardsParked(bool bParked) { bHazardsParked = bParked; }
+	/** チェックポイント (2026-11-20): these stacks, once stood on, are where a knockout or the last of the health brings
+	 *  the player back to (health full), not the start. Steady stacks about a third and two thirds along. */
+	static const TArray<int32>& GetCheckpoints();
+	/** How many checkpoints reached (0..2), and when the last one was (FPlatformTime seconds; < 0 never). */
+	int32 GetCheckpointsReached() const { return CheckpointsReached; }
+	double GetCheckpointShownAt() const { return CheckpointShownAt; }
+	/** The marker over the next post (world), false at the goal. */
+	bool GetNextMarker(FVector& Out) const;
+	/** Hops from the start girder to the goal. */
+	static int32 GetHopCount() { return FMath::Max(GetPlatforms().Num() - 1, 1); }
 	/** The stack the player is standing on (the furthest reached), INDEX_NONE before the start is left. */
 	int32 GetReachedPlatform() const { return Reached; }
 	/** Tests: the goal forgotten, to play on. */
@@ -205,6 +215,9 @@ private:
 
 	struct FSniperState
 	{
+		/** Its drive ball now, and the one point it is steered at (where the player stood as it set off). */
+		TWeakObjectPtr<class AChaosImpactBall> DrivenBall;
+		FVector DriveAim = FVector::ZeroVector;
 		TWeakObjectPtr<AChaosImpactCharacter> Character;
 		double NextFireAt = 0.0;
 		double WarnUntil = -1.0;
@@ -247,6 +260,13 @@ private:
 	/** X, Y: the middle of a taken circle (stage frame); Z: its radius. */
 	TArray<FVector> Occupied;
 	int32 Reached = 0;
+	/** The furthest checkpoint stack reached (0: none, the start girder). */
+	int32 Checkpoint = 0;
+	int32 CheckpointsReached = 0;
+	double CheckpointShownAt = -1.0;
+	void ReachCheckpoint(AChaosImpactCharacter* Player, int32 Index);
+	void BuildCheckpointFlags();
+	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> CheckpointFlags;
 	float LastPlayerHealth = 0.0f;
 	bool bHazardsParked = false;
 

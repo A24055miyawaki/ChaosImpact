@@ -29,6 +29,7 @@ void AChaosImpactGameMode::ClearPartyMatch()
 	}
 	PartyHitDropAt.Reset();
 	PartyFieldPoints.Reset();
+	ClearTagParty();
 }
 
 TArray<FVector> AChaosImpactGameMode::BuildPartyFieldPoints() const
@@ -225,7 +226,11 @@ void AChaosImpactGameMode::SetupPartyMatch()
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	const FVector Centre = VersusStage->GetCenter();
-	if (Match->Rules.IsRubyRush())
+	if (Match->Rules.IsZombieDodge() || Match->Rules.IsBombDodge())
+	{
+		// Nothing lies about the stage: the zombies and the bombs come at GO (StartTagParty).
+	}
+	else if (Match->Rules.IsRubyRush())
 	{
 		AChaosImpactRubyField* Field = GetWorld()->SpawnActor<AChaosImpactRubyField>(AChaosImpactRubyField::StaticClass(), Centre, FRotator::ZeroRotator, Params);
 		if (Field)
@@ -254,6 +259,11 @@ void AChaosImpactGameMode::SetupPartyMatch()
 void AChaosImpactGameMode::UpdatePartyMatch()
 {
 	AChaosImpactGameState* Match = GetGameState<AChaosImpactGameState>();
+	if (Match && (Match->Rules.IsZombieDodge() || Match->Rules.IsBombDodge()))
+	{
+		UpdateTagParty();
+		return;
+	}
 	if (!Match || !Match->Rules.IsCrownKeep() || Match->Phase != EChaosImpactOnlinePhase::Match)
 	{
 		return;
@@ -299,7 +309,8 @@ void AChaosImpactGameMode::UpdatePartyMatch()
 void AChaosImpactGameMode::NotifyPartyHit(AChaosImpactCharacter* Victim, AActor* DamageCauser, const bool bKnockout, const bool bLeftStage)
 {
 	AChaosImpactGameState* Match = GetGameState<AChaosImpactGameState>();
-	if (!Match || !Victim || !Match->Rules.IsParty() || Match->Phase != EChaosImpactOnlinePhase::Match || !GetWorld())
+	if (!Match || !Victim || !Match->Rules.IsParty() || Match->Phase != EChaosImpactOnlinePhase::Match || !GetWorld()
+		|| Match->Rules.IsZombieDodge() || Match->Rules.IsBombDodge())
 	{
 		return;
 	}
@@ -346,11 +357,16 @@ void AChaosImpactGameMode::NotifyPartyHit(AChaosImpactCharacter* Victim, AActor*
 	Crown->DropFromHolder(ChaosImpactParty::FindLandSpot(GetWorld(), VersusStage, PartyFieldPoints, Origin, 380.0f, 650.0f, PartyStream));
 }
 
-void AChaosImpactGameMode::NotifyPartyTackle(AChaosImpactCharacter* Victim)
+void AChaosImpactGameMode::NotifyPartyTackle(AChaosImpactCharacter* Victim, AChaosImpactCharacter* Tackler)
 {
 	AChaosImpactGameState* Match = GetGameState<AChaosImpactGameState>();
 	if (!Match || !Victim || !Match->Rules.IsParty() || Match->Phase != EChaosImpactOnlinePhase::Match || Victim->IsEliminated() || !GetWorld())
 	{
+		return;
+	}
+	if (Match->Rules.IsZombieDodge() || Match->Rules.IsBombDodge())
+	{
+		NotifyTagTackle(Victim, Tackler);
 		return;
 	}
 	// クラウンキープ: a tackle knocks the crown off as a hit does (to the floor near by).
@@ -419,4 +435,49 @@ TArray<FVector> AChaosImpactGameMode::GetPartyExtraBallPoints(const TArray<FVect
 	}
 	UE_LOG(LogChaosImpact, Log, TEXT("Party: %d more ball pads for the crown keep (%d on the stage)"), Added.Num(), Existing.Num());
 	return Added;
+}
+
+TArray<FVector> AChaosImpactGameMode::GetPartyCentreStarts(const int32 Count) const
+{
+	TArray<FVector> Starts;
+	const AChaosImpactGameState* Match = GetGameState<AChaosImpactGameState>();
+	if (Count <= 0 || PartyFieldPoints.IsEmpty() || !Match)
+	{
+		return Starts;
+	}
+	const FVector Middle = Match->StageCenter;
+	// A ring round the middle just wide enough for everyone (open floor only), one slice of it each, turned at random.
+	const float Wanted = FMath::Max(300.0f, Count * 52.0f);
+	const float Turn = FMath::FRandRange(0.0f, UE_TWO_PI);
+	const float Slice = UE_TWO_PI / Count;
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		const float Aim = Turn + Index * Slice;
+		const FVector2D Way(FMath::Cos(Aim), FMath::Sin(Aim));
+		const FVector* Best = nullptr;
+		float BestScore = -UE_BIG_NUMBER;
+		for (const FVector& Point : PartyFieldPoints)
+		{
+			const FVector2D Offset(Point.X - Middle.X, Point.Y - Middle.Y);
+			const float Distance = static_cast<float>(Offset.Size());
+			const float Along = Distance < 1.0f ? 0.0f : static_cast<float>(FVector2D::DotProduct(Offset / Distance, Way));
+			bool bClear = true;
+			for (const FVector& Taken : Starts)
+			{
+				bClear &= FVector::DistSquared2D(Taken, Point) > FMath::Square(200.0f);
+			}
+			// Near the ring and toward this one's slice; nearer the middle beats further out.
+			const float Score = -FMath::Abs(Distance - Wanted) - FMath::Max(Distance - Wanted, 0.0f) + Along * 260.0f;
+			if (bClear && Score > BestScore)
+			{
+				BestScore = Score;
+				Best = &Point;
+			}
+		}
+		if (Best)
+		{
+			Starts.Add(*Best);
+		}
+	}
+	return Starts;
 }

@@ -1,4 +1,5 @@
 ﻿#include "ChaosImpactColourEdit.h"
+#include "ChaosImpactCharacterSelect.h"
 
 #include "ChaosImpactCharacterPreview.h"
 #include "ChaosImpactCharacterRoster.h"
@@ -261,7 +262,7 @@ namespace
 		return Brush;
 	}
 
-	void PaintPicture(const FPainter& P, const FSlateBrush& Brush, const FBox2D& R)
+	void PaintPicture(const FPainter& P, const FSlateBrush& Brush, const FBox2D& R, const FLinearColor& Tint = FLinearColor::White)
 	{
 		if (!Brush.GetResourceObject())
 		{
@@ -269,7 +270,13 @@ namespace
 		}
 		FSlateDrawElement::MakeBox(P.Elements, P.Layer,
 			P.Geometry.ToPaintGeometry(FVector2f(R.GetSize()), FSlateLayoutTransform(FVector2f(R.Min))),
-			&Brush, ESlateDrawEffect::None, WithAlpha(FLinearColor::White, P.Alpha));
+			&Brush, ESlateDrawEffect::None, WithAlpha(Tint, P.Alpha));
+	}
+
+	/** (2026-11-24) As in the character select: the former President only once solo mode is cleared (black shape, a ??? name, till then). */
+	bool IsUnlocked(const int32 Index)
+	{
+		return UChaosImpactCharacterSelect::IsTileUnlocked(Index);
 	}
 }
 
@@ -384,6 +391,16 @@ FColor UChaosImpactColourEdit::PartColour(const int32 Part, bool* bOutOn) const
 
 void UChaosImpactColourEdit::SelectCharacter(const int32 InCharacter)
 {
+	if (!IsUnlocked(ChaosImpactRoster::ClampIndex(InCharacter)))
+	{
+		// Not open yet: the cursor may rest on it, but it is not taken.
+		CharacterCursor = ChaosImpactRoster::ClampIndex(InCharacter);
+		if (!IsUnlocked(Character))
+		{
+			Character = 0;
+		}
+		return;
+	}
 	Character = ChaosImpactRoster::ClampIndex(InCharacter);
 	CharacterCursor = Character;
 	if (Preview)
@@ -1014,6 +1031,11 @@ void UChaosImpactColourEdit::Confirm()
 	switch (Area)
 	{
 	case EArea::Characters:
+		if (!IsUnlocked(CharacterCursor))
+		{
+			ChaosImpactSfx::Play2D(Controller.Get(), EChaosImpactSfx::UiDeny);
+			break;
+		}
 		SelectCharacter(CharacterCursor);
 		Area = EArea::Parts;
 		break;
@@ -1645,8 +1667,11 @@ bool UChaosImpactColourEdit::HandlePhoneClick(const FVector2D& Point)
 				CharacterCursor = Index;
 				Area = EArea::Characters;
 				Confirm();
-				// Picked: on to colouring it.
-				SetPhonePage(1);
+				// Picked: on to colouring it (a locked one stays here).
+				if (IsUnlocked(Index))
+				{
+					SetPhonePage(1);
+				}
 				return true;
 			}
 		}
@@ -1783,11 +1808,15 @@ int32 UChaosImpactColourEdit::Paint(const FGeometry& Design, FSlateWindowElement
 			Face.SetUVRegion(bWhole ? FBox2f(FVector2f(0.03f, 0.2f), FVector2f(0.97f, 0.8f))
 				: Index == ChaosImpactRoster::CapIndex ? FBox2f(FVector2f(0.14f, 0.06f), FVector2f(0.86f, 0.62f))
 				: FBox2f(FVector2f(0.2f, 0.04f), FVector2f(0.8f, 0.5f)));
-			PaintPicture(P, Face, FBox2D(R.Min + FVector2D(6.0f, 4.0f), R.Max - FVector2D(6.0f, 24.0f)));
+			PaintPicture(P, Face, FBox2D(R.Min + FVector2D(6.0f, 4.0f), R.Max - FVector2D(6.0f, 24.0f)),
+				IsUnlocked(Index) ? FLinearColor::White : FLinearColor::Black);
 		}
 		Over.Box(R.Min.X + 4.0f, R.Max.Y - 24.0f, Tile - 8.0f, 20.0f, FLinearColor(0.005f, 0.01f, 0.025f, 0.9f));
-		const int32 NameLength = FCString::Strlen(ChaosImpactRoster::Get(Index).Name);
-		Over.Text(ChaosImpactRoster::Get(Index).Name, R.GetCenter().X, R.Max.Y - 23.0f, NameLength >= 7 ? 10.0f : 13.0f, Paper,
+		const bool bTileOpen = IsUnlocked(Index);
+		const TCHAR* const TileName = bTileOpen ? ChaosImpactRoster::Get(Index).Name : TEXT("？？？");
+		// (Fitted to the tile: a long name never runs into the next tile's.)
+		const float NameSize = HudFit(TileName, 13.0f, Tile - 12.0f, TEXT("Bold"));
+		Over.Text(TileName, R.GetCenter().X, R.Max.Y - 14.0f - NameSize * 0.7f, NameSize, bTileOpen ? Paper : Muted,
 			ETextAlign::Center, TEXT("Bold"));
 		if (Area == EArea::Characters && Index == CharacterCursor)
 		{
@@ -2272,13 +2301,14 @@ int32 UChaosImpactColourEdit::PaintPhone(const FGeometry& Design, FSlateWindowEl
 				Region.Max.Y = FMath::Min(1.0f, Region.Min.Y + Tall);
 				Region.Min.Y = FMath::Max(0.0f, Region.Max.Y - Tall);
 				Face.SetUVRegion(Region);
-				PaintPicture(PP, Face, FaceBox);
+				PaintPicture(PP, Face, FaceBox, IsUnlocked(Index) ? FLinearColor::White : FLinearColor::Black);
 			}
 			const FBox2D Plate(FVector2D(R.Min.X + 4.0f, R.Max.Y - PlateH - 4.0f), FVector2D(R.Max.X - 4.0f, R.Max.Y - 4.0f));
 			RoundBox(PO, Plate, 8.0f, FLinearColor(0.005f, 0.01f, 0.025f, 0.92f));
-			const FString Name = ChaosImpactRoster::Get(Index).Name;
+			const bool bTileOpen = IsUnlocked(Index);
+			const FString Name = bTileOpen ? FString(ChaosImpactRoster::Get(Index).Name) : FString(TEXT("？？？"));
 			const float Size = HudFit(Name, 20.0f, static_cast<float>(Plate.GetSize().X) - 10.0f);
-			PT.Text(Name, Plate.GetCenter().X, Plate.GetCenter().Y - Size * 0.74f, Size, Paper, ETextAlign::Center, TEXT("Black"));
+			PT.Text(Name, Plate.GetCenter().X, Plate.GetCenter().Y - Size * 0.74f, Size, bTileOpen ? Paper : Muted, ETextAlign::Center, TEXT("Black"));
 			if (bChosen)
 			{
 				DrawFrame(PT, Grow(R, 2.0f), WithAlpha(Ice, 0.95f), 3.0f);

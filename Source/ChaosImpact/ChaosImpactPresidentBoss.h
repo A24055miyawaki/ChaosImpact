@@ -75,6 +75,8 @@ public:
 	bool IsSceneHeld() const { return bSceneHold; }
 	void SetSceneDefeat(bool bOn) { bSceneDefeat = bOn; }
 	bool IsBeaten() const { return bBeaten; }
+	/** ムービーモード: beaten at once (no fight), for the words after it and the ending. */
+	void BeatForMovie();
 	void FinishBeaten();
 	/** Its clips for a scene: 0 sitting, 1-6 a throw by each arm, 7 beam start, 8 beam fire, 9 beam end. */
 	void PlaySceneClip(int32 Clip, bool bLoop, float Rate);
@@ -101,7 +103,7 @@ public:
 	/** How high it floats, sitting cross-legged, between its moves (low: a ball thrown at it is seen to hit its body). */
 	static constexpr float IdleHover = 45.0f;
 	static constexpr float ThrowSpeed = 1750.0f;
-	static constexpr float ThrowInterval = 0.55f;
+	static constexpr float ThrowInterval = 0.8f;
 	static constexpr float BeamWarnSeconds = 1.1f;
 	static constexpr float BeamFireSeconds = 1.5f;
 	static constexpr float BeamRange = 2900.0f;
@@ -146,6 +148,19 @@ private:
 	void GetArena(FVector& OutCenter, FVector& OutExtent) const;
 	void TurnToward(const FVector& Direction, float DeltaSeconds, float DegreesPerSecond);
 	void PlayClip(UAnimSequence* Clip, bool bLoop, float Rate);
+	/** A clip's last frame, held (the belly open while the beam fires). */
+	void HoldClipEnd(UAnimSequence* Clip);
+	/** How long its car change and change back take (their clips played over these). */
+	static constexpr float CarChangeSeconds = 3.0f;
+	static constexpr float CarBackSeconds = 2.6f;
+	/** In the clips (their own seconds): Car_Attack_Start's boss is in its car by this, and the car has driven off by this;
+	 *  Car_Attack_End's car has come to a stop (the boss gets out) by this. */
+	static constexpr float CarInAt = 2.5f;
+	static constexpr float CarGoneAt = 3.2f;
+	static constexpr float CarStoppedAt = 1.5f;
+	/** The car rig plays the change in and out (the car comes, it gets in, off it goes; back, out it gets). */
+	bool HasCarRig() const { return CarRig && CarStartClip && CarEndClip; }
+	static constexpr float BeamCloseSeconds = 1.6f;
 	void ShakeNearby(const FVector& Where, float Radius, float Strength, float Seconds) const;
 	float Tempo() const { return bFullPower ? 1.2f : 1.0f; }
 	void SetCarForm(bool bCar);
@@ -165,6 +180,20 @@ private:
 	UPROPERTY() TObjectPtr<UAnimSequence> BeamEndClip;
 	UPROPERTY() TObjectPtr<UAnimSequence> CarStartClip;
 	UPROPERTY() TObjectPtr<UAnimSequence> CarEndClip;
+	/** The same two, on the boss's own body (getting into the car, out of it), and the car rig shown beside it then. */
+	UPROPERTY() TObjectPtr<UAnimSequence> CarStartBodyClip;
+	UPROPERTY() TObjectPtr<UAnimSequence> CarEndBodyClip;
+	UPROPERTY() TObjectPtr<USkeletalMeshComponent> CarRig;
+	/** The car seen in the change (the car rig's own model is skinned some 55 m off: it only moves this one, by its car10). */
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> RigCar;
+	bool bRigActive = false;
+	FVector RigCarLast = FVector::ZeroVector;
+	float RigCarYaw = 0.0f;
+	static constexpr float RigCarScale = 9.0f;
+	void SetRigActive(bool bActive);
+	void UpdateRigCar();
+	/** The change in or out: the body and the car rig each on its clip, at the same pace. */
+	void PlayCarChange(UAnimSequence* BodyClip, UAnimSequence* RigClip, float Seconds);
 	UPROPERTY() TObjectPtr<UAnimSequence> PlayingClip;
 	bool bPlayingLoop = false;
 

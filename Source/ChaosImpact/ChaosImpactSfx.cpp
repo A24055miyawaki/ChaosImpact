@@ -2,6 +2,7 @@
 
 #include "ChaosImpact.h"
 #include "ChaosImpactPlayerController.h"
+#include "ChaosImpactPhonePad.h"
 #include "Components/AudioComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -197,6 +198,44 @@ namespace
 		{TEXT("Hero_SpecialCharge"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.5f},
 		{TEXT("Hero_SpecialBlast"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.5f},
 		{TEXT("Hall_StarFly"), 1, 0.9f, 0.03f, ESfxReach::Screen, 0.1f},
+		{TEXT("Solo_Geyser"), 2, 1.0f, 0.04f, ESfxReach::Far, 0.1f},
+		{TEXT("Solo_Beacon"), 1, 1.0f, 0.02f, ESfxReach::Screen, 0.2f},
+		{TEXT("Solo_TrainBell"), 1, 0.9f, 0.0f, ESfxReach::Screen, 0.3f},
+		{TEXT("Solo_TrainPass"), 1, 1.0f, 0.02f, ESfxReach::Screen, 0.3f},
+		{TEXT("Pin_Strike"), 2, 1.0f, 0.04f, ESfxReach::Far, 0.05f},
+		{TEXT("Pin_Fall"), 3, 0.9f, 0.06f, ESfxReach::Mid, 0.03f},
+		{TEXT("Ring_Pass"), 1, 0.9f, 0.0f, ESfxReach::Screen, 0.05f},
+		{TEXT("Bell_Ring"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.3f},
+		{TEXT("Statue_Shatter"), 2, 1.0f, 0.04f, ESfxReach::Far, 0.05f},
+		{TEXT("Lava_Freeze"), 2, 1.0f, 0.04f, ESfxReach::Mid, 0.05f},
+		{TEXT("Lava_Crack"), 2, 0.9f, 0.05f, ESfxReach::Mid, 0.1f},
+		{TEXT("Lava_Sink"), 1, 1.0f, 0.03f, ESfxReach::Screen, 0.2f},
+		{TEXT("Ball_Reclaim"), 2, 0.9f, 0.04f, ESfxReach::Screen, 0.05f},
+		{TEXT("Map_Dash"), 2, 0.8f, 0.04f, ESfxReach::Screen, 0.08f},
+		{TEXT("Map_Enter"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.3f},
+		{TEXT("World_Enter"), 1, 0.9f, 0.0f, ESfxReach::Screen, 0.5f},
+		{TEXT("World_Clear"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.5f},
+		{TEXT("Party_ZombieStart"), 1, 1.0f, 0.0f, ESfxReach::Screen, 1.0f},
+		{TEXT("Party_ZombieInfect"), 2, 1.0f, 0.03f, ESfxReach::Far, 0.1f},
+		{TEXT("Party_ZombieStun"), 2, 1.0f, 0.04f, ESfxReach::Mid, 0.1f},
+		{TEXT("Party_LastHuman"), 1, 1.0f, 0.0f, ESfxReach::Screen, 1.0f},
+		{TEXT("Party_BombNew"), 1, 1.0f, 0.02f, ESfxReach::Far, 0.2f},
+		{TEXT("Party_BombTick"), 2, 0.8f, 0.0f, ESfxReach::Mid, 0.05f},
+		{TEXT("Party_BombTickFast"), 2, 0.9f, 0.0f, ESfxReach::Mid, 0.05f},
+		{TEXT("Party_BombPass"), 2, 1.0f, 0.03f, ESfxReach::Mid, 0.05f},
+		{TEXT("Party_BombBurn"), 2, 0.9f, 0.04f, ESfxReach::Mid, 0.05f},
+		{TEXT("Party_BombBlast"), 2, 1.0f, 0.03f, ESfxReach::Far, 0.1f},
+		{TEXT("Solo_OneUp"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.3f},
+		{TEXT("Solo_GameOver"), 1, 1.0f, 0.0f, ESfxReach::Screen, 2.0f},
+		{TEXT("Solo_Combo"), 1, 0.9f, 0.0f, ESfxReach::Screen, 0.05f},
+		{TEXT("Rec_Achievement"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.25f},
+		{TEXT("Rec_MasteryUp"), 1, 0.95f, 0.0f, ESfxReach::Screen, 0.25f},
+		{TEXT("Rec_Buy"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.2f},
+		{TEXT("Title_Open"), 1, 0.9f, 0.0f, ESfxReach::Screen, 0.3f},
+		{TEXT("Title_BallFly"), 1, 0.9f, 0.0f, ESfxReach::Screen, 0.3f},
+		{TEXT("Title_Impact"), 1, 1.0f, 0.0f, ESfxReach::Screen, 0.5f},
+		{TEXT("Title_Prompt"), 1, 0.7f, 0.0f, ESfxReach::Screen, 0.3f},
+		{TEXT("Tackle_Whiff"), 2, 0.85f, 0.04f, ESfxReach::Mid, 0.1f},
 	};
 	static_assert(UE_ARRAY_COUNT(Specs) == static_cast<int32>(EChaosImpactSfx::Count), "One entry per sound, in order");
 
@@ -299,6 +338,8 @@ void ChaosImpactSfx::Play2D(const UObject* WorldContext, const EChaosImpactSfx S
 	if (Asset)
 	{
 		UGameplayStatics::PlaySound2D(World, Asset, Volume * SpecOf(Sound).Volume, PitchFor(Sound, Pitch), 0.0f, nullptr, nullptr, true);
+		// スマホコントローラー: every sound on the phones as well (those set to sound).
+		UChaosImpactPhonePadSubsystem::ForwardSound(WorldContext, Asset->GetName(), Volume * SpecOf(Sound).Volume);
 	}
 	// メニュー中の振動: the menus' sounds tick the controller lightly too.
 	if (Sound <= EChaosImpactSfx::UiReveal)
@@ -320,10 +361,14 @@ void ChaosImpactSfx::PlayAt(const UObject* WorldContext, const EChaosImpactSfx S
 	if (Spec.Reach == ESfxReach::Screen)
 	{
 		UGameplayStatics::PlaySound2D(World, Asset, Volume * Spec.Volume, PitchFor(Sound, Pitch));
+		UChaosImpactPhonePadSubsystem::ForwardSound(World, Asset->GetName(), Volume * Spec.Volume);
 		return;
 	}
 	UGameplayStatics::PlaySoundAtLocation(World, Asset, Location, FRotator::ZeroRotator, Volume * Spec.Volume, PitchFor(Sound, Pitch),
 		0.0f, AttenuationFor(Spec.Reach));
+	// (On the phones: as loud as it is where that phone's player stands.)
+	static const float Falloffs[] = {0.0f, 2400.0f, 3600.0f, 6500.0f};
+	UChaosImpactPhonePadSubsystem::ForwardSound(World, Asset->GetName(), Volume * Spec.Volume, &Location, Falloffs[static_cast<int32>(Spec.Reach)]);
 }
 
 UAudioComponent* ChaosImpactSfx::PlayAttached(const EChaosImpactSfx Sound, USceneComponent* AttachTo, const float Volume,
@@ -339,6 +384,13 @@ UAudioComponent* ChaosImpactSfx::PlayAttached(const EChaosImpactSfx Sound, UScen
 		return nullptr;
 	}
 	const FSfxSpec& Spec = SpecOf(Sound);
+	// (A held sound, as its start, on the phones.)
+	{
+		static const float Falloffs[] = {0.0f, 2400.0f, 3600.0f, 6500.0f};
+		const FVector Where = AttachTo->GetComponentLocation();
+		UChaosImpactPhonePadSubsystem::ForwardSound(AttachTo, Asset->GetName(), Volume * Spec.Volume, Spec.Reach == ESfxReach::Screen ? nullptr : &Where,
+			Falloffs[static_cast<int32>(Spec.Reach)]);
+	}
 	return UGameplayStatics::SpawnSoundAttached(Asset, AttachTo, NAME_None, FVector::ZeroVector, EAttachLocation::KeepRelativeOffset,
 		true, Volume * Spec.Volume, PitchFor(Sound, Pitch), 0.0f, Spec.Reach == ESfxReach::Screen ? nullptr : AttenuationFor(Spec.Reach),
 		nullptr, true);

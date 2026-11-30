@@ -107,7 +107,7 @@ const FChaosImpactTouchCustom& UChaosImpactTouchLayoutEditor::GetEdited() const
 
 bool UChaosImpactTouchLayoutEditor::IsShown(const int32 Control) const
 {
-	if (!bButtons && (Control == FC::Throw || Control == FC::Dash || (Control == FC::Tackle && !bOneHand)))
+	if (!bButtons && ((Control == FC::Throw && !bOneHand) || Control == FC::Dash || (Control == FC::Tackle && !bOneHand)))
 	{
 		return false;
 	}

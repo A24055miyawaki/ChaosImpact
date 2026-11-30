@@ -1,8 +1,13 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ChaosImpactChargeWidget.h"
+#include "ChaosImpactProfileCard.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactCollectionPaint.h"
+#include "ChaosImpactPhonePad.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "ChaosImpactParty.h"
+#include "ChaosImpactPartyTag.h"
 #include "ChaosImpactBallSwitch.h"
 #include "ChaosImpactRuleCard.h"
 #include "ChaosImpactSuddenDeathZone.h"
@@ -1398,6 +1403,13 @@ void UChaosImpactChargeWidget::PaintRespawnCard(const FGeometry& AllottedGeometr
 		constexpr float TextLeft = 112.0f;
 		const float TextRoom = W - TextLeft - 20.0f;
 		HudText3D(Words, TEXT("復活まで"), TextLeft, 10.0f, 26.0f, Paper, ETextAlign::Left, TEXT("Black"), 2.0f);
+		// ソロの残機: what is left, beside it.
+		if (const AChaosImpactPlayerController* SoloPC = Cast<AChaosImpactPlayerController>(GetOwningPlayer()); SoloPC && SoloPC->IsSoloMode())
+		{
+			const FString Left = FString::Printf(TEXT("残機 ×%d"), SoloPC->GetSoloLives());
+			const float LeftX = TextLeft + HudMeasure(TEXT("復活まで"), 26.0f, TEXT("Black")) + 22.0f;
+			HudText3D(Words, Left, LeftX, 14.0f, HudFit(Left, 22.0f, W - LeftX - 20.0f, TEXT("BlackItalic")), Gold, ETextAlign::Left);
+		}
 		const FString Cause = DefeatedByName.IsEmpty() ? FString(TEXT("ステージの外に出た！"))
 			: FString::Printf(TEXT("%s にやられた！"), *DefeatedByName);
 		Words.Text(Cause, TextLeft + 2.0f, 50.0f, HudFit(Cause, 19.0f, TextRoom, TEXT("Black")), WithAlpha(Fire, 0.95f),
@@ -1805,6 +1817,12 @@ int32 UChaosImpactChargeWidget::NativePaint(const FPaintArgs& Args, const FGeome
 	if (bSpectatorView)
 	{
 		PaintSpectatorBar(AllottedGeometry, OutDrawElements, HudLayer);
+		// (2026-11-25, the user) Watching a player or a CPU: their HP and balls as they see them.
+		if (bWatchedShown && GetHudCharacter())
+		{
+			PaintVitals(AllottedGeometry, OutDrawElements, HudLayer);
+			PaintBallInventory(AllottedGeometry, OutDrawElements, HudLayer);
+		}
 	}
 	else
 	{
@@ -1964,7 +1982,7 @@ int32 UChaosImpactChargeWidget::NativePaint(const FPaintArgs& Args, const FGeome
 			for (TActorIterator<AChaosImpactSuddenDeathZone> It(GetWorld()); It; ++It)
 			{
 				const float Distance = static_cast<float>(FVector::Dist2D(It->GetActorLocation(), Player->GetActorLocation()));
-				if (Distance < Nearest && Distance < 6000.0f)
+				if (Distance < Nearest && (Distance < 6000.0f || It->IsRoyale()))
 				{
 					Nearest = Distance;
 					Zone = *It;
@@ -1991,7 +2009,11 @@ int32 UChaosImpactChargeWidget::NativePaint(const FPaintArgs& Args, const FGeome
 			}
 			constexpr float W = 470.0f;
 			constexpr float H = 86.0f;
-			const float Filled = FMath::Clamp(static_cast<float>(Clock - ZoneOutSince) / AChaosImpactSuddenDeathZone::OutSeconds, 0.0f, 1.0f);
+			// (バトルロイヤル: it fills again for every point the area takes.)
+			const float Filled = Zone->IsRoyale()
+				? FMath::Clamp(static_cast<float>(FMath::Fmod(Clock - ZoneOutSince, static_cast<double>(ChaosImpactMatch::RoyaleZoneHurtSeconds)))
+					/ ChaosImpactMatch::RoyaleZoneHurtSeconds, 0.0f, 1.0f)
+				: FMath::Clamp(static_cast<float>(Clock - ZoneOutSince) / AChaosImpactSuddenDeathZone::OutSeconds, 0.0f, 1.0f);
 			const float Shiver = FMath::Sin(static_cast<float>(Clock) * 48.0f) * Filled * 5.0f;
 			const FGeometry Top = MakeAnchor(AllottedGeometry, Size.X * 0.5f, TopY, S);
 			const FGeometry CardSpace = MakeSkewed(Top, -W * 0.5f + Shiver, 0.0f, W, H, -0.12f);
@@ -2108,6 +2130,7 @@ int32 UChaosImpactChargeWidget::NativePaint(const FPaintArgs& Args, const FGeome
 	// The online room overlay is rendered once by the full-window announcer, outside split-view clipping.
 	PaintSoloObjective(AllottedGeometry, OutDrawElements, HudLayer + 20);
 	PaintSoloClear(AllottedGeometry, OutDrawElements, HudLayer + 28);
+	PaintSoloGameOver(AllottedGeometry, OutDrawElements, HudLayer + 40);
 	if (const auto* MapOwner = Cast<AChaosImpactPlayerController>(GetOwningPlayer()); MapOwner && MapOwner->IsOverviewMapOpen())
 	{
 		PaintOverviewMap(AllottedGeometry, OutDrawElements, HudLayer + 46);
@@ -2454,6 +2477,44 @@ void UChaosImpactChargeWidget::PaintOverviewMap(const FGeometry& AllottedGeometr
 				ETextAlign::Center, TEXT("Black"), 2.0f * S, Ink);
 		}
 	}
+	// バトルロイヤル: the area now (red) and the one it closes to next (white), as far as they fall on the map.
+	for (TActorIterator<AChaosImpactSuddenDeathZone> It(World); It; ++It)
+	{
+		if (!It->IsRoyale())
+		{
+			continue;
+		}
+		const auto Circle = [&](const float Radius, const FLinearColor& Color, const float Thick, const int32 Layer2)
+		{
+			if (Radius <= 1.0f)
+			{
+				return;
+			}
+			constexpr int32 Segments = 96;
+			bool bWasInside = false;
+			const FVector Middle = It->GetCenterFor(Radius);
+			FVector2D Was = ToMap(Middle + FVector(Radius, 0.0f, 0.0f), bWasInside);
+			for (int32 Index = 1; Index <= Segments; ++Index)
+			{
+				const float Angle = UE_TWO_PI * Index / Segments;
+				bool bInside = false;
+				const FVector2D Now = ToMap(Middle + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0f) * Radius, bInside);
+				if (bInside && bWasInside)
+				{
+					HudAbove(Marks, Layer2).Line(Was, Now, Color, Thick * S);
+				}
+				Was = Now;
+				bWasInside = bInside;
+			}
+		};
+		float Next = 0.0f, Seconds = 0.0f;
+		bool bClosing = false;
+		if (It->GetRoyaleStep(Next, Seconds, bClosing))
+		{
+			Circle(Next, WithAlpha(Paper, 0.85f), 2.0f, 0);
+		}
+		Circle(It->GetRadius(), WithAlpha(Fire, 0.95f), 3.5f, 0);
+	}
 	// Everyone: this player an arrow the way they face, the others a disc of their side's colour with their name.
 	const UGameInstance* GameInstance = GetGameInstance();
 	const APawn* Me = GetOwningPlayerPawn();
@@ -2540,6 +2601,71 @@ void UChaosImpactChargeWidget::PaintSoloClear(const FGeometry& AllottedGeometry,
 	}
 	const FVector2f Size = AllottedGeometry.GetLocalSize();
 	const float S = FMath::Clamp(FMath::Min(Size.X / 1600.0f, Size.Y / 900.0f), 0.42f, 1.4f);
+	{
+		// (2026-11-26) What the clear earned, top right: up to three cards one under another (実績 / 熟練度アップ), then the coins.
+		const FGeometry Corner = MakeAnchor(AllottedGeometry, Size.X - 24.0f * S, 90.0f * S, S);
+		const float Gone = 1.0f - FMath::Clamp((Age - (Total - 0.5f)) / 0.5f, 0.0f, 1.0f);
+		const TArray<FName>& Earned = PC->GetSoloNoticeAchievements();
+		const TArray<FIntPoint>& Levels = PC->GetSoloNoticeLevels();
+		const int32 Cards = FMath::Min(Earned.Num() + Levels.Num(), 3);
+		const int32 More = Earned.Num() + Levels.Num() - Cards;
+		constexpr float CardW = 420.0f;
+		constexpr float CardH = 78.0f;
+		for (int32 Card = 0; Card < Cards; ++Card)
+		{
+			const float In = EaseOut((Age - 1.1f - Card * 0.45f) / 0.3f) * Gone;
+			if (In <= 0.0f)
+			{
+				continue;
+			}
+			const bool bLevel = Card >= Earned.Num();
+			const float Y = Card * (CardH + 10.0f);
+			const float X = -CardW + (1.0f - In) * 60.0f;
+			const FPainter C{Corner, OutDrawElements, BaseLayer + 60 + Card * 12, In};
+			const FLinearColor Tone = bLevel ? FLinearColor(1.0f, 0.42f, 0.72f, 1.0f) : Gold;
+			RoundedBox(C, X + 6.0f, Y + 8.0f, CardW, CardH, 14.0f, FLinearColor(0.0f, 0.0f, 0.0f, 0.4f));
+			RoundedBox(HudAbove(C, 1), X, Y, CardW, CardH, 14.0f, FLinearColor(0.02f, 0.024f, 0.05f, 0.94f));
+			RoundedBox(HudAbove(C, 2), X, Y, 7.0f, CardH, 4.0f, Tone);
+			const FPainter Words = HudAbove(C, 6);
+			const FVector2D Pic(X + 46.0f, Y + CardH * 0.5f);
+			if (bLevel)
+			{
+				const FIntPoint Up = Levels[Card - Earned.Num()];
+				ChaosImpactCollectionPaint::FIcon Face;
+				Face.Index = Up.X;
+				Face.Frame = ChaosImpactCollectionPaint::GetUnlockedFrame(Face);
+				ChaosImpactCollectionPaint::PaintIcon(HudAbove(C, 3), FBox2D(Pic - FVector2D(30.0, 30.0), Pic + FVector2D(30.0, 30.0)), Face, Age);
+				Words.Text(TEXT("熟練度アップ！"), X + 90.0f, Y + 8.0f, 14.0f, Tone, ETextAlign::Left, TEXT("Black"));
+				const FString Name = FString::Printf(TEXT("%s  Lv%d"), ChaosImpactRoster::Get(Up.X).Name, Up.Y);
+				Words.Text(Name, X + 90.0f, Y + 26.0f, HudFit(Name, 21.0f, CardW - 110.0f, TEXT("Black")), Paper, ETextAlign::Left, TEXT("Black"));
+				ChaosImpactCollectionPaint::PaintMasteryStars(HudAbove(C, 7), FVector2D(X + 98.0f, Y + 64.0f), 13.0f, Up.Y, Age);
+			}
+			else if (const FChaosImpactAchievement* A = ChaosImpactRecords::FindAchievement(Earned[Card]))
+			{
+				ChaosImpactProfileCard::PaintMedal(HudAbove(C, 3), Pic, 28.0f, A->Tier, true, Age);
+				Words.Text(TEXT("実績達成！"), X + 90.0f, Y + 8.0f, 14.0f, Tone, ETextAlign::Left, TEXT("Black"));
+				Words.Text(A->Title, X + 90.0f, Y + 26.0f, HudFit(A->Title, 21.0f, CardW - 110.0f, TEXT("Black")), Paper, ETextAlign::Left, TEXT("Black"));
+				Words.Text(A->Description, X + 90.0f, Y + 54.0f, HudFit(A->Description, 13.0f, CardW - 110.0f, TEXT("Bold")), WithAlpha(Paper, 0.7f), ETextAlign::Left, TEXT("Bold"));
+			}
+		}
+		// The coins (and how many more cards there were), under them.
+		const int32 Coins = PC->GetSoloNoticeCoins();
+		const float ChipIn = EaseOut((Age - 1.1f - Cards * 0.45f) / 0.3f) * Gone;
+		if ((Coins > 0 || More > 0) && ChipIn > 0.0f)
+		{
+			FString Line = Coins > 0 ? FString::Printf(TEXT("コイン +%d"), Coins) : FString();
+			if (More > 0)
+			{
+				Line += FString::Printf(TEXT("%sほか %d"), Line.IsEmpty() ? TEXT("") : TEXT(" ・ "), More);
+			}
+			const float LineW = HudMeasure(Line, 17.0f, TEXT("Black")) + 56.0f;
+			const float Y = Cards * (CardH + 10.0f);
+			const FPainter Chip{Corner, OutDrawElements, BaseLayer + 100, ChipIn};
+			RoundedBox(Chip, -LineW, Y, LineW, 38.0f, 19.0f, FLinearColor(0.02f, 0.025f, 0.05f, 0.88f));
+			HudAbove(Chip, 1).Disc(FVector2D(-LineW + 22.0f, Y + 19.0f), 10.0f, Gold);
+			HudAbove(Chip, 2).Text(Line, -LineW + 40.0f, Y + 8.0f, 17.0f, Paper, ETextAlign::Left, TEXT("Black"));
+		}
+	}
 	const FGeometry Center = MakeAnchor(AllottedGeometry, Size.X * 0.5f, Size.Y * 0.4f, S);
 	// Everything leaves together in the last half second (the loading screen takes over).
 	const float Leave = 1.0f - ChaosImpactEase::InOut(FMath::Clamp((Age - (Total - 0.5f)) / 0.5f, 0.0f, 1.0f));
@@ -2602,6 +2728,58 @@ void UChaosImpactChargeWidget::PaintSoloClear(const FGeometry& AllottedGeometry,
 		HudShard(Gauge, Track, SolidFill(Navy), 1.5f, FVector2D(2, 3));
 		HudPoly(HudAbove(Gauge, 3), {FVector2D(-160, 0), FVector2D(-160 + 326 * Fill, 0), FVector2D(-166 + 326 * Fill, 9), FVector2D(-166, 9)},
 			MakeFill(Gold, Fire));
+	}
+}
+
+void UChaosImpactChargeWidget::PaintSoloGameOver(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements,
+	const int32 BaseLayer) const
+{
+	using namespace ChaosImpactPaint;
+	const AChaosImpactPlayerController* PC = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
+	if (!PC || !PC->IsSoloGameOver())
+	{
+		return;
+	}
+	const float Age = static_cast<float>(FPlatformTime::Seconds() - PC->GetSoloGameOverAt());
+	const float Total = AChaosImpactPlayerController::SoloGameOverSeconds;
+	const FVector2f Size = AllottedGeometry.GetLocalSize();
+	const float S = FMath::Clamp(FMath::Min(Size.X / 1600.0f, Size.Y / 900.0f), 0.42f, 1.4f);
+	// The screen sinks into a dim red-black, then black at the very end (the loading screen takes over).
+	const float Dim = ChaosImpactEase::Out(FMath::Clamp(Age / 0.9f, 0.0f, 1.0f));
+	const float Black = ChaosImpactEase::InOut(FMath::Clamp((Age - (Total - 0.6f)) / 0.6f, 0.0f, 1.0f));
+	const FPainter Veil{AllottedGeometry, OutDrawElements, BaseLayer};
+	Veil.Box(0.0f, 0.0f, Size.X, Size.Y, FLinearColor(0.06f, 0.0f, 0.01f, 0.62f * Dim));
+	// GAME OVER: the letters drop in one by one, heavy, and settle.
+	const FGeometry Center = MakeAnchor(AllottedGeometry, Size.X * 0.5f, Size.Y * 0.42f, S);
+	const FString Word = TEXT("GAME OVER");
+	const float TextSize = 132.0f;
+	const float Width = HudMeasure(Word, TextSize, TEXT("BlackItalic"));
+	float X = -Width * 0.5f;
+	for (int32 Index = 0; Index < Word.Len(); ++Index)
+	{
+		const FString Letter = Word.Mid(Index, 1);
+		const float LetterW = HudMeasure(Letter, TextSize, TEXT("BlackItalic"));
+		const float LetterAge = Age - 0.35f - Index * 0.07f;
+		if (LetterAge > 0.0f && Letter != TEXT(" "))
+		{
+			const float Drop = ChaosImpactEase::Out(FMath::Clamp(LetterAge / 0.28f, 0.0f, 1.0f));
+			const float Y = -TextSize * 0.6f - (1.0f - Drop) * 160.0f + FMath::Sin(FMath::Clamp(LetterAge / 0.28f, 0.0f, 1.0f) * PI) * 10.0f;
+			HudText3D(FPainter{Center, OutDrawElements, BaseLayer + 4, Drop}, Letter, X + LetterW * 0.5f, Y, TextSize,
+				FLinearColor(0.92f, 0.18f, 0.16f, 1.0f), ETextAlign::Center, TEXT("BlackItalic"), TextSize * 0.07f);
+		}
+		X += LetterW;
+	}
+	// What happens now, under it.
+	const float LineIn = ChaosImpactEase::Out(FMath::Clamp((Age - 1.4f) / 0.35f, 0.0f, 1.0f));
+	if (LineIn > 0.0f)
+	{
+		const FString Line = FString::Printf(TEXT("ワールドマップにもどります　残機は×%dから"), ChaosImpactSolo::StartLives);
+		const FPainter Words{Center, OutDrawElements, BaseLayer + 6, LineIn};
+		Words.Text(Line, 0.0f, 128.0f, HudFit(Line, 30.0f, 1200.0f, TEXT("Black")), Paper, ETextAlign::Center, TEXT("Black"), 3.0f, Ink);
+	}
+	if (Black > 0.0f)
+	{
+		FPainter{AllottedGeometry, OutDrawElements, BaseLayer + 10}.Box(0.0f, 0.0f, Size.X, Size.Y, FLinearColor(0.0f, 0.0f, 0.0f, Black));
 	}
 }
 
@@ -3751,15 +3929,26 @@ void UChaosImpactChargeWidget::PaintBallInventory(const FGeometry& AllottedGeome
 			continue;
 		}
 		EChaosImpactBallType IconType=ChaosImpactBallTypes::GetPackedSlot(CarriedBallTypes,DrawSlot);
-		if (const auto* OwnerPawn=GetOwningPlayer() ? Cast<AChaosImpactCharacter>(GetOwningPlayer()->GetPawn()) : nullptr)
+		if (const auto* OwnerPawn=GetHudCharacter())
 		{
 			if (const auto* Shell=OwnerPawn->GetBallForm()->GetHeldBall(DrawSlot); Shell && Shell->IsPrisonBall()) { IconType=EChaosImpactBallType::Prison; }
+		}
+		if (const AChaosImpactGameState* BombMatch = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr; BombMatch && BombMatch->IsBombDodge())
+		{
+			// 爆弾ドッジ: the only ball anyone ever holds is the one the bomb goes with: the bomb is what is shown (its fuse
+			// burning down with the real one).
+			const AChaosImpactPartyBomb* Own = ChaosImpactPartyTag::FindBombOf(GetHudCharacter());
+			const float Fuse = Own && Own->GetFuseTotal() > 0.0f ? FMath::Clamp(Own->GetFuseLeft() / Own->GetFuseTotal(), 0.0f, 1.0f) : 1.0f;
+			Balls.Disc(Center, Radius, FLinearColor(0.12f, 0.04f, 0.02f, 0.95f));
+			Balls.Ring(Center, Radius, WithAlpha(ChaosImpactPartyTag::BombColor, 0.95f), 2.0f);
+			ChaosImpactPartyTag::PaintBomb(HudAbove(Balls, 1), Center + FVector2D(0.0, Radius * 0.08f), Radius * 0.66f, Time, Fuse);
+			continue;
 		}
 		PaintBallIcon(Balls, Center, Radius, bFilled, IconType, SnowGrowth[DrawSlot], Time);
 	}
 
 	const FPainter Labels{Corner, OutDrawElements, BaseLayer + 8};
-	const auto* BuddyOwner = GetOwningPlayer() ? Cast<AChaosImpactCharacter>(GetOwningPlayer()->GetPawn()) : nullptr;
+	const auto* BuddyOwner = GetHudCharacter();
 	for (int32 DrawSlot = 0; DrawSlot < FMath::Min(CarriedBalls, 2); ++DrawSlot)
 	{
 		const EChaosImpactBallType Type = ChaosImpactBallTypes::GetPackedSlot(CarriedBallTypes, DrawSlot);
@@ -3862,7 +4051,8 @@ void UChaosImpactChargeWidget::PaintBallInventory(const FGeometry& AllottedGeome
 	// (スマホ版を縦に、ボタン方式以外: the HP stands level with the holder, too near for the keycaps; the 入れ替え / 合体
 	// buttons and the hints say it.)
 	const bool bCapsCrowded = CapHolder && CapHolder->IsTouchControlled() && !CapHolder->IsTouchButtonStyle() && ChaosImpactSettings::IsScreenUpright();
-	if (CarriedBalls >= 2 && !bRespawnVisible && !bCapsCrowded)
+	// (Not while watching someone: these are the keys of the one playing.)
+	if (CarriedBalls >= 2 && !bRespawnVisible && !bCapsCrowded && !bSpectatorView)
 	{
 		const AChaosImpactPlayerController* InputController = CapController;
 		const AChaosImpactCharacter* Holder = CapHolder;
@@ -4328,15 +4518,16 @@ void UChaosImpactChargeWidget::PaintVitals(const FGeometry& AllottedGeometry,
 
 	// The player's number and name over it all.
 	FString Name;
-	if (const AChaosImpactCharacter* Me = Cast<AChaosImpactCharacter>(GetOwningPlayerPawn()))
+	if (const AChaosImpactCharacter* Me = GetHudCharacter())
 	{
 		Name = Me->GetOverheadDisplayName();
 	}
-	if (Name.IsEmpty() && GetOwningPlayer() && GetOwningPlayer()->PlayerState)
+	if (Name.IsEmpty() && !bSpectatorView && GetOwningPlayer() && GetOwningPlayer()->PlayerState)
 	{
 		Name = GetOwningPlayer()->PlayerState->GetPlayerName();
 	}
-	const FString Number = FString::Printf(TEXT("P%d"), PlayerIndex + 1);
+	// (Watching someone: their name alone, no player number of this screen's.)
+	const FString Number = bSpectatorView ? FString() : FString::Printf(TEXT("P%d"), PlayerIndex + 1);
 	HudText3D(Top, Number, 44.0f, -160.0f, 18.0f, FireFill.Top, ETextAlign::Left);
 	HudText3D(Top, Name, 50.0f + HudMeasure(Number, 18.0f, TEXT("BlackItalic")), -158.0f, HudFit(Name, 16.0f, 230.0f), Paper, ETextAlign::Left, TEXT("Black"));
 
@@ -4365,7 +4556,7 @@ void UChaosImpactChargeWidget::PaintVitals(const FGeometry& AllottedGeometry,
 	constexpr float RowTop = -120.0f;
 	constexpr float RowBottom = -84.0f;
 	constexpr float RowMiddle = (RowTop + RowBottom) * 0.5f;
-	const auto* CombatSample = SupportsCombatHealth() ? CombatHealth.Find(Cast<AChaosImpactCharacter>(GetOwningPlayerPawn())) : nullptr;
+	const auto* CombatSample = SupportsCombatHealth() ? CombatHealth.Find(GetHudCharacter()) : nullptr;
 	for (int32 Cell = 0; Cell < HealthCells; ++Cell)
 	{
 		const float L = RowLeft + Cell * (ChevronWidth + ChevronGap);
@@ -4462,17 +4653,95 @@ void UChaosImpactChargeWidget::PaintVitals(const FGeometry& AllottedGeometry,
 	HudText3D(Top, TEXT("ST"), BladeRight + 8.0f, BladeTop - 7.0f, 16.0f, bCanDash ? FireFill.Top : Muted, ETextAlign::Left);
 	HudText3D(Top, FString::FromInt(FMath::FloorToInt(StaminaValue + KINDA_SMALL_NUMBER)),
 		BladeRight + 14.0f + HudMeasure(TEXT("ST"), 16.0f, TEXT("BlackItalic")), BladeTop - 10.0f, 19.0f, bCanDash ? Paper : Muted, ETextAlign::Left);
+
+	// ---- ソロの残機 (2026-11-24): ×N on the name's row (a little head beside it), the combo over the name, and a 1UP card.
+	const AChaosImpactPlayerController* SoloPC = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
+	if (!SoloPC || !SoloPC->IsSoloMode())
+	{
+		return;
+	}
+	{
+		const float ChangeAge = static_cast<float>(Clock - SoloPC->GetSoloLivesChangedAt());
+		const bool bBump = SoloPC->GetSoloLivesChangedAt() >= 0.0 && ChangeAge < 0.8f;
+		const float Bump = bBump ? 1.0f + 0.45f * FMath::Exp(-7.0f * ChangeAge) : 1.0f;
+		const FLinearColor LivesColor = !bBump ? Paper : SoloPC->GetSoloLivesChange() > 0 ? FMath::Lerp(Gold, Paper, ChangeAge / 0.8f)
+			: FMath::Lerp(FLinearColor(1.0f, 0.25f, 0.2f), Paper, ChangeAge / 0.8f);
+		const FVector2D Head(330.0f, -149.0f);
+		TArray<FVector2D> Round;
+		for (int32 Side = 0; Side < 14; ++Side)
+		{
+			const float Angle = Side * UE_TWO_PI / 14.0f;
+			Round.Add(Head + At(FMath::Cos(Angle) * 11.0f * Bump, FMath::Sin(Angle) * 11.0f * Bump));
+		}
+		HudShard(Low, Round, SolidFill(Paper), 2.0f, FVector2D(2.0, 3.0));
+		HudPoly(High, {Head + At(-7.0f, -5.0f), Head + At(9.0f, -5.0f), Head + At(9.0f, -1.0f), Head + At(-7.0f, -1.0f)}, SolidFill(Ink), 1);
+		const FString Lives = FString::Printf(TEXT("×%d"), SoloPC->GetSoloLives());
+		const FPainter LivesText{MakeSkewed(Corner, 346.0f, -170.0f, 70.0f, 40.0f, -0.12f, Bump), OutDrawElements, BaseLayer + 6};
+		HudText3D(LivesText, Lives, 0.0f, 0.0f, HudFit(Lives, 24.0f, 54.0f, TEXT("BlackItalic")), LivesColor, ETextAlign::Left);
+	}
+	float Above = -185.0f;
+	const int32 Combo = SoloPC->GetSoloCombo();
+	if (Combo > 0)
+	{
+		// コンボ n and eight pips toward the next life.
+		const float ComboAge = static_cast<float>(Clock - SoloPC->GetSoloComboAt());
+		const float Pop = 1.0f + 0.35f * FMath::Exp(-9.0f * FMath::Max(ComboAge, 0.0f));
+		const FString Count = FString::Printf(TEXT("コンボ %d"), Combo);
+		const FPainter ComboText{MakeSkewed(Corner, 44.0f, -214.0f, 180.0f, 34.0f, -0.12f, Pop), OutDrawElements, BaseLayer + 6};
+		HudText3D(ComboText, Count, 0.0f, 0.0f, HudFit(Count, 22.0f, 160.0f, TEXT("BlackItalic")), Gold, ETextAlign::Left);
+		const int32 Toward = (Combo - 1) % AChaosImpactPlayerController::SoloComboForLife + 1;
+		for (int32 Pip = 0; Pip < AChaosImpactPlayerController::SoloComboForLife; ++Pip)
+		{
+			const FVector2D PipAt(216.0f + Pip * 21.0f, -199.0f);
+			const bool bLit = Pip < Toward;
+			HudShard(Low, {PipAt + At(0.0f, -8.0f), PipAt + At(8.0f, 0.0f), PipAt + At(0.0f, 8.0f), PipAt + At(-8.0f, 0.0f)},
+				bLit ? MakeFill(Gold, Fire) : SolidFill(FLinearColor(0.08f, 0.1f, 0.2f, 0.85f)), 1.5f, FVector2D(1.5, 2.0));
+		}
+		Above = -222.0f;
+	}
+	const float OneUpAge = static_cast<float>(Clock - SoloPC->GetSoloOneUpAt());
+	if (SoloPC->GetSoloOneUpAt() >= 0.0 && OneUpAge < 2.6f)
+	{
+		// 1UP and why, rising out of the count and fading.
+		const float In = ChaosImpactEase::Out(FMath::Clamp(OneUpAge / 0.2f, 0.0f, 1.0f));
+		const float Out = 1.0f - FMath::Clamp((OneUpAge - 2.1f) / 0.5f, 0.0f, 1.0f);
+		const float Rise = 14.0f * (1.0f - In);
+		const FPainter Card{Corner, OutDrawElements, BaseLayer + 8, In * Out};
+		const FString Why = SoloPC->GetSoloOneUpReason();
+		HudShard(Card, {At(40.0f, Above - 46.0f + Rise), At(392.0f, Above - 50.0f + Rise), At(386.0f, Above - 8.0f + Rise), At(34.0f, Above - 4.0f + Rise)},
+			MakeFill(FLinearColor(0.07f, 0.1f, 0.22f, 0.94f), FLinearColor(0.015f, 0.025f, 0.07f, 0.94f)), 2.0f, FVector2D(3.0, 4.0));
+		HudText3D(HudAbove(Card, 3), TEXT("1UP"), 52.0f, Above - 46.0f + Rise, 30.0f, FLinearColor(0.35f, 1.0f, 0.45f), ETextAlign::Left);
+		HudAbove(Card, 3).Text(Why, 130.0f, Above - 38.0f + Rise, HudFit(Why, 20.0f, 250.0f, TEXT("Black")), Paper, ETextAlign::Left, TEXT("Black"), 2.0f, Ink);
+		Above -= 54.0f;
+	}
+	if (Above < -185.0f)
+	{
+		Occupy(Corner, 0.0f, Above, 400.0f, -185.0f - Above);
+	}
 }
 
-FBox2D UChaosImpactChargeWidget::SpectatorTouchButton(const int32 Index, const FVector2D& Size)
+const AChaosImpactCharacter* UChaosImpactChargeWidget::GetHudCharacter() const
+{
+	if (bSpectatorView)
+	{
+		const AChaosImpactSpectatorPawn* Camera = Cast<AChaosImpactSpectatorPawn>(GetOwningPlayerPawn());
+		const AChaosImpactCharacter* Watched = Camera ? Camera->GetFollowedCharacter() : nullptr;
+		return IsValid(Watched) && !Watched->IsEliminated() ? Watched : nullptr;
+	}
+	return Cast<AChaosImpactCharacter>(GetOwningPlayerPawn());
+}
+
+FBox2D UChaosImpactChargeWidget::SpectatorTouchButton(const int32 Index, const FVector2D& Size, const bool bLifted)
 {
 	// A row over the 観戦中 plate (bottom middle): ◀, the camera's mode, ▶.
+	// (3: スキップ, over that row, while a バトルロイヤル with only CPUs left can be skipped.)
 	const float S = FChaosImpactTouchGestures::HudScale(Size, ChaosImpactSettings::GetHudSizeFactor());
-	const float Lefts[3] = {-330.0f, -200.0f, 210.0f};
-	const float Widths[3] = {120.0f, 400.0f, 120.0f};
-	const FVector2D Base(Size.X * 0.5, Size.Y);
-	const FVector2D Min = Base + FVector2D(Lefts[Index], -236.0f) * S;
-	return FBox2D(Min, Min + FVector2D(Widths[Index], 84.0f) * S);
+	const float Lefts[4] = {-330.0f, -200.0f, 210.0f, -170.0f};
+	const float Widths[4] = {120.0f, 400.0f, 120.0f, 340.0f};
+	const int32 Slot = FMath::Clamp(Index, 0, 3);
+	const FVector2D Base(Size.X * 0.5, Size.Y - (bLifted ? SpectatorLift * S : 0.0f));
+	const FVector2D Min = Base + FVector2D(Lefts[Slot], Slot == 3 ? -340.0f : -236.0f) * S;
+	return FBox2D(Min, Min + FVector2D(Widths[Slot], 84.0f) * S);
 }
 
 void UChaosImpactChargeWidget::PaintSpectatorBar(const FGeometry& AllottedGeometry,
@@ -4500,20 +4769,33 @@ void UChaosImpactChargeWidget::PaintSpectatorBar(const FGeometry& AllottedGeomet
 		ShowingColor = Member && Member->TeamIndex != INDEX_NONE ? ChaosImpactMatch::GetTeamColor(Member->TeamIndex) : Gold;
 	}
 
-	// Bottom middle: 観戦中 and who is shown, then the camera keys under it.
-	const FGeometry Bottom = MakeAnchor(AllottedGeometry, Size.X * 0.5f, Size.Y, S);
-	const FGeometry Plate = MakeSkewed(Bottom, -300.0f, -128.0f, 600.0f, 64.0f, -0.25f);
-	Occupy(Bottom, -330.0f, -140.0f, 660.0f, 140.0f);
+	// Bottom middle: 観戦中 and who is shown, then the camera keys under it. Watching someone (their HP bottom left, balls
+	// bottom right): made smaller to sit in the row between the two (the user, 2026-11-25); where the screen is too narrow
+	// for that (split screen), or by touch (its buttons), lifted over them instead.
+	const bool bWatchedHud = bWatchedShown && GetHudCharacter();
+	// (Room either side of the middle before the HP's row ends, in HUD units: about 520 in from the left.)
+	const float HalfRoom = Size.X / (2.0f * FMath::Max(S, 0.01f)) - 520.0f;
+	// Small: a narrower plate (400 instead of 600), the skip call on two lines, the keys on two lines.
+	const float PlateWidth = bWatchedHud ? 400.0f : 600.0f;
+	const float Fit = (HalfRoom - 16.0f) / (PlateWidth * 0.5f + 12.0f);
+	const bool bCompact = bWatchedHud && !UChaosImpactMenuWidget::IsPhoneBuild() && Fit >= 0.62f;
+	const float Compact = bCompact ? FMath::Min(0.85f, Fit) : 1.0f;
+	const float PW = bCompact ? PlateWidth : 600.0f;
+	const float CW = bCompact ? 124.0f : 150.0f;
+	const bool bLifted = bWatchedHud && !bCompact;
+	const FGeometry Bottom = MakeAnchor(AllottedGeometry, Size.X * 0.5f, Size.Y - (bLifted ? SpectatorLift * S : 0.0f), S * Compact);
+	const FGeometry Plate = MakeSkewed(Bottom, -PW * 0.5f, -128.0f, PW, 64.0f, -0.25f);
+	Occupy(Bottom, -PW * 0.5f - 30.0f, -140.0f, PW + 60.0f, 140.0f);
 	const FPainter P{Plate, OutDrawElements, BaseLayer, 1.0f};
 	const auto* RoyaleEntry = Match && Match->IsBattleRoyale() && GetOwningPlayer() ? Match->GetRoyaleEntry(GetOwningPlayer()->PlayerState) : nullptr;
 	const bool bRoyaleOut = RoyaleEntry && RoyaleEntry->bOut;
 	// バトルロイヤル: the place this player fell at, in its medal's colours (gold, silver, bronze; red after that).
 	const FHudFill PlaceFill = !bRoyaleOut ? SolidFill(Ice) : RoyaleEntry->Place == 1 ? FireFill : RoyaleEntry->Place == 2 ? SilverFill
 		: RoyaleEntry->Place == 3 ? BronzeFill : MakeFill(FLinearColor(1.0f, 0.3f, 0.32f), FLinearColor(0.55f, 0.04f, 0.1f));
-	P.Box(8.0f, 8.0f, 600.0f, 64.0f, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
-	P.Box(0.0f, 0.0f, 600.0f, 64.0f, FLinearColor(0.012f, 0.016f, 0.03f, 0.88f));
-	P.Box(0.0f, 0.0f, 150.0f, 64.0f, PlaceFill.Middle);
-	P.Box(0.0f, 60.0f, 600.0f, 4.0f, ShowingColor);
+	P.Box(8.0f, 8.0f, PW, 64.0f, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+	P.Box(0.0f, 0.0f, PW, 64.0f, FLinearColor(0.012f, 0.016f, 0.03f, 0.88f));
+	P.Box(0.0f, 0.0f, CW, 64.0f, PlaceFill.Middle);
+	P.Box(0.0f, 60.0f, PW, 4.0f, ShowingColor);
 	if (bRoyaleOut && Match)
 	{
 		// The moment this player falls: their place, large over the field, before the camera takes over. Falling at
@@ -4549,10 +4831,16 @@ void UChaosImpactChargeWidget::PaintSpectatorBar(const FGeometry& AllottedGeomet
 	}
 	const FString Caption = RoyaleEntry && RoyaleEntry->bOut
 		? (RoyaleEntry->Place > 0 ? FString::Printf(TEXT("%d位 脱落"), RoyaleEntry->Place) : FString(TEXT("脱落"))) : FString(TEXT("観戦中"));
-	P.Text(Caption, 75.0f, 11.0f + (30.0f - HudFit(Caption, 30.0f, 136.0f)) * 0.5f, HudFit(Caption, 30.0f, 136.0f), Paper, ETextAlign::Center, TEXT("Black"), 2.0f, Ink);
-	P.Text(Showing, 375.0f, 12.0f + (30.0f - HudFit(Showing, 30.0f, 420.0f)) * 0.5f, HudFit(Showing, 30.0f, 420.0f), ShowingColor, ETextAlign::Center, TEXT("Black"), 2.0f, Ink);
+	const float CaptionSize = HudFit(Caption, 30.0f, CW - 14.0f);
+	const float ShowingSize = HudFit(Showing, 30.0f, PW - CW - 30.0f);
+	P.Text(Caption, CW * 0.5f, 11.0f + (30.0f - CaptionSize) * 0.5f, CaptionSize, Paper, ETextAlign::Center, TEXT("Black"), 2.0f, Ink);
+	P.Text(Showing, CW + (PW - CW) * 0.5f, 12.0f + (30.0f - ShowingSize) * 0.5f, ShowingSize, ShowingColor, ETextAlign::Center, TEXT("Black"), 2.0f, Ink);
 	const AChaosImpactPlayerController* Viewer = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
 	const bool bOnline = Viewer && Viewer->IsOnlineRoom();
+	// バトルロイヤル (2026-11-25): only CPUs left alive: it can be skipped to the results (online: by the room's host).
+	const bool bOnlyCPUs = Match && Match->IsBattleRoyale() && Match->Phase == EChaosImpactOnlinePhase::Match
+		&& !Match->Royale.bFinished && Match->Royale.bOnlyCPUsLeft;
+	const bool bCanSkip = bOnlyCPUs && Match->CanSkipRoyale(GetOwningPlayer());
 	if (UChaosImpactMenuWidget::IsPhoneBuild() && !ChaosImpactHints::IsPad(ChaosImpactHints::GetDevice(GetOwningPlayer())))
 	{
 		// (Not under a tournament's own screens: the call, its menu, the question about two CPUs.)
@@ -4560,12 +4848,36 @@ void UChaosImpactChargeWidget::PaintSpectatorBar(const FGeometry& AllottedGeomet
 		{
 			return;
 		}
+		if (bOnlyCPUs)
+		{
+			// Its button over the row (gold); the others are told the host can.
+			const FPainter B{AllottedGeometry, OutDrawElements, BaseLayer + 1, 1.0f};
+			if (bCanSkip)
+			{
+				const FBox2D R = SpectatorTouchButton(3, FVector2D(Size), bLifted);
+				const float BX = static_cast<float>(R.Min.X), BY = static_cast<float>(R.Min.Y);
+				const float BW = static_cast<float>(R.GetSize().X), BH = static_cast<float>(R.GetSize().Y);
+				RoundedBox(B, BX, BY, BW, BH, 12.0f * S, FLinearColor(0.012f, 0.016f, 0.03f, 0.88f));
+				B.Outline(BX, BY, BW, BH, Gold, 2.0f);
+				const FString Label = TEXT("結果へスキップ ▶▶");
+				const float TextSize = HudFit(Label, 26.0f * S, BW - 24.0f * S);
+				HudAbove(B, 1).Text(Label, BX + BW * 0.5f, BY + BH * 0.5f - TextSize * 0.74f, TextSize, Gold, ETextAlign::Center, TEXT("Black"));
+			}
+			else
+			{
+				const FString Note = TEXT("CPUだけになりました（ホストがスキップできます）");
+				const FPainter Line{MakeAnchor(Bottom, 0.0f, -300.0f, 1.0f), OutDrawElements, BaseLayer, 1.0f};
+				Line.Text(Note, 0.0f, 0.0f, HudFit(Note, 22.0f, Size.X / FMath::Max(S, 0.01f) - 40.0f, TEXT("Bold")), Gold, ETextAlign::Center,
+					TEXT("Bold"), 1.5f, Ink);
+			}
+			Occupy(Bottom, -340.0f, -350.0f, 680.0f, 110.0f);
+		}
 		// By touch: buttons over the plate, and what a finger does on the field (free camera).
 		Occupy(Bottom, -340.0f, -250.0f, 680.0f, 250.0f);
 		const FString Labels[3] = {TEXT("◀"), Watched ? FString(TEXT("フリーカメラ")) : FString(TEXT("選手視点")), TEXT("▶")};
 		for (int32 Index = 0; Index < 3; ++Index)
 		{
-			const FBox2D R = SpectatorTouchButton(Index, FVector2D(Size));
+			const FBox2D R = SpectatorTouchButton(Index, FVector2D(Size), bLifted);
 			const FPainter B{AllottedGeometry, OutDrawElements, BaseLayer + 1, 1.0f};
 			const float BX = static_cast<float>(R.Min.X), BY = static_cast<float>(R.Min.Y);
 			const float BW = static_cast<float>(R.GetSize().X), BH = static_cast<float>(R.GetSize().Y);
@@ -4583,9 +4895,41 @@ void UChaosImpactChargeWidget::PaintSpectatorBar(const FGeometry& AllottedGeomet
 		}
 		return;
 	}
-	const FPainter Keys{MakeAnchor(Bottom, 0.0f, -54.0f, 1.0f), OutDrawElements, BaseLayer, 1.0f};
+	const FPainter Keys{MakeAnchor(Bottom, 0.0f, bCompact ? -38.0f : -54.0f, 1.0f), OutDrawElements, BaseLayer, 1.0f};
 	// In the names of what this player is holding (the spectator pawn's keys and buttons).
 	const EChaosImpactDevice HelpDevice = ChaosImpactHints::GetDevice(GetOwningPlayer());
+	if (bOnlyCPUs)
+	{
+		// Over the 観戦中 plate: only CPUs left, and the key that skips to the results (the others: the host can).
+		const FString Call = bCanSkip ? ChaosImpactHints::Text(HelpDevice, TEXT("CPUだけになりました　{B|Enter}  結果へスキップ"))
+			: FString(TEXT("CPUだけになりました（ホストがスキップできます）"));
+		if (bCompact)
+		{
+			// Small: on two lines (what has happened, then what to press), as wide as the plate.
+			const FString Head = TEXT("CPUだけになりました");
+			const FString Key = bCanSkip ? ChaosImpactHints::Text(HelpDevice, TEXT("{B|Enter}  結果へスキップ")) : FString(TEXT("ホストがスキップできます"));
+			const float SW = PW + 20.0f;
+			const FPainter Skip{MakeSkewed(Bottom, -SW * 0.5f, -232.0f, SW, 88.0f, -0.25f), OutDrawElements, BaseLayer, 1.0f};
+			Occupy(Bottom, -SW * 0.5f - 20.0f, -238.0f, SW + 40.0f, 100.0f);
+			Skip.Box(6.0f, 6.0f, SW, 88.0f, FLinearColor(0.0f, 0.0f, 0.0f, 0.4f));
+			Skip.Box(0.0f, 0.0f, SW, 88.0f, FLinearColor(0.012f, 0.016f, 0.03f, 0.9f));
+			Skip.Box(0.0f, 0.0f, SW, 4.0f, Gold);
+			const float HeadSize = HudFit(Head, 22.0f, SW - 40.0f);
+			const float KeySize = HudFit(Key, 28.0f, SW - 40.0f);
+			Skip.Text(Head, SW * 0.5f, 10.0f, HeadSize, Paper, ETextAlign::Center, TEXT("Black"), 2.0f, Ink);
+			Skip.Text(Key, SW * 0.5f, 44.0f + (28.0f - KeySize) * 0.5f, KeySize, bCanSkip ? Gold : Paper, ETextAlign::Center, TEXT("Black"), 2.0f, Ink);
+		}
+		else
+		{
+			const FPainter Skip{MakeSkewed(Bottom, -310.0f, -204.0f, 620.0f, 58.0f, -0.25f), OutDrawElements, BaseLayer, 1.0f};
+			Occupy(Bottom, -330.0f, -210.0f, 660.0f, 70.0f);
+			Skip.Box(6.0f, 6.0f, 620.0f, 58.0f, FLinearColor(0.0f, 0.0f, 0.0f, 0.4f));
+			Skip.Box(0.0f, 0.0f, 620.0f, 58.0f, FLinearColor(0.012f, 0.016f, 0.03f, 0.9f));
+			Skip.Box(0.0f, 0.0f, 620.0f, 4.0f, Gold);
+			const float CallSize = HudFit(Call, 26.0f, 580.0f);
+			Skip.Text(Call, 310.0f, 10.0f + (26.0f - CallSize) * 0.5f, CallSize, bCanSkip ? Gold : Paper, ETextAlign::Center, TEXT("Black"), 2.0f, Ink);
+		}
+	}
 	FString KeyHelp = ChaosImpactHints::Text(HelpDevice, Watched
 		? TEXT("{LB|←} {RB|→}  選手切替　　{X|F}  フリーカメラ　　{Y|H}  UI表示切替")
 		: TEXT("{LStick}  移動　{RT|E} {LT|Q}  上下　{RStick|右クリック}  視点　{L3|Shift}  高速　{LB|←} {RB|→}  選手視点　{Y|H}  UI"));
@@ -4594,8 +4938,9 @@ void UChaosImpactChargeWidget::PaintSpectatorBar(const FGeometry& AllottedGeomet
 		: Viewer->CanToggleSpectating() ? FString::Printf(TEXT("　%s  プレイヤーに戻る"),
 			*ChaosImpactSettings::DescribeAction(Viewer, EChaosImpactAction::LobbySpectate)) : FString();
 	// Within this player's part of the screen: smaller to fit, and on two lines when one would be too small to read.
-	const float KeyRoom = Size.X / FMath::Max(S, 0.01f) - 40.0f;
-	if (HudFit(KeyHelp, 18.0f, KeyRoom, TEXT("Regular")) >= 13.0f)
+	// (Small, between the HP and the balls: only the room between them.)
+	const float KeyRoom = bCompact ? 2.0f * (HalfRoom - 16.0f) / Compact : Size.X / FMath::Max(S, 0.01f) - 40.0f;
+	if (!bCompact && HudFit(KeyHelp, 18.0f, KeyRoom, TEXT("Regular")) >= 13.0f)
 	{
 		Keys.Text(KeyHelp, 0.0f, 0.0f, HudFit(KeyHelp, 18.0f, KeyRoom, TEXT("Regular")), WithAlpha(Paper, 0.8f), ETextAlign::Center, TEXT("Regular"), 1.5f, Ink);
 	}
@@ -4640,6 +4985,75 @@ namespace
 		const AChaosImpactGameState* Match = World ? World->GetGameState<AChaosImpactGameState>() : nullptr;
 		if (!Match || !Member)
 		{
+			return;
+		}
+		const float TagTime = static_cast<float>(World->GetTimeSeconds());
+		if (Match->Rules.IsBombDodge())
+		{
+			// 爆弾ドッジ: only on the bomb's holder: the bomb and the seconds left on its fuse (red and throbbing in the last three).
+			const AChaosImpactPartyBomb* Bomb = ChaosImpactPartyTag::FindBombOf(Member->GetPawn());
+			if (!Bomb)
+			{
+				return;
+			}
+			const float Left = Bomb->GetFuseLeft();
+			const bool bHurry = Left < 3.0f;
+			const float Throb = bHurry ? 0.5f + 0.5f * FMath::Sin(TagTime * (10.0f + 8.0f * (1.0f - Left / 3.0f))) : 0.0f;
+			const FString Seconds = Left < 5.0f ? FString::Printf(TEXT("%.1f"), Left) : FString::FromInt(FMath::CeilToInt(Left));
+			const float K = S * Scale * (bOverhead ? 1.15f : 1.0f);
+			const float TextSize = 18.0f * K;
+			const float H = 28.0f * K;
+			const float W = 36.0f * K + HudMeasure(Seconds, TextSize, TEXT("BlackItalic")) + 12.0f * K;
+			const float X = static_cast<float>(Bottom.X) - W * 0.5f;
+			const float Y = static_cast<float>(Bottom.Y) - H;
+			const FLinearColor Accent = FMath::Lerp(ChaosImpactPartyTag::BombColor, FLinearColor(1.0f, 0.12f, 0.08f, 1.0f), bHurry ? 0.75f : 0.0f);
+			if (bHurry)
+			{
+				RoundedBox(P, X - 6.0f * K * Throb, Y - 6.0f * K * Throb, W + 12.0f * K * Throb, H + 12.0f * K * Throb, H * 0.5f + 6.0f * K * Throb,
+					WithAlpha(Accent, 0.35f * Throb));
+			}
+			RoundedBox(P, X - 1.5f * K, Y - 1.5f * K, W + 3.0f * K, H + 3.0f * K, H * 0.5f + 1.5f * K, WithAlpha(Accent, 0.95f));
+			const FPainter Face = HudAbove(P, 1);
+			RoundedBox(Face, X, Y, W, H, H * 0.5f, WithAlpha(Ink, 0.88f));
+			const FPainter Icon = HudAbove(Face, 1);
+			ChaosImpactPartyTag::PaintBomb(Icon, FVector2D(X + 17.0f * K, Y + H * 0.5f + 1.0f * K), 10.5f * K, TagTime,
+				Bomb->GetFuseTotal() > 0.0f ? Left / Bomb->GetFuseTotal() : 0.0f);
+			HudText3D(HudAbove(Icon, 3), Seconds, X + 32.0f * K, Y + 2.0f * K, TextSize, bHurry ? FMath::Lerp(Paper, Accent, Throb) : Paper,
+				ETextAlign::Left, TEXT("BlackItalic"), 1.5f * K);
+			return;
+		}
+		if (Match->Rules.IsZombieDodge())
+		{
+			// ゾンビドッジ: over a zombie, its face (nothing over a human).
+			const AChaosImpactPlayerState* Tagged = Cast<AChaosImpactPlayerState>(Member);
+			const bool bZombie = Tagged && Tagged->bPartyZombie;
+			if (!bZombie || !bOverhead)
+			{
+				return;
+			}
+			const FString Count = TEXT("ゾンビ");
+			const float K = S * Scale;
+			const float TextSize = 17.0f * K;
+			const float H = 26.0f * K;
+			const float W = 31.0f * K + HudMeasure(Count, TextSize, TEXT("BlackItalic")) + 11.0f * K;
+			const float X = static_cast<float>(Bottom.X) - W * 0.5f;
+			const float Y = static_cast<float>(Bottom.Y) - H;
+			const FLinearColor Accent = bZombie ? ChaosImpactPartyTag::ZombieColor : Ice;
+			RoundedBox(P, X - 1.5f * K, Y - 1.5f * K, W + 3.0f * K, H + 3.0f * K, H * 0.5f + 1.5f * K, WithAlpha(Accent, bZombie ? 0.95f : 0.45f));
+			const FPainter Face = HudAbove(P, 1);
+			RoundedBox(Face, X, Y, W, H, H * 0.5f, WithAlpha(bZombie ? FLinearColor(0.02f, 0.07f, 0.03f, 1.0f) : Ink, 0.88f));
+			const FPainter Icon = HudAbove(Face, 1);
+			const FVector2D IconAt(X + 15.5f * K, Y + H * 0.5f + 0.5f * K);
+			if (bZombie)
+			{
+				ChaosImpactPartyTag::PaintZombie(Icon, IconAt, 9.0f * K, TagTime + Member->GetPlayerId() * 0.37f);
+			}
+			else
+			{
+				Icon.Disc(IconAt + FVector2D(0.0, -4.0f * K), 4.2f * K, Ice);
+				RoundedBox(Icon, static_cast<float>(IconAt.X) - 6.0f * K, static_cast<float>(IconAt.Y) + 1.5f * K, 12.0f * K, 7.5f * K, 3.5f * K, Ice);
+			}
+			HudText3D(HudAbove(Icon, 3), Count, X + 28.0f * K, Y + 1.0f * K, TextSize, Paper, ETextAlign::Left, TEXT("BlackItalic"), 1.5f * K);
 			return;
 		}
 		const bool bCrown = Match->Rules.IsCrownKeep();
@@ -4828,10 +5242,30 @@ void UChaosImpactChargeWidget::PaintPlayerMarkers(const FGeometry& AllottedGeome
 				// (クラウンキープ: only those with counts, and the crown's holder; ルビーラッシュ: everyone.)
 				const AChaosImpactPlayerState* TagState = Character->GetPlayerState<AChaosImpactPlayerState>();
 				const AChaosImpactCrown* TagCrown = bPartyTags && PartyMatch->Rules.IsCrownKeep() ? AChaosImpactCrown::Get(World) : nullptr;
-				if (bPartyTags && TagState && (!PartyMatch->Rules.IsCrownKeep() || TagState->Points > 0 || (TagCrown && TagCrown->GetHolder() == Character)))
+				if (bPartyTags && TagState && (!PartyMatch->Rules.IsCrownKeep() || TagState->Points > 0 || (TagCrown && TagCrown->GetHolder() == Character))
+					&& (!PartyMatch->Rules.IsBombDodge() || ChaosImpactPartyTag::FindBombOf(Character)))
 				{
 					CwPaintPartyCount(HudAbove(Tag, 2), World, TagState,
 						FVector2D(HeadScreen.X, HeadScreen.Y - FontSize * 1.75f - 9.0f * S - HealthSpace), S, 1.0f, true);
+				}
+				// ゾンビドッジ: a stunned zombie has little stars going round over its head while it cannot move.
+				if (ChaosImpactPartyTag::IsStunned(Character))
+				{
+					const float Spin = static_cast<float>(World->GetTimeSeconds()) * 5.0f;
+					const FVector2D Crown(HeadScreen.X, HeadScreen.Y - FontSize * 1.75f - 52.0f * S - HealthSpace);
+					for (int32 Star = 0; Star < 3; ++Star)
+					{
+						const float Angle = Spin + Star * UE_TWO_PI / 3.0f;
+						const FVector2D At = Crown + FVector2D(FMath::Cos(Angle) * 30.0f * S, FMath::Sin(Angle) * 9.0f * S);
+						const float Near = (0.6f + 0.4f * FMath::Sin(Angle)) * 1.5f;
+						HudAbove(Tag, 3).Disc(At, 6.0f * S * Near, WithAlpha(FLinearColor(1.0f, 0.92f, 0.4f, 1.0f), 0.35f));
+						for (int32 Ray = 0; Ray < 5; ++Ray)
+						{
+							const float RayAngle = Ray * UE_TWO_PI / 5.0f - UE_HALF_PI;
+							HudAbove(Tag, 4).Line(At, At + FVector2D(FMath::Cos(RayAngle), FMath::Sin(RayAngle)) * 6.5f * S * Near,
+								FLinearColor(1.0f, 0.95f, 0.55f, 1.0f), 2.2f * S);
+						}
+					}
 				}
 			}
 			// Standing on a warp pad: a ring above the name fills up until the warp.
@@ -4959,6 +5393,79 @@ void UChaosImpactChargeWidget::PaintPlayerMarkers(const FGeometry& AllottedGeome
 				ChaosImpactParty::PaintCrown(HudAbove(Mark, 2), Badge + FVector2D(0.0, 1.0f * K), 10.5f * K, Time);
 				PaintMarkerArrow(HudAbove(Mark, 2), Tip, Direction, 0.5f * K, ChaosImpactParty::CrownColor);
 			}
+		}
+	}
+
+	// 爆弾ドッジ: where the bombs are (not the one over this player's own head). Off screen, a mark at the edge towards each with
+	// its seconds; ゾンビドッジ: a zombie closing in from off screen on a human, a green mark at the edge it comes from.
+	if (bPartyTags && PartyMatch->Phase == EChaosImpactOnlinePhase::Match
+		&& (PartyMatch->Rules.IsBombDodge() || (PartyMatch->Rules.IsZombieDodge() && ViewerPawn && !ChaosImpactPartyTag::IsZombie(ViewerPawn))))
+	{
+		const float Time = static_cast<float>(World->GetTimeSeconds());
+		struct FTagMark { FVector At; float Left; float Total; bool bZombie; float Near; };
+		TArray<FTagMark> Marks;
+		if (PartyMatch->Rules.IsBombDodge())
+		{
+			for (const AChaosImpactPartyBomb* Bomb : PartyMatch->PartyBombs)
+			{
+				if (IsValid(Bomb) && !Bomb->IsSpent() && Bomb->GetHolder() && Bomb->GetHolder() != ViewerPawn)
+				{
+					Marks.Add({Bomb->GetShownLocation(), Bomb->GetFuseLeft(), Bomb->GetFuseTotal(), false, 1.0f});
+				}
+			}
+		}
+		else if (ViewerPawn)
+		{
+			for (TActorIterator<AChaosImpactCharacter> It(World); It; ++It)
+			{
+				const float Distance = static_cast<float>(FVector::Dist2D(It->GetActorLocation(), ViewerPawn->GetActorLocation()));
+				if (*It != ViewerPawn && !It->IsEliminated() && ChaosImpactPartyTag::IsZombie(*It) && Distance < 2600.0f)
+				{
+					Marks.Add({It->GetActorLocation() + FVector(0.0f, 0.0f, 60.0f), 0.0f, 0.0f, true, 1.0f - Distance / 2600.0f});
+				}
+			}
+		}
+		for (const FTagMark& Mark : Marks)
+		{
+			FVector2D Screen;
+			const bool bProjected = UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(PlayerController, Mark.At, Screen, true);
+			const FVector FromCamera = Mark.At - CameraLocation;
+			const bool bInFront = FVector::DotProduct(FromCamera, CameraAxes.GetScaledAxis(EAxis::X)) > 0.0;
+			if (bProjected && bInFront && Screen.X >= 0.0 && Screen.Y >= 0.0 && Screen.X <= Size.X && Screen.Y <= Size.Y)
+			{
+				continue;
+			}
+			FVector2D Direction = bProjected && bInFront ? Screen - Center
+				: FVector2D(FVector::DotProduct(FromCamera, CameraAxes.GetScaledAxis(EAxis::Y)), -FVector::DotProduct(FromCamera, CameraAxes.GetScaledAxis(EAxis::Z)));
+			if (!Direction.Normalize())
+			{
+				continue;
+			}
+			const float K = S * (Mark.bZombie ? FMath::Lerp(0.95f, 1.25f, Mark.Near) : 1.2f);
+			const FVector2D Tip = ChaosImpactPlayerMarkerLayout::EdgeTipClear(Size, Direction, K, MarkerTopInset, HudBoxesLast,
+				FVector2D(34.0f * K, 34.0f * K), 22.0f * K);
+			const FVector2D Badge = Tip - Direction * 22.0f * K;
+			const bool bHurry = !Mark.bZombie && Mark.Left < 3.0f;
+			const float Pulse = 0.5f + 0.5f * FMath::Sin(Time * (bHurry ? 14.0f : 4.0f));
+			const FLinearColor Accent = Mark.bZombie ? ChaosImpactPartyTag::ZombieColor
+				: FMath::Lerp(ChaosImpactPartyTag::BombColor, FLinearColor(1.0f, 0.12f, 0.08f, 1.0f), bHurry ? 0.7f : 0.0f);
+			const FPainter Paint{AllottedGeometry, OutDrawElements, BaseLayer + 2, Mark.bZombie ? FMath::Lerp(0.55f, 1.0f, Mark.Near) : 1.0f};
+			Paint.Disc(Badge, (22.0f + 3.0f * Pulse) * K, WithAlpha(Accent, 0.2f + 0.15f * Pulse));
+			HudAbove(Paint, 1).Disc(Badge, 17.0f * K, WithAlpha(Ink, 0.88f));
+			HudAbove(Paint, 1).Ring(Badge, 17.5f * K, WithAlpha(Accent, 0.9f), 2.0f * K);
+			if (Mark.bZombie)
+			{
+				ChaosImpactPartyTag::PaintZombie(HudAbove(Paint, 2), Badge, 11.0f * K, Time);
+			}
+			else
+			{
+				ChaosImpactPartyTag::PaintBomb(HudAbove(Paint, 2), Badge + FVector2D(0.0, 1.0f * K), 11.0f * K, Time,
+					Mark.Total > 0.0f ? Mark.Left / Mark.Total : 0.0f);
+				const FString Seconds = FString::FromInt(FMath::CeilToInt(Mark.Left));
+				HudText3D(HudAbove(Paint, 3), Seconds, static_cast<float>(Badge.X), static_cast<float>(Badge.Y) + 13.0f * K, 13.0f * K,
+					bHurry ? Accent : Paper, ETextAlign::Center, TEXT("BlackItalic"), 1.2f * K);
+			}
+			PaintMarkerArrow(HudAbove(Paint, 2), Tip, Direction, 0.5f * K, Accent);
 		}
 	}
 
@@ -5102,6 +5609,119 @@ void UChaosImpactChargeWidget::PaintVersusMatch(const FGeometry& AllottedGeometr
 			Frame.Box(0.0f, 0.0f, Size.X, BarHeight, Ink);
 			Frame.Box(0.0f, Size.Y - BarHeight, Size.X, BarHeight, Ink);
 		}
+		// (2026-11-26, the user: like a match's opening should be.) Who is playing, as name plates down both sides of the
+		// screen over the flyover: each one's card background, 称号 and name, their icon; the rule stays in the middle.
+		// (Online only. Teams, and a 1v1: one side each; everyone for themselves: in a ring round the rule.)
+		if (!Match->Rules.bBattleRoyale && Match->bOnlineRoom)
+		{
+			TArray<const APlayerState*, TInlineAllocator<4>> LocalStates;
+			if (const UGameInstance* PlateGI = GetGameInstance())
+			{
+				for (const ULocalPlayer* LocalPlayer : PlateGI->GetLocalPlayers())
+				{
+					const APlayerController* LocalController = LocalPlayer ? LocalPlayer->GetPlayerController(GetWorld()) : nullptr;
+					LocalStates.Add(LocalController ? LocalController->PlayerState.Get() : nullptr);
+				}
+			}
+			TArray<const AChaosImpactPlayerState*> Left, Right;
+			// The people in join order, then the CPUs.
+			TArray<const AChaosImpactPlayerState*> Playing;
+			for (const AChaosImpactPlayerState* Member : Match->GetMembersInJoinOrder())
+			{
+				Playing.Add(Member);
+			}
+			for (const APlayerState* State : Match->PlayerArray)
+			{
+				if (const AChaosImpactPlayerState* Bot = Cast<AChaosImpactPlayerState>(State);
+					Bot && Bot->IsABot() && !Bot->IsInactive() && !Bot->bSpectating)
+				{
+					Playing.Add(Bot);
+				}
+			}
+			for (int32 Index = 0; Index < Playing.Num(); ++Index)
+			{
+				const AChaosImpactPlayerState* Member = Playing[Index];
+				const bool bLeft = bTeams && Member->TeamIndex >= 0 ? Member->TeamIndex % 2 == 0 : Index < (Playing.Num() + 1) / 2;
+				(bLeft ? Left : Right).Add(Member);
+			}
+			const float PlatesIn = Bars * (1.0f - FMath::Clamp((Elapsed - (ChaosImpactMatch::FlyoverSeconds - 0.35f)) / 0.3f, 0.0f, 1.0f));
+			if (Playing.Num() <= 8 && PlatesIn > 0.0f)
+			{
+				// In the screen's design units (1600 x 900 fitted).
+				const float PS = FMath::Min(Size.X / 1600.0f, Size.Y / 900.0f);
+				const FGeometry Plan = AllottedGeometry.MakeChild(FVector2f(1600.0f, 900.0f),
+					FSlateLayoutTransform(PS, FVector2f((Size.X - 1600.0f * PS) * 0.5f, (Size.Y - 900.0f * PS) * 0.5f)));
+				const float PlateW = !bTeams && Playing.Num() > 2 ? 340.0f : 400.0f;
+				const float PlateH = !bTeams && Playing.Num() > 2 ? 84.0f : 92.0f;
+				const bool bRing = !bTeams && Playing.Num() > 2;
+				// Where a plate is: down a side, or (bRing) round an ellipse about the middle, the first at the top.
+				const auto Place = [&](const int32 PlateSlot, const bool bOnLeft, const float In, float& OutX, float& OutY)
+				{
+					if (bRing)
+					{
+						const int32 Ringed = Playing.IndexOfByKey(bOnLeft ? Left[PlateSlot] : Right[PlateSlot]);
+						const float Angle = -UE_HALF_PI + UE_TWO_PI * Ringed / Playing.Num();
+						const float Reach = FMath::Lerp(0.6f, 1.0f, In);
+						OutX = 800.0f + FMath::Cos(Angle) * 560.0f * Reach - PlateW * 0.5f;
+						OutY = 440.0f + FMath::Sin(Angle) * 290.0f * Reach - PlateH * 0.5f;
+						return;
+					}
+					OutX = bOnLeft ? 24.0f - (1.0f - In) * 440.0f : 1600.0f - 24.0f - PlateW + (1.0f - In) * 440.0f;
+					OutY = 150.0f + PlateSlot * (PlateH + 12.0f);
+				};
+				const auto Plate = [&](const AChaosImpactPlayerState* Member, const int32 PlateSlot, const bool bOnLeft)
+				{
+					const int32 Order = bRing ? Playing.IndexOfByKey(Member) : PlateSlot;
+					const float In = EaseOut((Elapsed - 0.45f - Order * 0.08f) / 0.35f) * PlatesIn;
+					if (In <= 0.0f)
+					{
+						return;
+					}
+					float X = 0.0f, Y = 0.0f;
+					Place(PlateSlot, bOnLeft, In, X, Y);
+					FChaosImpactProfileCard Card = Member->ProfileCard;
+					if (!Card.bValid && !Member->IsABot() && LocalStates.Contains(Member))
+					{
+						Card = ChaosImpactProfileCard::MakeOwn(Member->GetPlayerName());
+					}
+					const FPainter Back{Plan, OutDrawElements, BaseLayer + 4 + PlateSlot * 20, In};
+					Back.Box(X + 6.0f, Y + 7.0f, PlateW, PlateH, FLinearColor(0.0f, 0.0f, 0.0f, 0.4f));
+					if (Card.bValid)
+					{
+						ChaosImpactProfileCard::PaintBackgroundArea(HudAbove(Back, 1), FBox2D(FVector2D(X, Y), FVector2D(X + PlateW, Y + PlateH)), Card.Background, Elapsed);
+					}
+					else
+					{
+						HudPoly(HudAbove(Back, 1), {FVector2D(X, Y), FVector2D(X + PlateW, Y), FVector2D(X + PlateW, Y + PlateH), FVector2D(X, Y + PlateH)},
+							MakeFill(FLinearColor(0.16f, 0.18f, 0.28f, 0.95f), FLinearColor(0.06f, 0.07f, 0.12f, 0.95f)), 1);
+					}
+					// The side's colour down its inner edge, a fine rim.
+					const FLinearColor Side = ColorOf(Member);
+					HudAbove(Back, 8).Box(bOnLeft ? X + PlateW - 8.0f : X, Y, 8.0f, PlateH, Side);
+					HudAbove(Back, 8).Outline(X, Y, PlateW, PlateH, WithAlpha(Paper, 0.25f), 1.5f);
+					float TextX = X + 18.0f;
+					if (Card.bValid)
+					{
+						const float Pic = PlateH - 18.0f;
+						ChaosImpactCollectionPaint::PaintIcon(HudAbove(Back, 9), FBox2D(FVector2D(X + 10.0f, Y + 9.0f), FVector2D(X + 10.0f + Pic, Y + 9.0f + Pic)),
+							ChaosImpactCollectionPaint::FIcon::Unpack(Card.Icon), Elapsed);
+						TextX = X + 20.0f + Pic;
+					}
+					const float TextW = X + PlateW - 22.0f - TextX;
+					const FPainter Words = HudAbove(Back, 12);
+					const FString MemberTitle = Card.bValid ? ChaosImpactRecords::GetTitleText(Card.Title) : FString(Member->IsABot() ? TEXT("CPU") : TEXT(""));
+					if (!MemberTitle.IsEmpty())
+					{
+						Words.Text(MemberTitle, TextX, Y + 10.0f, HudFit(MemberTitle, 16.0f, TextW, TEXT("Bold")), WithAlpha(Paper, 0.9f), ETextAlign::Left, TEXT("Bold"), 1.5f, Ink);
+					}
+					const FString MemberName = NameOf(Member);
+					HudText3D(Words, MemberName, TextX + TextW * 0.5f, Y + (MemberTitle.IsEmpty() ? 24.0f : 36.0f), HudFit(MemberName, 34.0f, TextW, TEXT("BlackItalic")),
+						Paper, ETextAlign::Center, TEXT("BlackItalic"), 2.5f);
+				};
+				for (int32 PlateSlot = 0; PlateSlot < Left.Num(); ++PlateSlot) { Plate(Left[PlateSlot], PlateSlot, true); }
+				for (int32 PlateSlot = 0; PlateSlot < Right.Num(); ++PlateSlot) { Plate(Right[PlateSlot], PlateSlot, false); }
+			}
+		}
 		const float In = EaseOut((Elapsed - 0.3f) / 0.35f);
 		const float Out = FMath::Clamp((Elapsed - (ChaosImpactMatch::FlyoverSeconds - 0.35f)) / 0.3f, 0.0f, 1.0f);
 		if (In > 0.0f && Out < 1.0f && !Match->Rules.bBattleRoyale)
@@ -5113,6 +5733,7 @@ void UChaosImpactChargeWidget::PaintVersusMatch(const FGeometry& AllottedGeometr
 			// (Both lines fitted to the screen's width: a phone held upright is narrow.)
 			const float Room = static_cast<float>(Size.X) / S - 60.0f;
 			const FString Mission = Match->Rules.IsRubyRush() ? TEXT("ルビーを一番多く集めろ！") : Match->Rules.IsCrownKeep() ? TEXT("王冠を奪って守りきれ！")
+				: Match->Rules.IsZombieDodge() ? TEXT("人間 対 ゾンビ！") : Match->Rules.IsBombDodge() ? TEXT("爆弾を押しつけて生き残れ！")
 				: Match->Rules.bDuel ? TEXT("相手を3回当てて倒せ！") : Match->Rules.bCrashBall ? TEXT("巨大球を相手のゴールへ押し込め！")
 				: bTeams ? TEXT("チームで多く敵を倒せ！") : TEXT("時間内に多く敵を倒せ！");
 			const float MissionSize = HudFit(Mission, 60.0f, Room);
@@ -5121,6 +5742,8 @@ void UChaosImpactChargeWidget::PaintVersusMatch(const FGeometry& AllottedGeometr
 			const FString About = Match->Rules.bDuel
 				? FString::Printf(TEXT("%s ・ 1ラウンド%d秒 ・ %s"), *ChaosImpactMatch::DescribeRule(Match->Rules),
 					FMath::RoundToInt(ChaosImpactMatch::DuelRoundSeconds), ChaosImpactMatch::GetDuelStageName(Match->Rules.StageIndex))
+				: Match->Rules.IsZombieDodge() ? FString::Printf(TEXT("人間 対 ゾンビ ・ %d分後に1人でも人間が残れば人間の勝ち"), Match->Rules.Minutes)
+				: Match->Rules.IsBombDodge() ? FString::Printf(TEXT("ボールは爆弾だけ ・ 爆発まで%s ・ 持ったまま爆発したら脱落"), *ChaosImpactMatch::DescribeBombFuse(Match->Rules.BombFuse))
 				: FString::Printf(TEXT("%s ・ %d分"), *ChaosImpactMatch::DescribeRule(Match->Rules), Match->Rules.Minutes);
 			Words.Text(About, 0.0f, 30.0f + Rise, HudFit(About, 22.0f, Room, TEXT("Regular")), WithAlpha(Paper, 0.85f), ETextAlign::Center, TEXT("Regular"), 2.0f, Ink);
 		}
@@ -5136,7 +5759,7 @@ void UChaosImpactChargeWidget::PaintVersusMatch(const FGeometry& AllottedGeometr
 			return;
 		}
 		// The duel's scoreboard (both players, their rounds and health) is drawn once for the whole screen.
-		if (Match->Rules.bDuel || Match->Rules.bBattleRoyale)
+		if (Match->Rules.bDuel || Match->Rules.bBattleRoyale || Match->Rules.IsBombDodge() || Match->Rules.IsZombieDodge())
 		{
 			return;
 		}
@@ -5190,6 +5813,19 @@ void UChaosImpactChargeWidget::PaintVersusMatch(const FGeometry& AllottedGeometr
 					{
 						Words.Disc(IconAt, 14.0f + 1.5f * FMath::Sin(static_cast<float>(Clock) * 4.0f), WithAlpha(ChaosImpactParty::CrownColor, 0.28f));
 						ChaosImpactParty::PaintCrown(HudAbove(Words, 1), IconAt, 11.5f, IconTime, 1.0f);
+					}
+				}
+				else if (Match->Rules.IsZombieDodge())
+				{
+					// ゾンビドッジ: a zombie's face on a zombie's row, a human's shape on a human's.
+					if (Player && Player->bPartyZombie)
+					{
+						ChaosImpactPartyTag::PaintZombie(HudAbove(Words, 1), IconAt, 10.5f, IconTime);
+					}
+					else
+					{
+						HudAbove(Words, 1).Disc(IconAt + FVector2D(0.0, -4.5), 5.0f, Ice);
+						RoundedBox(HudAbove(Words, 1), static_cast<float>(IconAt.X) - 7.0f, static_cast<float>(IconAt.Y) + 1.5f, 14.0f, 8.5f, 4.0f, Ice);
 					}
 				}
 				else
@@ -5340,7 +5976,7 @@ void UChaosImpactChargeWidget::PaintVersusMatch(const FGeometry& AllottedGeometr
 					IceFill.Top, ETextAlign::Left, TEXT("Black"));
 			}
 			// パーティルール: this player's own rubies (or counts left), large, beside the place.
-			if (Match->Rules.IsParty())
+			if (Match->Rules.IsParty() && !Match->Rules.IsZombieDodge() && (!Match->Rules.IsBombDodge() || ChaosImpactPartyTag::FindBombOf(Own ? Own->GetPawn() : nullptr)))
 			{
 				const float ChipLeft = BadgeLeft + BadgeWidth + 18.0f;
 				CwPaintPartyCount(FPainter{BottomLeft, OutDrawElements, BaseLayer + 4}, GetWorld(), Own,
@@ -5622,8 +6258,16 @@ void UChaosImpactChargeWidget::PaintOnlineOverlay(const FGeometry& AllottedGeome
 			const FPainter R{Row, OutDrawElements, BaseLayer, In};
 			DrawCard(R, ListW, RowH, Color, 12.0f, bMine);
 			const FPainter R2 = HudAbove(R, 2);
-			// The order they came in.
-			R2.Text(FString::FromInt(Index + 1), 36.0f, 13.0f, 26.0f, WithAlpha(Paper, 0.3f), ETextAlign::Center, TEXT("BlackItalic"));
+			// Their icon (プロフィールカード), or the order they came in until it has come.
+			if (Member->ProfileCard.bValid)
+			{
+				ChaosImpactCollectionPaint::PaintIcon(HudAbove(R2, 1), FBox2D(FVector2D(15.0, 9.0), FVector2D(55.0, 49.0)),
+					ChaosImpactCollectionPaint::FIcon::Unpack(Member->ProfileCard.Icon), static_cast<float>(Clock));
+			}
+			else
+			{
+				R2.Text(FString::FromInt(Index + 1), 36.0f, 13.0f, 26.0f, WithAlpha(Paper, 0.3f), ETextAlign::Center, TEXT("BlackItalic"));
+			}
 			const FString Name = Member->GetPlayerName();
 			// A long name is set smaller, so the tags after it always fit.
 			const float NameSize = 24.0f * FMath::Min(1.0f, 160.0f / FMath::Max(HudMeasure(Name, 24.0f, TEXT("Black")), 1.0f));
@@ -5637,8 +6281,13 @@ void UChaosImpactChargeWidget::PaintOnlineOverlay(const FGeometry& AllottedGeome
 			{
 				ChipX += Tag(HudAbove(R2, 2), ChipX, 9.0f, TEXT("あなた"), 12.0f, Ice, Paper) + 5.0f;
 			}
-			const FString CharacterName = ChaosImpactRoster::Get(Member->CharacterIndex).Name;
-			R2.Text(CharacterName, 58.0f, 35.0f, 15.0f, WithAlpha(Paper, 0.62f), ETextAlign::Left, TEXT("Bold"));
+			FString CharacterName = ChaosImpactRoster::Get(Member->CharacterIndex).Name;
+			if (const FString MemberTitle = Member->ProfileCard.bValid ? ChaosImpactRecords::GetTitleText(Member->ProfileCard.Title) : FString(); !MemberTitle.IsEmpty())
+			{
+				// Their 称号 after the character.
+				CharacterName += FString::Printf(TEXT(" ・ %s"), *MemberTitle);
+			}
+			R2.Text(CharacterName, 58.0f, 35.0f, HudFit(CharacterName, 15.0f, ListW * 0.5f, TEXT("Bold")), WithAlpha(Paper, 0.62f), ETextAlign::Left, TEXT("Bold"));
 			// Team rules decided: the team this member picked, after the character.
 			if (Room->bRulesDecided && Room->Rules.IsTeamBattle() && Member->TeamIndex >= 0)
 			{

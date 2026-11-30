@@ -164,6 +164,8 @@ public:
 	bool TryPickupBall(AChaosImpactBall* Ball);
 	/** Server: a ball someone else had just taken goes to this player, who touched it earlier (AChaosImpactBall::TakeOverPickup). */
 	bool GiveContestedPickup(EChaosImpactBallType Type);
+	/** ソロ's minigames (2026-11-22): every ball in hand gone (a new try, a ball taken back put away). */
+	void ClearHeldBallsForStage() { ClearCarriedBalls(); }
 	/** Server: the ball just picked up (the last one in hand) goes to someone who touched it earlier. */
 	void TakeBackLastPickup();
 	/** Carried ball type per slot; slot 0 is the right hand and is thrown next. */
@@ -186,6 +188,17 @@ public:
 	void RequestBallFusion();
 	/** Tests: these two in hand, nothing else (the server's / standalone). */
 	void GiveBallsForTests(EChaosImpactBallType Front, EChaosImpactBallType Back);
+	/** Tests: when 片手モード last dodged by itself (negative: never). */
+	double GetTouchAutoDodgeAtForTests() const { return TouchAutoDodgeAt; }
+	/** Server, ゾンビドッジ: a ball of this kind into a free hand (a zombie's ball coming to it). */
+	bool GivePartyBall(EChaosImpactBallType Type);
+	/** パーティ (爆弾ドッジ): the balls in hand taken away (none dropped), a throw being charged called off. */
+	void TakePartyBalls();
+	/** Server, ゾンビドッジ: turned: what they held falls where they stand. */
+	void DropBallsForParty();
+	/** Every machine, ゾンビドッジ / 爆弾ドッジ: this character's moment (EChaosImpactPartyTagEvent): its sound and its burst. */
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastPartyTagEvent(uint8 Kind);
 	/** Tests: throws what is in hand now along Aim, as a released charge would (online, a guest's goes to the host as theirs do). */
 	bool ThrowForTests(const FVector& Aim, float ChargeAlpha);
 	/** Tests, online: the host puts these two in this guest's hands (nothing in a shipping build). */
@@ -359,10 +372,22 @@ public:
 	/** Server-only royale transitions; do not teleport, pause, cancel actions or clear in-flight balls. */
 	void PrepareBattleSuddenDeath();
 	void EliminateFromBattleRoyale();
+	/**
+	 * Server: a guest whose screen never took its match start (the teleport went out while it was still loading the match's
+	 * level, and its own moves then kept it where it had appeared) is sent there again. True when it had to be.
+	 */
+	bool ReassertMatchStart();
+	/** バトルロイヤル: outside the closing area (server only; not dodged by a dash, not stopped by the ball form). */
+	void TakeRoyaleZoneDamage(float Amount);
 	bool IsTrainingMenuFrozen() const { return bTrainingMenuFrozen; }
+	/** (2026-11-26) Just come back: blinking, nothing lands on them (balls, tackles, zones) for a moment. */
+	bool IsRespawnGuarded() const;
 	/** On solo mode's world map: the player only walks (the map takes clicks and the confirm button), no battle HUD. */
 	void SetMapWalker(bool bWalker);
 	bool IsMapWalker() const { return bMapWalker; }
+	/** The world map (2026-11-22): the stick read for it (it runs the player stage to stage itself), not walked on. */
+	void SetMapNodeTravel(const bool bOn) { bMapNodeTravel = bOn; }
+	FVector2D GetMapMoveInput() const { return MapMoveInput; }
 	/** The exploration map (OpenWorld/, removable): no knockout for falling far below the start, walking SpeedScale times as fast. */
 	void SetExplorationMode(bool bOn, float SpeedScale = 1.0f) { bExploration = bOn; ExplorationSpeed = bOn ? SpeedScale : 1.0f; }
 	/** The exploration map's small fry: knocked out by one hit. */
@@ -423,6 +448,8 @@ public:
 	void LoseHealthToStage(const float Amount) { Health = FMath::Clamp(Health - Amount, 0.0f, MaxHealth); OnPlayerHit(Health, Amount); ForceNetUpdate(); }
 	/** Server: back to full health (a stage starting the player over). */
 	void RefillHealth() { Health = MaxHealth; ForceNetUpdate(); }
+	/** (2026-11-22) A solo boss's health, set by the difficulty: full at it. */
+	void SetStageMaxHealth(const float NewMax) { MaxHealth = FMath::Max(NewMax, 1.0f); Health = MaxHealth; ForceNetUpdate(); }
 	/** Server: Amount back (never over the maximum); what was really won back. */
 	float RestoreHealth(const float Amount)
 	{
@@ -536,6 +563,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Chaos Impact|Dash")
 	bool IsDashing() const { return bIsDashing; }
+	/** Tests: a dash asked for as the dash button asks for it; and how far a dash goes. */
+	void StartDashForTests() { StartDash(); }
+	float GetDashDistanceForTests() const { return DashDistance; }
 
 	UFUNCTION(BlueprintPure, Category="Chaos Impact|Dash")
 	float GetDashDistance() const { return DashDistance; }
@@ -621,6 +651,10 @@ protected:
 	void ClientRespawned();
 	UFUNCTION(Client, Reliable)
 	void ClientShowKnockout(const FString& VictimName);
+	/** ボールヒストリー: a ball of this player's landed (on their own machine's records). */
+	UFUNCTION(Client, Reliable)
+	void ClientNoteBallHit(uint8 Type, bool bKnockout);
+	void NoteBallHitForRecords(EChaosImpactBallType Type, bool bKnockout);
 	UFUNCTION(Client, Unreliable)
 	void ClientHitFeed(bool bDealt, const FString& Name);
 	UFUNCTION(Server, Reliable)
@@ -1218,8 +1252,11 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Chaos Impact|Aim", meta=(ClampMin="0.0"))
 	float AimGuideLength = 320.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Chaos Impact|Damage", meta=(ClampMin="1.0"))
+	/** (Replicated: a バトルロイヤル raises it to ChaosImpactMatch::RoyaleHealth for the match, and every screen draws it.) */
+	UPROPERTY(Replicated, EditAnywhere, BlueprintReadOnly, Category="Chaos Impact|Damage", meta=(ClampMin="1.0"))
 	float MaxHealth = 3.0f;
+	/** The health it had before a バトルロイヤル raised it (put back for any other match or the lobby); < 0 while not raised. */
+	float NormalMaxHealth = -1.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Chaos Impact|Damage", meta=(ClampMin="0.0"))
 	float EliminationResetDelay = 3.0f;
@@ -1239,7 +1276,7 @@ protected:
 	float MaxStamina = 5.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Chaos Impact|Dash", meta=(ClampMin="0.0"))
-	float StaminaRegenPerSecond = 0.08f;
+	float StaminaRegenPerSecond = 0.25f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Chaos Impact|Dash", meta=(ClampMin="0.0"))
 	float StaminaRecoveredPerBallHit = 1.0f;
@@ -1432,6 +1469,11 @@ protected:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UChaosImpactPuppetComponent> ToonCharacter;
+	/** ゾンビドッジ: the green sheen over a zombie (its overlay), and whether it is on now. */
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> ZombieOverlayMaterial;
+	bool bZombieLookShown = false;
+	void UpdatePartyTagLook();
 
 	void CreateToonCharacter();
 	/** Team colour, and the throwing hand following the mannequin's while the thrown ball is still in it. */
@@ -1564,6 +1606,8 @@ protected:
 	int32 GetPendingPickupCount() const;
 	/** Client: for each pickup still waiting for its answer (oldest first), whether it was contested. */
 	TArray<bool> PendingPickupContested;
+	/** The kinds of the pickups waiting for the server's answer (ボールヒストリー counts those accepted). */
+	TArray<uint8> PendingPickupTypes;
 	/** Client: a release waiting for the pickup it depends on to be confirmed. */
 	bool bThrowAwaitingPickup = false;
 	float AwaitingThrowChargeAlpha = 0.0f;
@@ -1633,6 +1677,15 @@ protected:
 	FVector DashStartLocation = FVector::ZeroVector;
 	float DashDistanceApplied = 0.0f;
 	float NextDashAvailableAtSeconds = 0.0f;
+	/**
+	 * (2026-11-26, the user) Two dashes in a row with no cooldown between them, then the cooldown: how many of the run have
+	 * gone (0-2), until when the second may still follow, and a second asked for while the first is still going (it goes the
+	 * moment the first ends).
+	 */
+	int32 DashChain = 0;
+	float DashChainUntil = 0.0f;
+	bool bDashQueued = false;
+	bool CanChainDash() const;
 	bool bIsChargingThrow = false;
 	bool bThrowReleasePending = false;
 	bool bThrowAnimationActive = false;
@@ -1675,6 +1728,35 @@ protected:
 	double OneHandFullAt = -1.0;
 	static constexpr float OneHandReach = 2600.0f;
 	static constexpr double OneHandChargeDelay = 0.3;
+	/**
+	 * 片手モード (2026-11-24, the user: charging and walking got in each other's way): walking with a ball and someone in
+	 * reach, the throw charges by itself (aimed at them, a little ahead); the thumb let go after a while throws it.
+	 */
+	void UpdateOneHandCharge(const struct FChaosImpactTouchFrame& Frame, double Now);
+	/** 片手モード: a ball about to hit them: a dash out of its way (now and then). True: dashed. */
+	bool TryTouchAutoDodge(double Now);
+	/** 片手モード: empty-handed and walking: bent a little toward a ball lying near, ahead. */
+	FVector2D BendTouchMoveToBall(const FVector2D& Move, const FVector& Forward, const FVector& Right) const;
+	/** スマホ: a short buzz for what the eyes may miss (a full charge, a ball picked up, a hit). */
+	void UpdateTouchBuzz();
+	void TouchBuzz(int32 Intensity, int32 Milliseconds) const;
+	/** 片手モード (2026-11-24): walking into a step a jump would get up: jumped by itself. True: jumped. */
+	bool TryTouchAutoJump(const FVector& Walk, double Now);
+	double TouchAutoJumpAt = -10.0;
+	/**
+	 * スマホコントローラーの片手モード (2026-11-24): a phone played with one thumb (its stick and buttons come as a pad's):
+	 * the throw charged by walking, a tap thrown at once, the auto dodge, the step jump and the walk to a ball, as the
+	 * スマホ版's 片手モード.
+	 */
+	void UpdatePhoneOneHand(const APlayerController* PlayerController, double Now);
+	bool bPhoneOneHand = false;
+	bool bPhoneQuickRelease = false;
+	FVector PhoneQuickAim = FVector::ForwardVector;
+	double TouchAutoDodgeAt = -10.0;
+	float TouchBuzzHealth = -1.0f;
+	int32 TouchBuzzBalls = -1;
+	bool bTouchBuzzFull = false;
+	static constexpr double TouchAutoDodgeEvery = 2.2;
 	double TouchJumpUntil = -1.0;
 	bool bTouchForTests = false;
 	TArray<FVector2D> TouchForTests;
@@ -1698,6 +1780,18 @@ protected:
 	double ClickProgressAt = 0.0;
 	bool bTrainingMenuFrozen = false;
 	bool bMapWalker = false;
+	bool bMapNodeTravel = false;
+	FVector2D MapMoveInput = FVector2D::ZeroVector;
+	/** ソロ (2026-11-20): after a hit the player blinks and takes no more for a moment. */
+	static constexpr float SoloHitGuardSeconds = 1.0f;
+	double SoloHitGuardUntil = -1.0;
+	/** Every mode (2026-11-26, the user): back from a knockout, blinking as ソロ's hit guard and as untouchable. Each machine
+	 * starts it where it shows the return (StartRespawnEffect), on its own clock. */
+	static constexpr float RespawnGuardSeconds = 1.5f;
+	double RespawnGuardUntil = -1.0;
+	bool bSoloBlinkHidden = false;
+	bool IsSoloPlayer() const;
+	void UpdateSoloHitBlink();
 	/** スマホ版の world map: a finger dragged on the left of the screen walks (a stick where it went down). */
 	bool bMapDragDown = false;
 	FVector2D MapDragOrigin = FVector2D::ZeroVector;

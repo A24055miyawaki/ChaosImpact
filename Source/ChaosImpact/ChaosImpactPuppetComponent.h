@@ -74,6 +74,9 @@ public:
 	{
 		const UMeshComponent* Mesh = nullptr;
 		TArray<int32> SlotLayers;
+		/** Per slot (when set): its UVs as the picture is laid on them, UV * (X, Y) + (Z, W). マグ・カープ's coffee has UVs
+		 * twice the picture's size (its own waves use them); its picture is taken at half (see M_CI_Cap_Coffee's paint). */
+		TArray<FVector4f> SlotUVTransforms;
 	};
 	void GetPaintPieces(TArray<FPaintPiece>& Out) const;
 	/** How many pictures the model has (one per material it is drawn with; the limbs' model, one for all). */
@@ -99,6 +102,10 @@ public:
 	void SetHookPose(float SpinWeight, float SpinAngle, float ChainWeight, const FVector& AimAt, float ReelWeight, float ReelTime);
 	/** Shows or hides the five parts only; balls attached elsewhere keep their own visibility. */
 	void SetPartsVisible(bool bShow);
+	/** マイキャラ: its parts on the body and its body's colours (kept till the model is ready). */
+	void SetMyCharaLook(const struct FChaosImpactMyCharaLook& Look);
+	/** マイキャラ: its parts (null until they are on). */
+	class UChaosImpactMyCharaParts* GetMyCharaParts() const { return MyCharaParts; }
 	void SetPartsOverlayMaterial(UMaterialInterface* Material);
 	/** Where a held ball sits in this hand, in world space. False before the first pose. */
 	bool GetPalmLocation(bool bRightHand, FVector& OutLocation) const;
@@ -275,6 +282,10 @@ private:
 	/** The colour the model is drawn in (the same, unless it always wears its first: ChaosImpactRoster::WearsFirstColour). */
 	int32 LookIndex = INDEX_NONE;
 	int32 CharacterIndex = 0;
+	UPROPERTY() TObjectPtr<class UChaosImpactMyCharaParts> MyCharaParts;
+	TArray<uint8> MyCharaShown;
+	bool bMyCharaPending = false;
+	void ApplyMyChara();
 	/** A single rigid mesh with no limbs (see EChaosImpactModelKind). */
 	bool bRigid = false;
 	bool bFloating = false;

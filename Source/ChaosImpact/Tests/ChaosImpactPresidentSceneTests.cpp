@@ -11,6 +11,8 @@
 #include "Engine/GameInstance.h"
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactPresidentBoss.h"
+#include "ChaosImpactSoloStages.h"
+#include "ChaosImpactSoloTitle.h"
 #include "ChaosImpactSoloRoom.h"
 #include "ChaosImpactWhiteHall.h"
 #include "Components/BoxComponent.h"
@@ -295,7 +297,20 @@ namespace
 				return false;
 			case 12:
 				Shot(TEXT("P_Car_Change"));
-				Wait(1.6);
+				CloseOn();
+				Wait(0.4);
+				Step = 120;
+				return false;
+			case 120:
+				// (Close on its change into the car: its body getting in, the car coming.)
+				Shot(TEXT("P_Car_Change_Close"));
+				Wait(0.8);
+				Step = 121;
+				return false;
+			case 121:
+				Shot(TEXT("P_Car_Change_Close2"));
+				Back();
+				Wait(0.7);
 				Step = 13;
 				return false;
 			case 13:
@@ -306,7 +321,21 @@ namespace
 				return false;
 			case 14:
 				Shot(TEXT("P_Car_Rush"));
-				Wait(8.5);
+				Wait(5.0);
+				NovaWaits = 0;
+				Step = 140;
+				return false;
+			case 140:
+				// (Waited for: the last runs, the drive back and its change back out of the car, a moment at a time.)
+				if (Boss && Boss->GetMove() == EChaosImpactPresidentMove::Car && ++NovaWaits < 60)
+				{
+					if (NovaWaits == 8)
+					{
+						Shot(TEXT("P_Car_Back"));
+					}
+					Wait(0.25);
+					return false;
+				}
 				Step = 15;
 				return false;
 			case 15:
@@ -390,8 +419,17 @@ namespace
 			}
 			case 22:
 			{
-				const AChaosImpactPlayerController* Player = Cast<AChaosImpactPlayerController>(PC);
-				Test->TestTrue(TEXT("Gone, and the stage cleared"), Boss == nullptr && Player && Player->GetSoloClearedAt() >= 0.0);
+				// (2026-11-22) After the ending: in the dark back to solo mode's title (the game saved as cleared).
+				if (!AChaosImpactSoloTitle::Find(World) && Now - StepAtForTitle < 20.0)
+				{
+					if (StepAtForTitle <= 0.0)
+					{
+						StepAtForTitle = Now;
+					}
+					return false;
+				}
+				Test->TestNotNull(TEXT("Back on solo mode's title"), AChaosImpactSoloTitle::Find(World));
+				Test->TestTrue(TEXT("The stage saved as cleared"), UChaosImpactSoloProgress::Load()->IsCleared(30));
 				Shot(TEXT("P_Clear"));
 				Wait(0.6);
 				Step = 23;
@@ -404,6 +442,7 @@ namespace
 
 	private:
 		FAutomationTestBase* Test = nullptr;
+		double StepAtForTitle = 0.0;
 		int32 Step = 0;
 		int32 Frame = 0;
 		int32 LineShot = -1;

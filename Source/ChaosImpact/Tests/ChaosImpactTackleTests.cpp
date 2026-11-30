@@ -104,7 +104,8 @@ public:
             Test->TestFalse(TEXT("Hit cancels the throw charge"),B->IsChargingThrow());
             Test->TestEqual(TEXT("Tackle deals no HP damage"),B->GetHealth(),3.f);
             Test->TestTrue(TEXT("Victim is knocked over three metres from the hit position"),B->GetActorLocation().X>Origin.X+480);
-            Test->TestTrue(TEXT("Tackle pays one stamina"),A->GetStamina()<4.1f);
+            // (Stamina comes back at 0.25 a second since 2026-11-26: well under 5 still means one was paid.)
+            Test->TestTrue(TEXT("Tackle pays one stamina"),A->GetStamina()<4.5f);
             Stage=5; Next=Now+1.2; return false;
         }
         case 5:

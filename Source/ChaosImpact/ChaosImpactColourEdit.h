@@ -54,6 +54,8 @@ public:
 
 	// For tests and the screen's own input.
 	void SelectCharacter(int32 Character);
+	/** A part recoloured (tests; bOn false: as it is). */
+	void SetPartForTests(const int32 Part, const bool bOn, const FColor& Colour) { SetPart(Part, bOn, Colour); }
 	void Move(int32 Columns, int32 Rows);
 	void Confirm();
 	void Back();

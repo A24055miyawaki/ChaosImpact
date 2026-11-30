@@ -14,6 +14,8 @@ enum class EChaosImpactSoloTitleStep : uint8
 	Press,
 	Files,
 	ConfirmErase,
+	/** (2026-11-22) A new file: its difficulty picked first. */
+	Difficulty,
 	Leaving
 };
 
@@ -30,6 +32,8 @@ struct FChaosImpactSoloFileView
 	FString Place;
 	FDateTime LastPlayed;
 	bool bAllClear = false;
+	/** Its difficulty (ChaosImpactSolo::Difficulty*). */
+	int32 Difficulty = 1;
 };
 
 /**
@@ -76,6 +80,16 @@ public:
 	void AnswerErase(bool bYes);
 	/** Back a step (from the logo: the game's title). */
 	void Back();
+	/** The new file's difficulty: the one picked (0-3), whether カオス may be picked, picking one, and starting with it. */
+	int32 GetDifficultyPick() const { return DifficultyPick; }
+	bool IsExtremeOpen() const { return bExtremeOpen; }
+	/** (2026-11-22) After the first clear: what it opened, one after the other (0 元ドッチ・ボール大統領, 1 カオス; -1 none now). */
+	int32 GetNotice() const { return Notice; }
+	float GetNoticeAge() const { return NoticeAge; }
+	/** On to the next announcement (or done). */
+	void NextNotice();
+	void PickDifficulty(int32 Mode);
+	void ConfirmDifficulty();
 
 private:
 	void UpdateInput(APlayerController* PC, float DeltaSeconds);
@@ -95,10 +109,21 @@ private:
 	float StepAge = 0.0f;
 	int32 Selected = 0;
 	bool bEraseYes = false;
+	int32 DifficultyPick = 1;
+	int32 Notice = -1;
+	float NoticeAge = 0.0f;
+	bool bExtremeOpen = false;
 	bool bEraseHovered = false;
 	int32 LeavingTo = 0;
 	FChaosImpactSoloFileView Files[3];
 	float StickX = 0.0f;
+	/** The secret command on the file list (↑↑↓↓←→←→ B A): how far along it is, and the file it was begun on. */
+	int32 CommandStep = 0;
+	int32 CommandFile = 0;
+	/** Reads the command; true when this frame's key went to it (it must not also move, go back or start). */
+	bool ReadSecretCommand(APlayerController* PC);
+	/** That file made a save with every stage cleared. */
+	void MakeAllClearFile(int32 Index);
 	FVector2D LastMouse = FVector2D(-1.0, -1.0);
 	/** スマホ版: the finger (a tap acts as the finger lifts, where it went down). */
 	bool bFingerDown = false;

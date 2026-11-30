@@ -123,8 +123,7 @@ namespace
 				case 3:
 					Capture(TEXT("02-Modes-TrainingClick.png"));
 					PC->ShowMenuScreen(EChaosImpactScreen::ModeSelect);
-					Menu->Navigate(EKeys::Gamepad_DPad_Right);
-					Test->TestEqual(TEXT("D-pad selects VS"), Menu->GetSelectedIndex(), 1);
+					Test->TestEqual(TEXT("The mode select opens on VS"), Menu->GetSelectedIndex(), 1);
 					Menu->ConfirmSelection();
 				if (!Check(EChaosImpactScreen::VSSelect, TEXT("Gamepad A opens VS mode"))) { return true; }
 				break;
@@ -546,8 +545,10 @@ namespace
 				if (!Check(EChaosImpactScreen::ModeSelect, TEXT("Pause modes button returns to selection"))) { return true; }
 				Test->TestTrue(TEXT("Gameplay stays frozen in mode selection"), PC->IsPaused());
 				MenuKey(EKeys::Right);
-				MenuKey(EKeys::Down);
-				Test->TestEqual(TEXT("Spatial arrows reach lower-right Training"), Menu->GetSelectedIndex(), 2);
+				Test->TestEqual(TEXT("Spatial arrows reach 練習"), Menu->GetSelectedIndex(), 2);
+				MenuKey(EKeys::Enter);
+				if (!Check(EChaosImpactScreen::PracticeSelect, TEXT("練習 opens"))) { return true; }
+				Test->TestEqual(TEXT("練習 opens on トレーニング"), Menu->GetSelectedIndex(), 0);
 				MenuKey(EKeys::Enter);
 				if (!Check(EChaosImpactScreen::TrainingSetup,
 					TEXT("Training selection reopens player setup"))) { return true; }

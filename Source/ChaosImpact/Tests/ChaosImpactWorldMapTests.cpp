@@ -136,7 +136,7 @@ namespace
 			case 4:
 				Test->TestTrue(TEXT("Held on the paths"), Map->IsWalkable(Player->GetActorLocation()));
 				UE_LOG(LogTemp, Display, TEXT("WORLDMAP held at %s"), *Player->GetActorLocation().ToString());
-				// Clearing stage 1: the sea and the forest open.
+				// Clearing stage 1: the next on the road opens (one road through the worlds since 2026-11-22).
 				Clear({1}, false);
 				PC->OpenSoloWorldMap(1, 1);
 				Step = 5;
@@ -160,8 +160,8 @@ namespace
 					return false;
 				}
 				Test->TestTrue(TEXT("Stage 2 opened"), Map->GetNodeReveal(2) > 0.99f);
-				Test->TestTrue(TEXT("Stage 8 opened"), Map->GetNodeReveal(8) > 0.99f);
 				Test->TestTrue(TEXT("Stage 3 still hidden"), Map->GetNodeReveal(3) < 0.01f);
+				Test->TestTrue(TEXT("The road on to world 2 still hidden"), Map->GetNodeReveal(ChaosImpactSolo::GetRoadOut(1)) < 0.01f);
 				Shot(TEXT("04_AfterStage1.png"));
 				// A click's route along the paths to stage 2.
 				Map->WalkTo(2);
@@ -171,8 +171,8 @@ namespace
 			case 8:
 				Test->TestEqual(TEXT("Walked along the path to stage 2"), Map->GetFocusedNode(), 2);
 				Shot(TEXT("05_Card_Stage2.png"));
-				// Halfway through: the sea and the forest partly cleared.
-				Clear({1, 2, 3, 4, 5, 8, 9, 10}, true);
+				// World 1 up to its minigame cleared: standing on it, the boss's market next.
+				Clear({1, 2, 3, 4}, true);
 				PC->OpenSoloWorldMap(1, 4);
 				Step = 9;
 				NextAt = Now + 3.0;
@@ -182,13 +182,15 @@ namespace
 				{
 					return false;
 				}
-				Shot(TEXT("06_Sea_Midway.png"));
-				StandOn(10);
+				Test->TestTrue(TEXT("World 1's boss open"), UChaosImpactSoloProgress::Load()->IsAvailable(5));
+				Test->TestFalse(TEXT("World 2 waits for it"), UChaosImpactSoloProgress::Load()->IsAvailable(6));
+				Shot(TEXT("06_World1_CraneYard.png"));
+				StandOn(5);
 				Step = 10;
 				NextAt = Now + 1.6;
 				return false;
 			case 10:
-				Shot(TEXT("07_Forest_Midway.png"));
+				Shot(TEXT("07_World1_TunaMarket.png"));
 				Map->SetOverview(true);
 				Step = 100;
 				NextAt = Now + 2.5;
@@ -196,35 +198,27 @@ namespace
 			case 100:
 				Shot(TEXT("07b_Overview.png"));
 				Map->SetOverview(false);
-				// Everything open (the development switch): each region in turn.
+				// (2026-11-22: a map per world.) World 3's map, everything up to its temple open: the lighthouse, the temple.
 				UChaosImpactSoloProgress::Load()->ResetAll();
 				Clear({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}, true);
-				Map->RefreshFromProgress();
-				StandOn(7);
+				PC->OpenSoloWorldMap(3, 13);
 				Step = 11;
-				NextAt = Now + 1.6;
+				NextAt = Now + 3.0;
 				return false;
 			case 11:
-				Shot(TEXT("08_Sea_Boss.png"));
-				StandOn(12);
-				Step = 12;
-				NextAt = Now + 1.6;
-				return false;
-			case 12:
-				Shot(TEXT("09_Forest_Tree.png"));
-				StandOn(14);
-				Step = 13;
-				NextAt = Now + 1.6;
-				return false;
-			case 13:
-				Shot(TEXT("10_CloudPath.png"));
+				if (!Map || Map->MapIndex != 3 || Map->IsRevealing() || Map->GetFocusedNode() != 13)
+				{
+					return false;
+				}
+				Test->TestFalse(TEXT("World 3's map has no world 1 stage"), Map->HasNode(1));
+				Shot(TEXT("10_World3_Lighthouse.png"));
 				StandOn(15);
 				Step = 14;
 				NextAt = Now + 1.6;
 				return false;
 			case 14:
 				Shot(TEXT("11_Temple.png"));
-				// The temple cleared: the gate opens; through it to map 2.
+				// The temple cleared: the gate opens; through it to world 4's map.
 				Clear({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, true);
 				Map->RefreshFromProgress();
 				StandOn(ChaosImpactSolo::GateToMap2);
@@ -233,17 +227,16 @@ namespace
 				return false;
 			case 15:
 				Test->TestEqual(TEXT("On the gate"), Map->GetFocusedNode(), ChaosImpactSolo::GateToMap2);
-				Test->TestTrue(TEXT("Map 1 all cleared: no fog left"), Map->IsMapComplete() && Map->GetFullClear() >= 1.0f);
+				Test->TestTrue(TEXT("World 3 all cleared: no fog left"), Map->IsMapComplete() && Map->GetFullClear() >= 1.0f);
 				Shot(TEXT("12_Gate.png"));
-				// What the temple opens on map 2 has not been seen yet (the map's own progress is what it saves).
+				// What the temple opens on world 4's map has not been seen yet (the map's own progress is what it saves).
 				Map->GetProgress()->Shown.Remove(16);
-				Map->GetProgress()->Shown.Remove(22);
 				Test->TestTrue(TEXT("The gate opens"), Map->ConfirmFocused());
 				Step = 16;
 				NextAt = Now + 2.0;
 				return false;
 			case 16:
-				if (!Map || Map->MapIndex != 2 || !Map->IsRevealing() || Map->GetRevealingNode() == 0)
+				if (!Map || Map->MapIndex != 4 || !Map->IsRevealing() || Map->GetRevealingNode() == 0)
 				{
 					return false;
 				}
@@ -259,7 +252,7 @@ namespace
 				{
 					return false;
 				}
-				Test->TestEqual(TEXT("Map 2 starts on its gate"), Map->GetFocusedNode(), ChaosImpactSolo::GateToMap1);
+				Test->TestEqual(TEXT("World 4's map starts on its gate"), Map->GetFocusedNode(), ChaosImpactSolo::GateToMap1);
 				Shot(TEXT("14_Map2_Start.png"));
 				{
 					UChaosImpactSoloProgress* Progress = UChaosImpactSoloProgress::Load();
@@ -267,30 +260,15 @@ namespace
 					Progress->Save();
 				}
 				Map->RefreshFromProgress();
-				StandOn(18);
+				StandOn(19);
 				Step = 19;
 				NextAt = Now + 1.6;
 				return false;
 			case 19:
-				Shot(TEXT("15_Map2_Ice.png"));
-				StandOn(24);
-				Step = 20;
-				NextAt = Now + 1.6;
-				return false;
-			case 20:
-				Shot(TEXT("16_Map2_Fire.png"));
-				StandOn(28);
-				Step = 21;
-				NextAt = Now + 1.6;
-				return false;
-			case 21:
-				Shot(TEXT("17_Map2_Factory.png"));
-				StandOn(30);
+				Shot(TEXT("15_World4_Ice.png"));
 				Step = 22;
-				NextAt = Now + 1.6;
 				return false;
 			case 22:
-				Shot(TEXT("18_Map2_WhiteBallHouse.png"));
 				// Back on map 1, stage 1: the confirm button plays it.
 				Clear({}, true);
 				PC->OpenSoloWorldMap(1, 1);

@@ -1,4 +1,5 @@
 #include "ChaosImpactSimaeBoss.h"
+#include "ChaosImpactSoloStages.h"
 #include "ChaosImpactFxKit.h"
 
 #include "ChaosImpact.h"
@@ -162,6 +163,8 @@ void AChaosImpactSimaeBoss::BeginPlay()
 	GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -SimaeCapsuleHalfHeight * BossScale));
 	GetMesh()->SetRelativeScale3D(FVector(BossScale));
 	Super::BeginPlay();
+	// (2026-11-22) Its health by the difficulty (16 at 普通).
+	SetStageMaxHealth(ChaosImpactSolo::GetBossHealth(this, 16.0f));
 	MeshRest = GetMesh()->GetRelativeLocation();
 	if (!bDormant && GetWorld())
 	{

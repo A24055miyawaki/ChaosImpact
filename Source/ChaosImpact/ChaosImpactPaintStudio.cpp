@@ -1,4 +1,14 @@
 ﻿#include "ChaosImpactPaintStudio.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Texture2D.h"
+#include "HAL/FileManager.h"
+#include "Misc/Paths.h"
+#include "Widgets/SWindow.h"
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <commdlg.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 
 #include "ChaosImpactMenuWidget.h"
 #include "ChaosImpactCharacterPreview.h"
@@ -324,6 +334,7 @@ void UChaosImpactPaintStudio::Open(AChaosImpactPlayerController* InController, A
 	TouchMode = ETouchMode::None;
 	bCancelArmed = false;
 	bLeaveMenu = false;
+	bShapePanel = false;
 	bPenDown = false;
 	bPadA = false;
 	Dragging = INDEX_NONE;
@@ -333,6 +344,8 @@ void UChaosImpactPaintStudio::Open(AChaosImpactPlayerController* InController, A
 	ZoomIn = ZoomOut = 0.0f;
 	OpenedAt = FPlatformTime::Seconds();
 	NoticeAt = -100.0;
+	LoadStamps();
+	StampChoice = INDEX_NONE;
 	Tool = ETool::Pen;
 	ToolBeforePicker = ETool::Pen;
 	Brush = FChaosImpactBrush();
@@ -683,7 +696,7 @@ void UChaosImpactPaintStudio::UpdateCursorRing()
 	CursorRing = 0.0f;
 	FChaosImpactPaintSurface::FHit Hit;
 	FVector Direction;
-	if (bLeaveMenu || !HitAt(Cursor, Hit, Direction))
+	if (bLeaveMenu || bShapePanel || !HitAt(Cursor, Hit, Direction))
 	{
 		return;
 	}
@@ -864,7 +877,27 @@ int32 UChaosImpactPaintStudio::HitTest(const FVector2D& Point) const
 		}
 		return INDEX_NONE;
 	}
+	if (bShapePanel)
+	{
+		// ペンの形: its own choices; anywhere else round it closes it.
+		if (ShapeCloseRect().IsInside(Point)) { return 1240; }
+		for (int32 Index = 0; Index < static_cast<int32>(EChaosImpactPenShape::Count); ++Index)
+		{
+			if (ShapeRect(Index).IsInside(Point)) { return 1200 + Index; }
+		}
+		for (int32 Index = 0; Index < 2; ++Index)
+		{
+			if (StGrow(ShapeSliderTrack(Index), 12.0f).IsInside(Point)) { return 1210 + Index; }
+		}
+		if (!IsStPhone() && StampFileRect().IsInside(Point)) { return 1220; }
+		for (int32 Index = 0; Index < Stamps.Num() && Index < MaxStampsShown; ++Index)
+		{
+			if (StampRect(Index).IsInside(Point)) { return 1230 + Index; }
+		}
+		return ShapePanelRect().IsInside(Point) ? 1250 : 1241;
+	}
 	if (GetViewRect().IsInside(Point)) { return 1; }
+	if (!IsStPhone() && BrushCardRect().IsInside(Point)) { return 1100; }
 	for (int32 Index = 0; Index < ToolCount; ++Index)
 	{
 		if (ToolRect(Index).IsInside(Point)) { return 100 + Index; }
@@ -920,13 +953,54 @@ void UChaosImpactPaintStudio::Press(const FVector2D& Point, const bool bAlt)
 	{
 		bCancelArmed = false;
 	}
-	if (Hit >= 900)
+	// (Only the leaving menu's own: ペンの形's numbers are above them.)
+	if (Hit >= 900 && Hit < 1000)
 	{
 		ChooseLeave(Hit - 900);
 		return;
 	}
 	if (bLeaveMenu)
 	{
+		return;
+	}
+	if (bShapePanel)
+	{
+		if (Hit == 1240 || Hit == 1241)
+		{
+			SetShapePanel(false);
+		}
+		else if (Hit >= 1200 && Hit < 1200 + static_cast<int32>(EChaosImpactPenShape::Count))
+		{
+			const EChaosImpactPenShape Chosen = static_cast<EChaosImpactPenShape>(Hit - 1200);
+			if (Chosen == EChaosImpactPenShape::Stamp && !Brush.Stamp.IsValid())
+			{
+				// (No picture yet: the first kept one, or the computer's files.)
+				if (!Stamps.IsEmpty()) { PickStamp(0); } else if (!IsStPhone()) { ChooseStampFile(); }
+				else { Notify(TEXT("スタンプにする画像がありません")); ChaosImpactSfx::Play2D(Controller.Get(), EChaosImpactSfx::UiDeny); }
+			}
+			else
+			{
+				SetShape(Chosen);
+			}
+		}
+		else if (Hit == 1210 || Hit == 1211)
+		{
+			Dragging = Hit;
+			DragTo(Point);
+		}
+		else if (Hit == 1220)
+		{
+			ChooseStampFile();
+		}
+		else if (Hit >= 1230 && Hit < 1230 + MaxStampsShown)
+		{
+			PickStamp(Hit - 1230);
+		}
+		return;
+	}
+	if (Hit == 1100)
+	{
+		SetShapePanel(true);
 		return;
 	}
 	if (Hit == 1)
@@ -1025,6 +1099,12 @@ void UChaosImpactPaintStudio::Press(const FVector2D& Point, const bool bAlt)
 
 void UChaosImpactPaintStudio::DragTo(const FVector2D& Point)
 {
+	if (Dragging == 1210 || Dragging == 1211)
+	{
+		const FBox2D Track = ShapeSliderTrack(Dragging - 1210);
+		SetShapeSlider(Dragging - 1210, static_cast<float>((Point.X - Track.Min.X) / Track.GetSize().X));
+		return;
+	}
 	if (Dragging >= 200 && Dragging < 200 + StSliders)
 	{
 		const FBox2D Track = SliderTrack(Dragging - 200);
@@ -1146,7 +1226,46 @@ bool UChaosImpactPaintStudio::HandleKeyDown(const FKeyEvent& Event)
 		}
 		return true;
 	}
+	if (bShapePanel)
+	{
+		const int32 Over = HitTest(Cursor);
+		if (Key == EKeys::Gamepad_FaceButton_Bottom)
+		{
+			if (!bRepeat && !bPadA)
+			{
+				bPadA = true;
+				Press(Cursor, false);
+			}
+		}
+		else if (!bRepeat && StIsAny(Key, {EKeys::Gamepad_FaceButton_Right, EKeys::Gamepad_Special_Right, EKeys::Escape, EKeys::Gamepad_LeftThumbstick})
+			|| (!bRepeat && Raw == EKeys::P))
+		{
+			SetShapePanel(false);
+		}
+		else if (StIsAny(Key, {EKeys::Gamepad_DPad_Left, EKeys::Gamepad_DPad_Right, EKeys::Left, EKeys::Right}))
+		{
+			// A slider under the cursor (or the turn's, from the keys): a step each press.
+			const int32 Slider = Over == 1211 ? 1 : 0;
+			const float Step = Slider == 0 ? 5.0f / 360.0f : 0.025f;
+			const bool bLess = StIsAny(Key, {EKeys::Gamepad_DPad_Left, EKeys::Left});
+			SetShapeSlider(Slider, GetShapeSlider(Slider) + (bLess ? -Step : Step));
+		}
+		else if (!bRepeat && StIsAny(Key, {EKeys::Gamepad_LeftShoulder, EKeys::Gamepad_RightShoulder, EKeys::Up, EKeys::Down}))
+		{
+			// The shapes in turn.
+			const int32 Count = static_cast<int32>(EChaosImpactPenShape::Count) - (Stamps.IsEmpty() && !Brush.Stamp.IsValid() ? 1 : 0);
+			const int32 Way = StIsAny(Key, {EKeys::Gamepad_LeftShoulder, EKeys::Up}) ? -1 : 1;
+			const EChaosImpactPenShape Next = static_cast<EChaosImpactPenShape>((static_cast<int32>(Brush.Shape) + Way + Count) % Count);
+			if (Next == EChaosImpactPenShape::Stamp && !Brush.Stamp.IsValid()) { PickStamp(0); } else { SetShape(Next); }
+		}
+		return true;
+	}
 	const bool bCtrl = Event.IsControlDown();
+	if (!bRepeat && (Key == EKeys::Gamepad_LeftThumbstick || (!bCtrl && Raw == EKeys::P)) && !IsStPhone())
+	{
+		SetShapePanel(true);
+		return true;
+	}
 	// The controller.
 	if (Key == EKeys::Gamepad_FaceButton_Bottom)
 	{
@@ -2428,23 +2547,38 @@ int32 UChaosImpactPaintStudio::Paint(const FGeometry& Design, FSlateWindowElemen
 		const FBox2D R(FVector2D(StRight, 712.0f), FVector2D(StRight + StRightWidth, 812.0f));
 		StRound(Back, R, 12.0f, StCard);
 		P.Text(TEXT("ブラシ"), static_cast<float>(R.Min.X) + 14.0f, static_cast<float>(R.Min.Y) + 10.0f, 15.0f, Muted, ETextAlign::Left, TEXT("Bold"));
-		const FVector2D C(R.GetCenter().X + 50.0, R.GetCenter().Y);
+		const FVector2D C(R.GetCenter().X + 90.0, R.GetCenter().Y);
 		const float Radius = 4.0f + 40.0f * GetSlider(0);
 		const FLinearColor Ink2 = Tool == ETool::Eraser ? FLinearColor(1.0f, 0.6f, 0.7f, 1.0f) : StShown(Brush.Colour);
-		const float Hard = FMath::Clamp(Brush.Hardness, 0.0f, 0.98f);
-		constexpr int32 Rings = 8;
-		for (int32 K = 0; K < Rings; ++K)
+		if (Brush.Shape == EChaosImpactPenShape::Circle && FMath::IsNearlyEqual(Brush.Aspect, 1.0f, 0.01f))
 		{
-			const float T = 1.0f - K / static_cast<float>(Rings);
-			if (T <= Hard)
+			const float Hard = FMath::Clamp(Brush.Hardness, 0.0f, 0.98f);
+			constexpr int32 Rings = 8;
+			for (int32 K = 0; K < Rings; ++K)
 			{
-				break;
+				const float T = 1.0f - K / static_cast<float>(Rings);
+				if (T <= Hard)
+				{
+					break;
+				}
+				P.Disc(C, Radius * T, WithAlpha(Ink2, Brush.Opacity / Rings * 1.6f));
 			}
-			P.Disc(C, Radius * T, WithAlpha(Ink2, Brush.Opacity / Rings * 1.6f));
+			P.Disc(C, Radius * FMath::Max(Hard, 0.08f), WithAlpha(Ink2, Brush.Opacity));
 		}
-		P.Disc(C, Radius * FMath::Max(Hard, 0.08f), WithAlpha(Ink2, Brush.Opacity));
-		P.Text(Tool == ETool::Eraser ? TEXT("消しゴム") : TEXT("ペン"), static_cast<float>(R.Min.X) + 14.0f, static_cast<float>(R.Min.Y) + 40.0f, 18.0f,
+		else
+		{
+			PaintTip(P, C, FMath::Max(Radius, 14.0f), Brush.Shape, WithAlpha(Ink2, Brush.Opacity), true);
+		}
+		P.Text(Tool == ETool::Eraser ? TEXT("消しゴム") : TEXT("ペン"), static_cast<float>(R.Min.X) + 14.0f, static_cast<float>(R.Min.Y) + 34.0f, 18.0f,
 			Paper, ETextAlign::Left, TEXT("Black"));
+		// (Its shape changed here: the card opens ペンの形.)
+		const bool bCardHover = Hover == 1100;
+		StText(P, ChaosImpactHints::Text(Device, TEXT("形をかえる {kb:P}{pad:{L3}}")), static_cast<float>(R.Min.X) + 14.0f, static_cast<float>(R.Min.Y) + 64.0f,
+			14.0f, 170.0f, bCardHover ? Gold : Muted);
+		if (bCardHover)
+		{
+			StFrame(Top, StGrow(R, 1.0f), WithAlpha(Gold, Pulse), 2.0f);
+		}
 	}
 
 	// The controller's cursor (the mouse has its own).
@@ -2472,6 +2606,9 @@ int32 UChaosImpactPaintStudio::Paint(const FGeometry& Design, FSlateWindowElemen
 	Back.Box(0.0f, StBarTop, 1600.0f, 58.0f, FLinearColor(0.004f, 0.006f, 0.016f, 0.95f));
 	const TCHAR* const GuideLine = bLeaveMenu
 		? (bPadHints ? TEXT("↑↓：えらぶ　　{Confirm}：決定　　{Back}：つづける") : TEXT("クリック・↑↓ Enter：えらぶ　　Esc：つづける"))
+		: bShapePanel
+			? (bPadHints ? TEXT("{Confirm}：えらぶ　　{LB} / {RB}：形　　{DPad}←→：回転・たてよこ　　{Back}：とじる")
+				: TEXT("クリック：えらぶ　　↑↓：形　　←→：回転　　ドラッグ：回転・たてよこ　　P・Esc：とじる"))
 		: bPadHints && IsColourControl(Hover)
 			? TEXT("{Confirm}（おしたまま動かす）：色をえらぶ　　{DPad}：こまかく調整（長押しで速く）　　{LB} / {RB}：どうぐ　　{X}：もどす　　{Y}：やりなおす　　{Back}：おわる")
 		: bPadHints
@@ -2479,6 +2616,11 @@ int32 UChaosImpactPaintStudio::Paint(const FGeometry& Design, FSlateWindowElemen
 			: TEXT("左ドラッグ：描く　　右ドラッグ：回す　　中ドラッグ：ずらす　　ホイール：拡大縮小　　Ctrl+Z：もどす　　[ ]：太さ　　B E G I：どうぐ　　Esc：おわる");
 	StText(P, ChaosImpactHints::Text(Device, GuideLine), 800.0f, StBarTop + 16.0f, 17.0f, 1560.0f, Paper, ETextAlign::Center);
 
+	if (bShapePanel)
+	{
+		PaintShapePanel(Design, Elements, Layer + 5, Hover);
+		return Layer + 12;
+	}
 	// Leaving: keep, throw away, or go on drawing.
 	if (bLeaveMenu)
 	{
@@ -2510,4 +2652,457 @@ int32 UChaosImpactPaintStudio::Paint(const FGeometry& Design, FSlateWindowElemen
 		return Layer + 8;
 	}
 	return Layer + 5;
+}
+
+// ---- ペンの形 --------------------------------------------------------------------------------------------------------
+
+namespace
+{
+	const TCHAR* const StShapeNames[] = {TEXT("まる"), TEXT("しかく"), TEXT("さんかく"), TEXT("ひしがた"), TEXT("ほし"), TEXT("ハート"), TEXT("画像")};
+
+	FString StStampFolder()
+	{
+		return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Stamps"));
+	}
+
+	UTexture2D* StMakeStampTexture(const FChaosImpactStamp& Stamp, UObject* Outer)
+	{
+		if (Stamp.Width <= 0 || Stamp.Height <= 0 || Stamp.Pixels.Num() != Stamp.Width * Stamp.Height)
+		{
+			return nullptr;
+		}
+		UTexture2D* Texture = UTexture2D::CreateTransient(Stamp.Width, Stamp.Height, PF_B8G8R8A8);
+		if (!Texture)
+		{
+			return nullptr;
+		}
+		Texture->SRGB = true;
+		void* Data = Texture->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE);
+		FMemory::Memcpy(Data, Stamp.Pixels.GetData(), Stamp.Pixels.Num() * sizeof(FColor));
+		Texture->GetPlatformData()->Mips[0].BulkData.Unlock();
+		Texture->UpdateResource();
+		return Texture;
+	}
+}
+
+FBox2D UChaosImpactPaintStudio::BrushCardRect()
+{
+	return FBox2D(FVector2D(StRight, 712.0f), FVector2D(StRight + StRightWidth, 812.0f));
+}
+
+FBox2D UChaosImpactPaintStudio::ShapePanelRect()
+{
+	return FBox2D(FVector2D(420.0f, 140.0f), FVector2D(1180.0f, 808.0f));
+}
+
+FBox2D UChaosImpactPaintStudio::ShapeRect(const int32 Index)
+{
+	const FVector2D At(452.0f + Index * 102.0f, 226.0f);
+	return FBox2D(At, At + FVector2D(90.0f, 104.0f));
+}
+
+FBox2D UChaosImpactPaintStudio::ShapeSliderTrack(const int32 Index)
+{
+	const float Top = 398.0f + Index * 76.0f;
+	return FBox2D(FVector2D(470.0f, Top), FVector2D(1130.0f, Top + 14.0f));
+}
+
+FBox2D UChaosImpactPaintStudio::StampFileRect()
+{
+	return FBox2D(FVector2D(900.0f, 548.0f), FVector2D(1148.0f, 594.0f));
+}
+
+FBox2D UChaosImpactPaintStudio::StampRect(const int32 Index)
+{
+	const FVector2D At(452.0f + Index * 87.0f, 610.0f);
+	return FBox2D(At, At + FVector2D(78.0f, 78.0f));
+}
+
+FBox2D UChaosImpactPaintStudio::ShapeCloseRect()
+{
+	return FBox2D(FVector2D(690.0f, 734.0f), FVector2D(910.0f, 786.0f));
+}
+
+void UChaosImpactPaintStudio::SetShapePanel(const bool bInOpen)
+{
+	if (bShapePanel == bInOpen)
+	{
+		return;
+	}
+	Release();
+	bShapePanel = bInOpen;
+	ChaosImpactSfx::Play2D(Controller.Get(), bInOpen ? EChaosImpactSfx::UiOpen : EChaosImpactSfx::UiBack);
+}
+
+void UChaosImpactPaintStudio::SetShape(const EChaosImpactPenShape Shape)
+{
+	const bool bWasStamp = Brush.Shape == EChaosImpactPenShape::Stamp;
+	Brush.Shape = Shape;
+	if (Shape == EChaosImpactPenShape::Stamp && Brush.Stamp.IsValid() && Brush.Stamp->Height > 0)
+	{
+		// A picture keeps its own proportions.
+		Brush.Aspect = static_cast<float>(Brush.Stamp->Width) / Brush.Stamp->Height;
+	}
+	else if (bWasStamp)
+	{
+		Brush.Aspect = 1.0f;
+	}
+	if (Tool == ETool::Fill || Tool == ETool::Picker)
+	{
+		SetTool(ETool::Pen);
+	}
+	ChaosImpactSfx::Play2D(Controller.Get(), EChaosImpactSfx::UiValue);
+}
+
+void UChaosImpactPaintStudio::UseStamp(const TSharedPtr<FChaosImpactStamp>& Stamp)
+{
+	Brush.Stamp = Stamp;
+	if (Stamp.IsValid())
+	{
+		SetShape(EChaosImpactPenShape::Stamp);
+	}
+}
+
+float UChaosImpactPaintStudio::GetShapeSlider(const int32 Slider) const
+{
+	if (Slider == 0)
+	{
+		return FMath::Fmod(Brush.Angle + 360.0f, 360.0f) / 360.0f;
+	}
+	// Width to height from a quarter to four times, even in the middle (on a doubling scale).
+	return FMath::Clamp((FMath::Log2(FMath::Clamp(Brush.Aspect, 0.25f, 4.0f)) + 2.0f) / 4.0f, 0.0f, 1.0f);
+}
+
+void UChaosImpactPaintStudio::SetShapeSlider(const int32 Slider, const float Amount)
+{
+	const float A = FMath::Clamp(Amount, 0.0f, 1.0f);
+	if (Slider == 0)
+	{
+		// (Whole degrees; straight once it is close.)
+		float Angle = FMath::RoundToFloat(A * 360.0f);
+		for (const float Snap : {0.0f, 90.0f, 180.0f, 270.0f, 360.0f})
+		{
+			Angle = FMath::Abs(Angle - Snap) <= 2.0f ? Snap : Angle;
+		}
+		Brush.Angle = Angle >= 360.0f ? 0.0f : Angle;
+	}
+	else
+	{
+		const float Doubling = A * 4.0f - 2.0f;
+		Brush.Aspect = FMath::Abs(Doubling) < 0.06f ? 1.0f : FMath::Pow(2.0f, Doubling);
+	}
+}
+
+void UChaosImpactPaintStudio::LoadStamps()
+{
+	Stamps.Reset();
+	StampTextures.Reset();
+	StampBrushes.Reset();
+	TArray<FString> Files;
+	IFileManager::Get().FindFiles(Files, *FPaths::Combine(StStampFolder(), TEXT("*.png")), true, false);
+	// Newest first.
+	Files.Sort([](const FString& A, const FString& B)
+	{
+		return IFileManager::Get().GetTimeStamp(*FPaths::Combine(StStampFolder(), A)) > IFileManager::Get().GetTimeStamp(*FPaths::Combine(StStampFolder(), B));
+	});
+	for (const FString& File : Files)
+	{
+		if (Stamps.Num() >= MaxStampsShown)
+		{
+			break;
+		}
+		TSharedPtr<FChaosImpactStamp> Stamp = MakeShared<FChaosImpactStamp>();
+		if (!ChaosImpactBodyPaint::LoadStamp(FPaths::Combine(StStampFolder(), File), *Stamp))
+		{
+			continue;
+		}
+		UTexture2D* Texture = StMakeStampTexture(*Stamp, this);
+		Stamps.Add(Stamp);
+		StampTextures.Add(Texture);
+		FSlateBrush Picture;
+		Picture.SetResourceObject(Texture);
+		Picture.ImageSize = FVector2D(Stamp->Width, Stamp->Height);
+		Picture.DrawAs = ESlateBrushDrawType::Image;
+		StampBrushes.Add(Picture);
+	}
+}
+
+void UChaosImpactPaintStudio::PickStamp(const int32 Index)
+{
+	if (!Stamps.IsValidIndex(Index))
+	{
+		return;
+	}
+	StampChoice = Index;
+	UseStamp(Stamps[Index]);
+}
+
+void UChaosImpactPaintStudio::ChooseStampFile()
+{
+#if PLATFORM_WINDOWS
+	// The computer's own file window (the game waits while it is open).
+	HWND Owner = nullptr;
+	if (GEngine && GEngine->GameViewport && GEngine->GameViewport->GetWindow().IsValid() && GEngine->GameViewport->GetWindow()->GetNativeWindow().IsValid())
+	{
+		Owner = static_cast<HWND>(GEngine->GameViewport->GetWindow()->GetNativeWindow()->GetOSWindowHandle());
+	}
+	wchar_t Chosen[2048] = {};
+	OPENFILENAMEW Dialog = {};
+	Dialog.lStructSize = sizeof(Dialog);
+	Dialog.hwndOwner = Owner;
+	Dialog.lpstrFilter = L"画像 (PNG, JPEG, BMP)\0*.png;*.jpg;*.jpeg;*.bmp\0\0";
+	Dialog.lpstrFile = Chosen;
+	Dialog.nMaxFile = UE_ARRAY_COUNT(Chosen);
+	Dialog.lpstrTitle = L"スタンプにする画像をえらぶ";
+	Dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+	Release();
+	if (!GetOpenFileNameW(&Dialog))
+	{
+		return;
+	}
+	TSharedPtr<FChaosImpactStamp> Stamp = MakeShared<FChaosImpactStamp>();
+	if (!ChaosImpactBodyPaint::LoadStamp(FString(Chosen), *Stamp))
+	{
+		Notify(TEXT("この画像は読みこめませんでした"));
+		ChaosImpactSfx::Play2D(Controller.Get(), EChaosImpactSfx::UiDeny);
+		return;
+	}
+	// Kept (made small) to stamp with again next time.
+	IFileManager::Get().MakeDirectory(*StStampFolder(), true);
+	FString Name = FPaths::MakeValidFileName(Stamp->Name).Left(40);
+	Name = Name.IsEmpty() ? FString(TEXT("stamp")) : Name;
+	FString File = FPaths::Combine(StStampFolder(), Name + TEXT(".png"));
+	for (int32 Number = 2; IFileManager::Get().FileExists(*File) && Number < 1000; ++Number)
+	{
+		File = FPaths::Combine(StStampFolder(), FString::Printf(TEXT("%s_%d.png"), *Name, Number));
+	}
+	ChaosImpactBodyPaint::SaveStamp(*Stamp, File);
+	LoadStamps();
+	PickStamp(0);
+	Notify(TEXT("画像をスタンプにしました。キャラをクリックすると押せます"));
+#endif
+}
+
+void UChaosImpactPaintStudio::PaintTip(const FPainter& P, const FVector2D& Centre, const float Radius, const EChaosImpactPenShape Shape,
+	const FLinearColor& Colour, const bool bWithTurn) const
+{
+	const float Turn = bWithTurn ? FMath::DegreesToRadians(Brush.Angle) : 0.0f;
+	const float Aspect = bWithTurn ? FMath::Clamp(Brush.Aspect, 0.1f, 10.0f) : 1.0f;
+	const float HalfW = Aspect >= 1.0f ? 1.0f : Aspect;
+	const float HalfH = Aspect >= 1.0f ? 1.0f / Aspect : 1.0f;
+	if (Shape == EChaosImpactPenShape::Stamp)
+	{
+		const int32 Index = bWithTurn ? StampChoice : INDEX_NONE;
+		const FSlateBrush* Picture = StampBrushes.IsValidIndex(Index) ? &StampBrushes[Index] : nullptr;
+		if (!Picture)
+		{
+			// (No picture: a framed square with a little mountain and sun.)
+			StFrame(P, FBox2D(Centre - FVector2D(Radius * 0.8f), Centre + FVector2D(Radius * 0.8f)), Colour, 2.5f);
+			P.Line(Centre + FVector2D(-Radius * 0.6f, Radius * 0.5f), Centre + FVector2D(-Radius * 0.1f, -Radius * 0.15f), Colour, 2.5f);
+			P.Line(Centre + FVector2D(-Radius * 0.1f, -Radius * 0.15f), Centre + FVector2D(Radius * 0.6f, Radius * 0.5f), Colour, 2.5f);
+			P.Disc(Centre + FVector2D(Radius * 0.35f, -Radius * 0.4f), Radius * 0.14f, Colour);
+			return;
+		}
+		const FVector2f Size(Radius * 2.0f * HalfW, Radius * 2.0f * HalfH);
+		FSlateDrawElement::MakeBox(P.Elements, P.Layer,
+			P.Geometry.ToPaintGeometry(Size, FSlateLayoutTransform(FVector2f(Centre) - Size * 0.5f), FSlateRenderTransform(FQuat2f(Turn)), FVector2f(0.5f, 0.5f)),
+			Picture, ESlateDrawEffect::None, WithAlpha(FLinearColor::White, P.Alpha * Colour.A));
+		return;
+	}
+	const TArray<FVector2f> Outline = ChaosImpactBodyPaint::ShapeOutline(Shape);
+	const float Cos = FMath::Cos(Turn), Sin = FMath::Sin(Turn);
+	const auto ToScreen = [&](const FVector2f& Point)
+	{
+		const float X = Point.X * HalfW, Y = Point.Y * HalfH;
+		const float TX = X * Cos + Y * Sin, TY = -X * Sin + Y * Cos;
+		return Centre + FVector2D(TX, -TY) * Radius;
+	};
+	// A fan of triangles from the middle (the star and the heart are not convex).
+	for (int32 Index = 0; Index < Outline.Num(); ++Index)
+	{
+		HudPoly(P, {Centre, ToScreen(Outline[Index]), ToScreen(Outline[(Index + 1) % Outline.Num()])}, SolidFill(Colour), 1);
+	}
+}
+
+void UChaosImpactPaintStudio::PaintShapePanel(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer, const int32 Hover) const
+{
+	const float Pulse = 0.65f + 0.35f * FMath::Sin(static_cast<float>(FPlatformTime::Seconds() - OpenedAt) * 6.0f);
+	const FPainter Dim{Design, Elements, Layer};
+	const FPainter Card{Design, Elements, Layer + 1};
+	const FPainter P{Design, Elements, Layer + 2};
+	const FPainter Top{Design, Elements, Layer + 3};
+	Dim.Box(-1400.0f, 0.0f, 4400.0f, StBarTop, FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
+	const FBox2D R = ShapePanelRect();
+	StRound(Card, StGrow(R, 2.0f), 20.0f, WithAlpha(Ice, 0.45f));
+	StRound(Card, R, 18.0f, FLinearColor(0.025f, 0.05f, 0.13f, 1.0f));
+	P.Text(TEXT("ペンの形"), 452.0f, 160.0f, 30.0f, Paper, ETextAlign::Left, TEXT("BlackItalic"));
+	{
+		const float After = 452.0f + HudMeasure(TEXT("ペンの形"), 30.0f, TEXT("BlackItalic")) + 24.0f;
+		StText(P, TEXT("形・回転・たてよこを決めて描こう（消しゴムも同じ形で消せます）"), After, 174.0f, 16.0f, 1148.0f - After, Muted);
+	}
+	const FLinearColor Ink2 = Tool == ETool::Eraser ? FLinearColor(1.0f, 0.6f, 0.7f, 1.0f) : StShown(Brush.Colour);
+	// The shapes.
+	for (int32 Index = 0; Index < static_cast<int32>(EChaosImpactPenShape::Count); ++Index)
+	{
+		const FBox2D B = ShapeRect(Index);
+		const bool bOn = static_cast<int32>(Brush.Shape) == Index;
+		const bool bOver = Hover == 1200 + Index;
+		StRound(Card, B, 12.0f, bOn ? StCardOn : StCard);
+		if (bOn)
+		{
+			StFrame(Top, StGrow(B, 1.0f), Gold, 3.0f);
+		}
+		else if (bOver)
+		{
+			StFrame(Top, StGrow(B, 1.0f), WithAlpha(Gold, Pulse), 2.0f);
+		}
+		PaintTip(P, FVector2D(B.GetCenter().X, B.Min.Y + 40.0f), 24.0f, static_cast<EChaosImpactPenShape>(Index),
+			Index == static_cast<int32>(EChaosImpactPenShape::Stamp) ? Paper : Ink2, false);
+		StText(P, StShapeNames[Index], static_cast<float>(B.GetCenter().X), static_cast<float>(B.Max.Y) - 28.0f, 16.0f, 84.0f, bOn ? Gold : Paper,
+			ETextAlign::Center, TEXT("Black"));
+	}
+	// Its turn and its width to height.
+	for (int32 Slider = 0; Slider < 2; ++Slider)
+	{
+		const FBox2D Track = ShapeSliderTrack(Slider);
+		const float Amount = GetShapeSlider(Slider);
+		const bool bActive = Dragging == 1210 + Slider || Hover == 1210 + Slider;
+		P.Text(Slider == 0 ? TEXT("回転") : TEXT("たて・よこ"), static_cast<float>(Track.Min.X), static_cast<float>(Track.Min.Y) - 28.0f, 18.0f, Paper,
+			ETextAlign::Left, TEXT("Black"));
+		const FString Value = Slider == 0 ? FString::Printf(TEXT("%d°"), FMath::RoundToInt(Brush.Angle))
+			: FMath::IsNearlyEqual(Brush.Aspect, 1.0f, 0.01f) ? FString(TEXT("おなじ"))
+			: Brush.Aspect > 1.0f ? FString::Printf(TEXT("よこ長 %.1f倍"), Brush.Aspect) : FString::Printf(TEXT("たて長 %.1f倍"), 1.0f / Brush.Aspect);
+		P.Text(Value, static_cast<float>(Track.Max.X), static_cast<float>(Track.Min.Y) - 28.0f, 18.0f, bActive ? Gold : Paper, ETextAlign::Right, TEXT("Bold"));
+		StRound(Card, Track, 7.0f, StCard);
+		if (Slider == 0)
+		{
+			StRound(P, FBox2D(Track.Min, FVector2D(Track.Min.X + Track.GetSize().X * Amount, Track.Max.Y)), 7.0f, bActive ? Gold : Ice);
+		}
+		else
+		{
+			// (Even in the middle: the bar from there to the knob.)
+			const double Mid = Track.Min.X + Track.GetSize().X * 0.5;
+			const double Knob = Track.Min.X + Track.GetSize().X * Amount;
+			StRound(P, FBox2D(FVector2D(FMath::Min(Mid, Knob), Track.Min.Y), FVector2D(FMath::Max(Mid, Knob) + 1.0, Track.Max.Y)), 7.0f, bActive ? Gold : Ice);
+			P.Box(static_cast<float>(Mid) - 1.0f, static_cast<float>(Track.Min.Y) - 4.0f, 2.0f, static_cast<float>(Track.GetSize().Y) + 8.0f, WithAlpha(Paper, 0.6f));
+		}
+		const FVector2D Knob(Track.Min.X + Track.GetSize().X * Amount, Track.GetCenter().Y);
+		Top.Disc(Knob, bActive ? 12.0f : 10.0f, Paper);
+		Top.Ring(Knob, bActive ? 12.0f : 10.0f, Ink, 2.0f, 24);
+	}
+	// The pictures to stamp.
+	P.Text(TEXT("画像スタンプ"), 452.0f, 534.0f, 20.0f, Paper, ETextAlign::Left, TEXT("Black"));
+	StText(P, IsStPhone() ? TEXT("PC版で入れた画像が使えます") : TEXT("PNGの透明はそのまま。キャラをクリックした所に1回ずつ押せます"),
+		452.0f, 566.0f, 15.0f, IsStPhone() ? 680.0f : 430.0f, Muted);
+	if (!IsStPhone())
+	{
+		const FBox2D B = StampFileRect();
+		StRound(Card, B, 10.0f, Hover == 1220 ? StCardOn : StCard);
+		if (Hover == 1220)
+		{
+			StFrame(Top, StGrow(B, 1.0f), WithAlpha(Gold, Pulse), 2.0f);
+		}
+		StText(P, TEXT("画像をえらぶ…"), static_cast<float>(B.GetCenter().X), static_cast<float>(B.Min.Y) + 11.0f, 18.0f, 220.0f, Paper, ETextAlign::Center,
+			TEXT("Black"));
+	}
+	for (int32 Index = 0; Index < MaxStampsShown && !Stamps.IsEmpty(); ++Index)
+	{
+		const FBox2D B = StampRect(Index);
+		const bool bHas = StampBrushes.IsValidIndex(Index);
+		const bool bOn = bHas && StampChoice == Index && Brush.Shape == EChaosImpactPenShape::Stamp;
+		StRound(Card, B, 10.0f, bHas ? FLinearColor(0.12f, 0.14f, 0.2f, 1.0f) : FLinearColor(0.035f, 0.055f, 0.12f, 1.0f));
+		if (bHas)
+		{
+			// The picture in its tile, its proportions kept.
+			const FVector2D Size = StampBrushes[Index].ImageSize;
+			const float Fit = static_cast<float>(FMath::Min((B.GetSize().X - 10.0) / FMath::Max(Size.X, 1.0), (B.GetSize().Y - 10.0) / FMath::Max(Size.Y, 1.0)));
+			const FVector2f Shown(Size.X * Fit, Size.Y * Fit);
+			FSlateDrawElement::MakeBox(P.Elements, P.Layer, P.Geometry.ToPaintGeometry(Shown, FSlateLayoutTransform(FVector2f(B.GetCenter()) - Shown * 0.5f)),
+				&StampBrushes[Index], ESlateDrawEffect::None, FLinearColor::White);
+		}
+		if (bOn)
+		{
+			StFrame(Top, StGrow(B, 1.0f), Gold, 3.0f);
+		}
+		else if (bHas && Hover == 1230 + Index)
+		{
+			StFrame(Top, StGrow(B, 1.0f), WithAlpha(Gold, Pulse), 2.0f);
+		}
+	}
+	if (Stamps.IsEmpty())
+	{
+		StText(P, IsStPhone() ? TEXT("まだ画像がありません") : TEXT("まだ画像がありません（「画像をえらぶ…」から入れられます）"), 800.0f, 638.0f, 17.0f, 680.0f,
+			WithAlpha(Muted, 0.9f), ETextAlign::Center);
+	}
+	// とじる.
+	const FBox2D Close = ShapeCloseRect();
+	StRound(Card, Close, 12.0f, Hover == 1240 ? Ice : StCard);
+	StText(P, ChaosImpactHints::Text(ChaosImpactHints::GetDevice(Controller.Get()), TEXT("とじる")), static_cast<float>(Close.GetCenter().X),
+		static_cast<float>(Close.Min.Y) + 12.0f, 22.0f, 200.0f, Hover == 1240 ? Ink : Paper, ETextAlign::Center, TEXT("Black"));
+	if (bPadCursor)
+	{
+		const FVector2D C = Cursor;
+		Top.Line(C, C + FVector2D(0.0, 22.0), Ink, 5.0f);
+		Top.Line(C, C + FVector2D(15.0, 15.0), Ink, 5.0f);
+		Top.Line(C, C + FVector2D(0.0, 20.0), Paper, 2.5f);
+		Top.Line(C, C + FVector2D(13.0, 13.0), Paper, 2.5f);
+	}
+}
+
+// ---- スマホから ---------------------------------------------------------------------------------------------------------
+
+UTexture* UChaosImpactPaintStudio::GetViewPicture() const
+{
+	return Cast<UTexture>(PictureBrush.GetResourceObject());
+}
+
+void UChaosImpactPaintStudio::RemotePen(const int32 Phase, const FVector2D& ViewUV)
+{
+	if (!bOpen || bLeaveMenu || bShapePanel)
+	{
+		return;
+	}
+	const FBox2D View = GetViewRect();
+	const FVector2D Point = View.Min + FVector2D(FMath::Clamp(ViewUV.X, 0.0, 1.0), FMath::Clamp(ViewUV.Y, 0.0, 1.0)) * View.GetSize();
+	// (The PC's screen shows where the phone draws.)
+	Cursor = Point;
+	bPadCursor = false;
+	if (Phase == 0)
+	{
+		Release();
+		Press(Point, false);
+	}
+	else if (Phase == 1)
+	{
+		if (bPenDown)
+		{
+			PaintAlong(LastPaintPoint, Point, false);
+			LastPaintPoint = Point;
+		}
+	}
+	else if (Phase == 3)
+	{
+		if (bPenDown)
+		{
+			bPenDown = false;
+			Surface.CancelStroke();
+		}
+	}
+	else
+	{
+		Release();
+	}
+	UpdateCursorRing();
+}
+
+void UChaosImpactPaintStudio::RemoteView(const float TurnYaw, const float TurnPitch, const float ZoomBy, const FVector2D& SlideBy)
+{
+	if (!bOpen || bLeaveMenu)
+	{
+		return;
+	}
+	const float Reach = Surface.IsBuilt() ? static_cast<float>(Surface.GetBounds().GetExtent().Size()) : 120.0f;
+	// (A slide of the whole view's height moves it by about the model's own size, as the PC's middle drag does.)
+	const float PerView = Reach * 2.2f / ViewZoom;
+	SetView(ViewYaw + TurnYaw, ViewPitch + TurnPitch, ViewZoom * FMath::Max(ZoomBy, 0.01f), ViewPan + FVector2D(-SlideBy.X, SlideBy.Y) * PerView);
 }

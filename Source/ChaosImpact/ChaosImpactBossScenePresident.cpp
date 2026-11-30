@@ -6,6 +6,8 @@
 // blasting them away into stars), its leap down into the arena; after the fight the words, then the ending: the dawn, a
 // film's end roll over the hall at peace, ～Fin～, and a last little scene.
 #include "ChaosImpactBossScene.h"
+#include "ChaosImpactRecords.h"
+#include "ChaosImpactMovies.h"
 
 #include "ChaosImpact.h"
 #include "ChaosImpactBallTypes.h"
@@ -14,7 +16,9 @@
 #include "ChaosImpactFxKit.h"
 #include "ChaosImpactHints.h"
 #include "ChaosImpactPaint.h"
+#include "ChaosImpactPlayerController.h"
 #include "ChaosImpactPresidentBoss.h"
+#include "ChaosImpactSoloStages.h"
 #include "ChaosImpactSfx.h"
 #include "ChaosImpactSimaeBoss.h"
 #include "ChaosImpactSimaeBossFx.h"
@@ -70,7 +74,32 @@ namespace
 		{2, TEXT("Fireworks　FLASH BEAT")},
 		{2, TEXT("CLAP!　T.Waraya")},
 		{2, TEXT("Tanukichi Adventure　MAKOOTO")},
+		{2, TEXT("Tenseness　山口 壮")},
 		{2, TEXT("秋声に消ゆ")},
+		{2, TEXT("ころころワールド　MAKOOTO")},
+		{2, TEXT("小さな作戦　いまたく")},
+		{2, TEXT("Good Jobs　Anonyment")},
+		{2, TEXT("White ice snowing　蒲鉾さちこ")},
+		{2, TEXT("雲海　Heitaro Ashibe")},
+		{2, TEXT("Comet Highway　チョコミント")},
+		{2, TEXT("絶祭活祭　shimtone")},
+		{2, TEXT("決戦＠都市　Karasasa")},
+		{2, TEXT("ターイムアタッーク！　いまたく")},
+		{2, TEXT("ゴリラ登場　Addpico")},
+		{2, TEXT("キャンサー　おしょう")},
+		{2, TEXT("うさぎのひみつ　もっぴーさうんど")},
+		{2, TEXT("イレギュリズム　ハヤシユウ")},
+		{2, TEXT("Malice in Wonderland　稿屋 隆")},
+		{2, TEXT("フダツキ・ゴロツキ　稿屋 隆")},
+		{2, TEXT("Crystal Battle　yourai")},
+		{2, TEXT("タンク・ファイア　MAKOOTO")},
+		{2, TEXT("VSサイバーエネミー　MAKOOTO")},
+		{2, TEXT("嵐の王のテーマ　稿屋 隆")},
+		{2, TEXT("タクティカルエンカウンター　まんぼう二等兵")},
+		{2, TEXT("ステージクリア　チョコミント")},
+		{2, TEXT("少し長めのファンファーレ　秦暁")},
+		{2, TEXT("明日へのファンファーレ　のる")},
+		{2, TEXT("暁　K’z Art Storage")},
 		{2, TEXT("提供　OpenTracks")},
 		{3, TEXT("")},
 		{1, TEXT("効果音")},
@@ -114,7 +143,8 @@ namespace
 		{0, TEXT("Thank you for playing!")},
 	};
 	constexpr float CreditsFrom = 6.5f;
-	constexpr float CreditsSeconds = 40.0f;
+	// (2026-11-23: 26 more songs in the roll; longer so it goes up no faster than before. 暁 is 3:46.)
+	constexpr float CreditsSeconds = 56.0f;
 	constexpr float FinFrom = CreditsFrom + CreditsSeconds + 0.5f;
 	constexpr float GagFrom = FinFrom + 5.0f;
 	constexpr float EndingEnd = GagFrom + 6.5f;
@@ -920,6 +950,15 @@ void AChaosImpactBossScene::TickToFightPresident(const float T)
 		{
 			// (Its door's field shows again: hidden while the great doors were in the scenes.)
 			Arena->SetDoorHiddenForScene(false);
+			if (ChaosImpactMovies::IsMovieWorld(GetWorld()))
+			{
+				// ムービーモード: the film is over (no fight).
+				if (AChaosImpactPlayerController* Watcher = Hero.IsValid() ? Cast<AChaosImpactPlayerController>(Hero->GetController()) : nullptr)
+				{
+					Watcher->ReturnToMovieRoom();
+				}
+				return;
+			}
 			Arena->WakeBossAfterScene();
 		}
 		if (AChaosImpactCharacter* Player = Hero.Get())
@@ -963,6 +1002,7 @@ void AChaosImpactBossScene::TickEnding(const float Step)
 		EndingSkipHold = bHeld ? EndingSkipHold + Step : FMath::Max(EndingSkipHold - Step * 2.0f, 0.0f);
 		if (EndingSkipHold >= 1.0f && T < EndingEnd - 0.6f)
 		{
+			ChaosImpactRecords::NoteMovieSkipped(this);
 			PartTime = EndingEnd - 0.6f;
 			EndingSkipHold = 0.0f;
 			Black = 1.0f;
@@ -1104,6 +1144,47 @@ void AChaosImpactBossScene::TickEnding(const float Step)
 	if (T >= EndingEnd - 0.6f)
 	{
 		Black = Ease(Span(T, EndingEnd - 0.6f, EndingEnd));
+	}
+	if (T >= EndingEnd && !bEndingToTitle)
+	{
+		// (2026-11-22) Over: in the dark, the game saved as cleared, back to solo mode's title (where the first clear
+		// announces what it opens: 元ドッチ・ボール大統領, then カオス).
+		AChaosImpactPlayerController* Solo = Player ? Cast<AChaosImpactPlayerController>(Player->GetController()) : nullptr;
+		if (Solo && ChaosImpactMovies::IsMovieWorld(GetWorld()))
+		{
+			// ムービーモード: nothing saved; back to the list.
+			bEndingToTitle = true;
+			Black = 1.0f;
+			Solo->ReturnToMovieRoom();
+			return;
+		}
+		if (Solo && Solo->IsSoloMode() && GetWorld() && GetWorld()->URL.HasOption(TEXT("CIStage")))
+		{
+			bEndingToTitle = true;
+			Black = 1.0f;
+			UChaosImpactSoloProgress* Progress = UChaosImpactSoloProgress::Load();
+			const bool bAgain = Progress->IsCleared(ChaosImpactSolo::StageCount);
+			Progress->MarkCleared(ChaosImpactSolo::StageCount);
+			Progress->LastNode = ChaosImpactSolo::StageCount;
+			Progress->Save();
+			ChaosImpactSolo::SetUnlockNotice(ChaosImpactSolo::MarkGameCleared());
+			if (bAgain)
+			{
+				// Seen again on a file that has cleared it already: straight back to the world map.
+				ChaosImpactSolo::SetUnlockNotice(false);
+				UE_LOG(LogChaosImpact, Log, TEXT("Ending over (cleared before): back to the world map"));
+				Solo->OpenSoloWorldMap(ChaosImpactSolo::WorldCount, ChaosImpactSolo::StageCount, false);
+				return;
+			}
+			UE_LOG(LogChaosImpact, Log, TEXT("Ending over: solo mode cleared, back to its title"));
+			Solo->OpenSoloTitle(false);
+			return;
+		}
+	}
+	if (bEndingToTitle)
+	{
+		Black = 1.0f;
+		return;
 	}
 	if (T >= EndingEnd)
 	{

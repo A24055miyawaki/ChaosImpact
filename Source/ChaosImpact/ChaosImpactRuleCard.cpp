@@ -2,6 +2,7 @@
 #include "ChaosImpactMatchTypes.h"
 #include "ChaosImpactPaint.h"
 #include "ChaosImpactParty.h"
+#include "ChaosImpactPartyTag.h"
 
 /** The rules page's emblem for a kind of match (everyone for themselves, teams, 1 v 1, battle royale, tournament). */
 void ChaosImpactRuleCard::PaintEmblem(const ChaosImpactPaint::FPainter& Icon, const FChaosImpactMatchRules& Rules, const FVector2D& At, const float Unit,
@@ -24,7 +25,58 @@ void ChaosImpactRuleCard::PaintEmblem(const ChaosImpactPaint::FPainter& Icon, co
 		ChaosImpactParty::PaintCrown(Faded, At + FVector2D(0.0f, FMath::Sin(Time * 2.2f) * Unit * 0.05f), Unit * 0.95f, Time);
 		return;
 	}
-	if (Rules.bTournament)
+	if (Rules.IsZombieDodge())
+	{
+		// A zombie's face with two humans backing away from it.
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const float Sign = Side == 0 ? -1.0f : 1.0f;
+			const float Away = Unit * (0.82f + 0.06f * FMath::Sin(Time * 3.0f + Side));
+			Faded.Disc(At + FVector2D(Sign * Away, Unit * 0.42f), Unit * 0.17f, WithAlpha(Mark, 0.8f));
+			Faded.Disc(At + FVector2D(Sign * Away, Unit * 0.1f), Unit * 0.11f, WithAlpha(Mark, 0.8f));
+		}
+		ChaosImpactPartyTag::PaintZombie(Faded, At + FVector2D(0.0f, FMath::Sin(Time * 1.8f) * Unit * 0.05f), Unit * 0.55f, Time);
+		return;
+	}
+	if (Rules.IsBombDodge())
+	{
+		// The bomb, its fuse burning down and starting again.
+		ChaosImpactPartyTag::PaintBomb(Faded, At + FVector2D(0.0f, FMath::Sin(Time * 2.4f) * Unit * 0.04f), Unit * 0.8f, Time,
+			1.0f - FMath::Fmod(Time * 0.15f, 1.0f));
+		return;
+	}
+	if (Rules.bTournament && Rules.Tournament.bLeague)
+	{
+		// リーグ戦: a table of results, a row lighting up after another, the top one gold.
+		const float Cell = Unit * 0.42f;
+		const float X0 = At.X - Cell * 2.0f;
+		const float Y0 = At.Y - Cell * 2.0f;
+		const int32 Lit = static_cast<int32>(Time * 1.5f) % 5;
+		for (int32 Row = 0; Row < 4; ++Row)
+		{
+			for (int32 Column = 0; Column < 4; ++Column)
+			{
+				const FVector2D Centre(X0 + (Column + 0.5f) * Cell, Y0 + (Row + 0.5f) * Cell);
+				if (Row == Column)
+				{
+					Icon.Line(Centre - FVector2D(Cell * 0.3f, Cell * 0.3f), Centre + FVector2D(Cell * 0.3f, Cell * 0.3f), WithAlpha(Mark, Mark.A * 0.5f), 3.0f);
+					continue;
+				}
+				const bool bWin = (Row + Column * 3) % 2 == 0;
+				const FLinearColor Dot = Row == 0 ? Gold : Row == Lit ? FMath::Lerp(Mark, Paper, 0.5f) : Mark;
+				if (bWin)
+				{
+					Icon.Disc(Centre, Cell * 0.26f, Dot);
+				}
+				else
+				{
+					Icon.Ring(Centre, Cell * 0.24f, Dot, 2.5f);
+				}
+			}
+		}
+		Icon.Outline(X0 - 3.0f, Y0 - 3.0f, Cell * 4.0f + 6.0f, Cell * 4.0f + 6.0f, Mark, 2.0f);
+	}
+	else if (Rules.bTournament)
 	{
 		const float L = At.X - Unit * 0.9f;
 		const float M = At.X - Unit * 0.2f;
@@ -105,11 +157,31 @@ TArray<FString> ChaosImpactRuleCard::GetPoints(const FChaosImpactMatchRules& Rul
 		Points.Add(TEXT("持っている間は足が少し遅い・当てられると落とす"));
 		Points.Add(FString::Printf(TEXT("%d分で時間切れ・残りカウントが少ない人の勝ち"), Rules.Minutes));
 	}
+	else if (Rules.IsZombieDodge())
+	{
+		Points.Add(TEXT("人間 対 ゾンビ・最初のゾンビは試合開始で決定・体力が0になるとゾンビになる"));
+		Points.Add(TEXT("人間が当てるとゾンビは少しの間動けない・ゾンビはボールが尽きない"));
+		Points.Add(FString::Printf(TEXT("%d分後に1人でも人間が残れば人間の勝ち・全員ゾンビになればゾンビの勝ち"), Rules.Minutes));
+	}
+	else if (Rules.IsBombDodge())
+	{
+		Points.Add(TEXT("ボールは爆弾だけ・持っている人は爆弾を投げて当てると押しつけられる"));
+		Points.Add(TEXT("外れた爆弾のまわりの円に入ると押しつけられる・持ったまま爆発したら脱落"));
+		Points.Add(FString::Printf(TEXT("爆発まで%s・時間切れなし・最後の1人になるまで"), *ChaosImpactMatch::DescribeBombFuse(Rules.BombFuse)));
+	}
 	else if (Rules.bCrashBall)
 	{
 		Points.Add(TEXT("巨大球にボールを当てて、相手のゴールへ押しこむ"));
 		Points.Add(TEXT("ゴールに入れたら勝ち・時間切れは押しこんだ深さで判定"));
 		Points.Add(FString::Printf(TEXT("%d分・2チーム・倒されると少し長く復活待ち"), Rules.Minutes));
+	}
+	else if (Rules.bTournament && Rules.Tournament.bLeague)
+	{
+		Points.Add(Rules.Tournament.Mode == EChaosImpactTournamentMode::Simultaneous ? TEXT("同じ節の試合を全部いっしょに・CPU同士は裏で決着")
+			: TEXT("1試合ずつ順番に・CPU同士は観るかとばすか選べる"));
+		Points.Add(FString::Printf(TEXT("全員と1回ずつ対戦（1対1・%d本先取）・最大%d人"), ChaosImpactMatch::DuelRoundsToWin,
+			ChaosImpactTournament::LeagueMaxEntrants));
+		Points.Add(TEXT("順位は勝ち数→ラウンドの得失差→取ったラウンド数→直接対決"));
 	}
 	else if (Rules.bTournament)
 	{
@@ -127,9 +199,11 @@ TArray<FString> ChaosImpactRuleCard::GetPoints(const FChaosImpactMatchRules& Rul
 	}
 	else if (Rules.bBattleRoyale)
 	{
-		Points.Add(Rules.IsTeamBattle() ? TEXT("最後まで生き残ったチームの勝ち") : TEXT("最後の1人になれば勝利"));
-		Points.Add(Rules.IsTeamBattle() ? TEXT("時間切れは生存人数 → 残りHP合計で判定") : TEXT("時間切れは残りHPで判定"));
-		Points.Add(TEXT("同率首位だけでサドンデス・復活なし"));
+		Points.Add(FString::Printf(TEXT("%s・体力%d・復活なし"), Rules.IsTeamBattle() ? TEXT("最後まで生き残ったチームの勝ち") : TEXT("最後の1人になれば勝利"),
+			FMath::RoundToInt(ChaosImpactMatch::RoyaleHealth)));
+		Points.Add(TEXT("エリアがだんだん狭まる・外にいると体力が減る"));
+		Points.Add(FString::Printf(TEXT("%d分・%s"), ChaosImpactMatch::RoyaleMinutes,
+			Rules.IsTeamBattle() ? TEXT("時間切れは生存人数 → 残りHP合計で判定") : TEXT("時間切れは残りHPで判定")));
 	}
 	else if (Rules.IsTeamBattle())
 	{
@@ -148,8 +222,9 @@ TArray<FString> ChaosImpactRuleCard::GetPoints(const FChaosImpactMatchRules& Rul
 
 FString ChaosImpactRuleCard::GetEnglish(const FChaosImpactMatchRules& Rules)
 {
-	return Rules.IsRubyRush() ? TEXT("RUBY RUSH") : Rules.IsCrownKeep() ? TEXT("CROWN KEEP") : Rules.bCrashBall ? TEXT("CRASH BALL")
-		: Rules.bTournament ? TEXT("TOURNAMENT") : Rules.bDuel ? TEXT("DUEL") : Rules.bBattleRoyale ? TEXT("BATTLE ROYALE")
+	return Rules.IsRubyRush() ? TEXT("RUBY RUSH") : Rules.IsCrownKeep() ? TEXT("CROWN KEEP") : Rules.IsZombieDodge() ? TEXT("ZOMBIE DODGE")
+		: Rules.IsBombDodge() ? TEXT("BOMB DODGE") : Rules.bCrashBall ? TEXT("CRASH BALL")
+		: Rules.bTournament ? (Rules.Tournament.bLeague ? TEXT("LEAGUE") : TEXT("TOURNAMENT")) : Rules.bDuel ? TEXT("DUEL") : Rules.bBattleRoyale ? TEXT("BATTLE ROYALE")
 		: Rules.IsTeamBattle() ? TEXT("TEAM BATTLE") : TEXT("FREE FOR ALL");
 }
 

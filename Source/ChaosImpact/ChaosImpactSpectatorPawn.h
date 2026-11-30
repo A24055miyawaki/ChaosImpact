@@ -70,6 +70,11 @@ private:
 	TObjectPtr<UChaosImpactChargeWidget> Hud;
 
 	TWeakObjectPtr<AChaosImpactCharacter> Followed;
+	/** 観戦: the one whose HP and balls the HUD was last given (UpdateWatchedHud), and what it was given. */
+	TWeakObjectPtr<AChaosImpactCharacter> HudWatched;
+	int32 HudBalls = -1;
+	uint16 HudBallTypes = 0;
+	void UpdateWatchedHud();
 	FVector FlyVelocity = FVector::ZeroVector;
 	bool bHudHidden = false;
 	bool bRoyaleAutoFollow = false;

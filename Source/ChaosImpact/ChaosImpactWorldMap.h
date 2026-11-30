@@ -22,8 +22,10 @@ class UTexture2D;
  * lines between the stages; standing on a stage's pedestal and pressing the confirm button plays it.
  *
  * At first fog covers the whole board but the first stage. Each stage cleared clears the fog off the stages it opens,
- * with the camera going over to watch (once). Map 1 is the world the United States of Dett Ball has occupied (stages
- * 1-15, the temple's gate at the far end leads on); map 2 is the United States itself, dark all over (16-30).
+ * with the camera going over to watch (once). Since 2026-11-22 every world has a map of its own (six, each its own land:
+ * the harbour town, the frosted forest, the islands in the sky, the ice state, the fire state, the capital). The road runs
+ * off one map's edge and onto the next (running onto its end: a loading screen, then the player runs in on the next map);
+ * between worlds 3 and 4 the sky gate is gone through (a flash of white), as before.
  *
  * Everything (the board, the regions' miniatures, the paths, the pedestals, the fog) is built by this actor from the
  * layout in its .cpp, so a level only needs this actor (Map Index), its lights and a player start.
@@ -40,9 +42,31 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 
-	/** 1: 占領された世界 (stages 1-15), 2: デットボール合衆国 (16-30). */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Chaos Impact|World Map", meta=(ClampMin="1", ClampMax="2"))
+	/** Its world (1-6; worlds 1-3 are 占領された世界, 4-6 デットボール合衆国, dark all over). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Chaos Impact|World Map", meta=(ClampMin="1", ClampMax="6"))
 	int32 MapIndex = 1;
+	bool IsDark() const { return MapIndex >= 4; }
+
+	/** Each world's colours (its land, its roads, its fog, what lies below it). */
+	struct FTheme
+	{
+		FLinearColor BoardTop;
+		FLinearColor BoardSide;
+		FLinearColor RoadEdge;
+		FLinearColor RoadDash;
+		float DashGlow = 3.0f;
+		FLinearColor Stone;
+		FLinearColor TopOpen;
+		FLinearColor FogColor;
+		FLinearColor FogShade;
+		FLinearColor BelowHollow;
+		FLinearColor BelowCrest;
+		float BelowIntensity = 1.2f;
+		FLinearColor Dust;
+		FLinearColor Ring;
+		float BoardRadius = 1800.0f;
+	};
+	const FTheme& GetTheme() const;
 
 	/** The world map in the current world, if any. */
 	static AChaosImpactWorldMap* Find(const UObject* WorldContext);
@@ -55,6 +79,8 @@ public:
 	bool IsReadyForInput() const { return bInputReleasedSinceArrival; }
 	/** How far the focused node's card has slid in (0-1). */
 	float GetCardAlpha() const { return CardAlpha; }
+	/** Running in along the road from the last map (or off along it to the next). */
+	bool IsOnRoad() const { return bArriving || bEnterRoad; }
 	/** The fog is being cleared off newly opened stages (the player waits). */
 	bool IsRevealing() const { return RevealStep != ERevealStep::None; }
 	/** The whole map seen from above (M, the mouse wheel or the pad's Y): 0 walking - 1 overview. */
@@ -84,6 +110,21 @@ public:
 	FVector ClampToPaths(const FVector& Location) const;
 	/** Plays the focused stage (or goes through the focused gate). Returns false when it cannot. */
 	bool ConfirmFocused();
+
+	// ---- The journey (ChaosImpactWorldMapTravel.cpp): running stage to stage, the way into a stage, the worlds' banners.
+	bool IsDashing() const { return bDashing; }
+	/** Picking a stage: 0 before, rising to 1 as the circle shuts on the player (the level then loads). */
+	float GetIris() const;
+	/** White over everything: going through the gate, and coming out of it on the other map. */
+	float GetWhite() const;
+	FVector GetPlayerLocation() const;
+	/** A world's banner across the screen: its world, how long it has shown (< 0: none now), and whether it is WORLD CLEAR. */
+	int32 GetBannerWorld() const { return BannerWorld; }
+	float GetBannerAge() const;
+	bool IsBannerClear() const { return bBannerClear; }
+	/** Tests: run to the stage that way (as a push of the stick on a stage would). */
+	int32 PickDashTarget(const FVector& Direction) const;
+	void BeginDash(int32 Target);
 	/** Development (not in shipping builds): the focused stage counts as cleared (the C key on the map). */
 	bool DevClearFocused();
 	/** The focused stage counted as cleared (what it opens comes out of the fog as after a real clear). */
@@ -94,6 +135,43 @@ public:
 	void WarpToNode(int32 Id);
 	/** Re-reads the progress (a development unlock or reset) and shows it at once. */
 	void RefreshFromProgress();
+
+	// ---- コースセレクト (2026-11-22, ChaosImpactWorldMapCourse.cpp): a menu over the map to pick any open stage of any world
+	// reached, and go straight there (on this map a warp, another world's map through its loading screen).
+	bool IsCourseSelect() const { return bCourse; }
+	int32 GetCourseWorld() const { return CourseWorld; }
+	int32 GetCourseIndex() const { return CourseIndex; }
+	/** The stage picked (its world's first + the index). */
+	int32 GetCourseStage() const { return (CourseWorld - 1) * 5 + 1 + CourseIndex; }
+	/** Seconds since it opened, and since the world last changed (and which way: -1 back, 1 on). */
+	float GetCourseAge() const;
+	float GetCourseWorldAge() const;
+	int32 GetCourseWorldDirection() const { return CourseWorldDirection; }
+	/** A world any of whose stages is open; a stage that can be gone to (open or cleared). */
+	bool IsCourseWorldOpen(int32 World) const;
+	bool IsCourseStageOpen(int32 Stage) const;
+	/** The stage the player was last on in that world (the map's "you are here"), 0 if none. */
+	int32 GetCourseHere(int32 World) const;
+	bool OpenCourseSelect();
+	void CloseCourseSelect();
+	void StepCourse(int32 Delta);
+	void StepCourseWorld(int32 Delta);
+	void PickCourse(int32 Index);
+	/** Goes to the picked stage (false: it cannot be gone to). */
+	bool ConfirmCourse();
+
+	// ---- (2026-11-22) The file's difficulty, picked from cards over the map (the pause menu's 難易度).
+	bool IsDifficultyPick() const { return bDifficultyPick; }
+	int32 GetDifficultyPick() const { return DifficultyPick; }
+	bool IsDifficultyExtremeOpen() const { return bDifficultyExtremeOpen; }
+	/** (2026-11-26) A カオス file stays カオス (the others cannot be chosen on it). */
+	bool IsDifficultyFixed() const { return bDifficultyFixed; }
+	float GetDifficultyPickAge() const;
+	void OpenDifficultyPick();
+	void CloseDifficultyPick();
+	void PickDifficulty(int32 Mode);
+	/** The picked one made the file's (saved at once, in the map's own progress too). */
+	void ConfirmDifficulty();
 
 	/** Half the width of a path the player can walk (from its centre line). */
 	static constexpr float PathHalfWidth = 95.0f;
@@ -139,8 +217,31 @@ private:
 	void BuildPaths();
 	void BuildNodes();
 	void BuildFog();
-	void BuildScenery1();
-	void BuildScenery2();
+	/** Each world's land and what stands on it (ChaosImpactWorldMapWorlds.cpp). */
+	void BuildScenery();
+	void BuildWorld1();
+	void BuildWorld2();
+	void BuildWorld3();
+	void BuildWorld4();
+	void BuildWorld5();
+	void BuildWorld6();
+	/** A road's end: the arch at the board's edge, and the bridge going on off it into the distance. */
+	void BuildRoadEnd(const FNode& Node);
+	/** While the scenery is placed: anything put on a road or a pedestal is written to the log (to be moved). */
+	bool bCheckScenery = false;
+	int32 SceneryOverlaps = 0;
+	/** Clear of every road and pedestal by Margin. */
+	bool IsClearOfPaths(const FVector2D& P, float Margin) const;
+	FVector2D NodeAt(int32 Id) const;
+	/** The nearest spot to Want clear of the roads and pedestals by Margin. */
+	FVector2D FindClearSpot(const FVector2D& Want, float Margin) const;
+	/** The stage (not a road's end) nearest P. */
+	int32 NearestStage(const FVector2D& P, float& OutDistance) const;
+	/** A road's end: the way on, out over the edge. */
+	FVector2D GetRoadOutward(int32 Id) const;
+	/** A strip along a polyline (an extra road, a river of lava, a rail), lit or glowing. */
+	UProceduralMeshComponent* AddStrip(const TArray<FVector>& Points, float Width, float Top, float Thick, const FLinearColor& Color,
+		int32 Node, bool bGlow = false, float Glow = 3.0f, bool bCollide = false);
 	/** Smooth curve from one node to another, bending sideways by Bend (cm) in the middle. */
 	TArray<FVector> CurveBetween(const FVector2D& A, const FVector2D& B, float Bend) const;
 
@@ -181,7 +282,36 @@ private:
 	void UpdateFocus(AChaosImpactCharacter* Player, float DeltaSeconds);
 	void UpdateInput(AChaosImpactCharacter* Player);
 	void UpdateAutoWalk(AChaosImpactCharacter* Player);
+	void UpdateTravel(AChaosImpactCharacter* Player, float DeltaSeconds);
+	/** The route along the open paths to a stage (BeginDash runs it). */
+	void RouteTo(int32 Id);
+	void BeginEnter(int32 Node, bool bGate);
+	/** Onto a road's end: on along the road off the board, the screen shutting, then the next map (UpdateEnter). */
+	void BeginRoadLeave(int32 Node);
+	/** Come onto this map by the road: in along it from off the board to its end, then on to the first stage. */
+	void UpdateArrival(AChaosImpactCharacter* Player, float DeltaSeconds);
+	void UpdateEnter();
+	float GetEnterTime() const;
+	void ShowWorldBanner(int32 WorldNumber, bool bClear, bool bFanfare = true);
+	void NoteWorldEntered(int32 Node);
 	void UpdateCamera(AChaosImpactCharacter* Player, float DeltaSeconds);
+	void UpdateCourseInput(class AChaosImpactPlayerController* PC);
+	void UpdateDifficultyInput(class AChaosImpactPlayerController* PC);
+	bool bDifficultyPick = false;
+	bool bDifficultyExtremeOpen = false;
+	bool bDifficultyFixed = false;
+	int32 DifficultyPick = 1;
+	double DifficultyPickAt = -1.0;
+	bool bCourse = false;
+	int32 CourseWorld = 1;
+	int32 CourseIndex = 0;
+	int32 CourseWorldDirection = 0;
+	double CourseOpenedAt = -1.0;
+	double CourseWorldAt = -1.0;
+	double CourseRepeatAt = 0.0;
+	int32 CourseStickHeld = 0;
+	/** Where the mouse was (a move over a card picks it; not where it happened to rest when the menu opened). */
+	FVector2D CourseMouse = FVector2D(-10.0, -10.0);
 	void UpdateReveal(float DeltaSeconds);
 	void UpdateNodeLook(float DeltaSeconds);
 	/** Applies the progress to every node and path (Animate: newly opened ones start in the fog). */
@@ -276,6 +406,29 @@ private:
 
 	/** A click's route along the paths. */
 	TArray<FVector> AutoRoute;
+	bool bDashing = false;
+	int32 DashTarget = 0;
+	double DashArrivedAt = -1.0;
+	double LastDustAt = 0.0;
+	double EnterStartedAt = -1.0;
+	int32 EnterNode = 0;
+	bool bEnterGate = false;
+	/** Off along the road (the way it goes), or in along it (from where, to which end; then the stage to run on to). */
+	bool bEnterRoad = false;
+	FVector LeaveDirection = FVector::ForwardVector;
+	bool bArriving = false;
+	bool bArrivalStarted = false;
+	int32 ArriveNode = 0;
+	int32 AutoDashNode = 0;
+	double ArriveStartedAt = -1.0;
+	bool bEnterOpened = false;
+	double ArriveWhiteAt = -1.0;
+	int32 BannerWorld = 0;
+	double BannerAt = -1.0;
+	bool bBannerClear = false;
+	int32 LastWorld = 0;
+	float SavedAcceleration = -1.0f;
+	float SavedBraking = 0.0f;
 	int32 AutoIndex = 0;
 	/** How long the current route has been walked (its start eases in). */
 	float AutoWalkTime = 0.0f;

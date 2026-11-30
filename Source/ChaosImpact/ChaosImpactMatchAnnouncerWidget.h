@@ -63,6 +63,9 @@ public:
 	/** A side's colour on the duel's scoreboard. */
 	static FLinearColor GetDuelSideColor(int32 Side);
 private:
+	/** ゾンビドッジ: either side of the clock, the humans left and the zombies (this player's own side lit). */
+	void PaintZombiePanel(const FGeometry& TopCenter, FSlateWindowElementList& OutDrawElements, int32 BaseLayer,
+		const AChaosImpactGameState& Match, double ServerNow, float Time) const;
 	void PaintCrownPanel(const FGeometry& TopCenter, FSlateWindowElementList& OutDrawElements, int32 BaseLayer,
 		const AChaosImpactGameState& Match, double ServerNow, float Time) const;
 	void PaintCrashScoreboard(const FGeometry& TopCenter, FSlateWindowElementList& OutDrawElements, int32 BaseLayer,

@@ -1,4 +1,5 @@
 #include "ChaosImpactParty.h"
+#include "ChaosImpactPartyTag.h"
 #include "ChaosImpact.h"
 #include "ChaosImpactBall.h"
 #include "ChaosImpactBallFormComponent.h"
@@ -200,7 +201,8 @@ namespace
 
 FLinearColor ChaosImpactParty::GetRuleColor(const FChaosImpactMatchRules& Rules)
 {
-	return Rules.IsCrownKeep() ? CrownColor : RubyColor;
+	return Rules.IsCrownKeep() ? CrownColor : Rules.IsZombieDodge() ? ChaosImpactPartyTag::ZombieColor
+		: Rules.IsBombDodge() ? ChaosImpactPartyTag::BombColor : RubyColor;
 }
 
 float ChaosImpactParty::GetSpeedScale(const AChaosImpactCharacter* Character)

@@ -333,6 +333,28 @@ int32 SChaosImpactVersusCard::OnPaint(const FPaintArgs& Args, const FGeometry& A
 			Unknown.Text(TEXT("?"), PortraitWidth * 0.5f, PortraitHeight * 0.5f - PortraitHeight * 0.42f, PortraitHeight * 0.6f,
 				WithAlpha(Entrant.Color, 0.8f), ETextAlign::Center, TEXT("BlackItalic"));
 		}
+		if (Entrant.PaintLoading.IsValid() && *Entrant.PaintLoading)
+		{
+			// Their ペイント still coming: the picture dimmed under a turning ring of dots, and a word at its foot (only here;
+			// the rest of the card goes on). It shows painted the moment it arrives.
+			const FPainter Loading{Window, OutDrawElements, LayerId + 6};
+			Loading.Box(0.0f, 0.0f, PortraitWidth, PortraitHeight, FLinearColor(0.0f, 0.0f, 0.02f, 0.5f));
+			const FVector2D Middle(PortraitWidth * 0.5f, PortraitHeight * 0.44f);
+			const float Ring = FMath::Min(PortraitWidth, PortraitHeight) * 0.16f;
+			const float Spin = static_cast<float>(FMath::Fmod(FPlatformTime::Seconds() * 1.6, 1.0));
+			constexpr int32 Dots = 8;
+			for (int32 Dot = 0; Dot < Dots; ++Dot)
+			{
+				const float Angle = UE_TWO_PI * Dot / Dots - UE_HALF_PI;
+				const float Age = FMath::Frac(Spin - Dot / static_cast<float>(Dots));
+				Loading.Disc(Middle + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Ring, FMath::Max(2.0f, Ring * 0.2f),
+					WithAlpha(Paper, 0.25f + 0.75f * (1.0f - Age)));
+			}
+			const float WordSize = FitSize(TEXT("読み込み中"), TEXT("Bold"), FMath::Min(PortraitHeight * 0.1f, 16.0f), PortraitWidth - 10.0f);
+			Loading.Box(0.0f, PortraitHeight - WordSize * 1.9f - 3.0f, PortraitWidth, WordSize * 1.9f, FLinearColor(0.0f, 0.0f, 0.02f, 0.7f));
+			Loading.Text(TEXT("読み込み中"), PortraitWidth * 0.5f, PortraitHeight - WordSize * 1.65f - 3.0f, WordSize, Paper, ETextAlign::Center,
+				TEXT("Bold"));
+		}
 		Frame.Box(0.0f, PortraitHeight - 3.0f, PortraitWidth, 3.0f, WithAlpha(Entrant.Color, 0.8f));
 		const float TextLeft = bLeft ? PortraitLeft + PortraitWidth + 18.0f : 24.0f;
 		const float TextRoom = bLeft ? CardWidth - TextLeft - 18.0f : PortraitLeft - TextLeft - 14.0f;

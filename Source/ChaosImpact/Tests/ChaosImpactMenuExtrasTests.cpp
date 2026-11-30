@@ -80,7 +80,7 @@ namespace
 				NextAt = Now + 0.8;
 				return false;
 			case 5:
-				Test->TestEqual(TEXT("Closed with back: left on 訓練場"), Menu->GetSelectedIndex(), 6);
+				Test->TestEqual(TEXT("Closed with back: left on 練習"), Menu->GetSelectedIndex(), 2);
 				Shot(TEXT("invite_closed.png"));
 				PC->OpenMatchRules(EChaosImpactScreen::VSSelect);
 				Stage = 6;

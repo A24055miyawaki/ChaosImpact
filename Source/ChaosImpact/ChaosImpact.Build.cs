@@ -7,6 +7,11 @@ public class ChaosImpact : ModuleRules
 	public ChaosImpact(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		// (2026-11-30) Every .cpp compiled on its own, never glued together with others ("unity" files): many files keep
+		// same-named helpers in their own anonymous namespaces (EaseOut, Clamp01, Folder...), which clash when the build
+		// happens to glue those files together, and which files get glued differs from machine to machine (files changed in
+		// git are left out of the glue). Off, every machine builds the same way.
+		bUseUnity = false;
 
 		if (Target.Platform == UnrealTargetPlatform.Android)
 		{
@@ -48,6 +53,7 @@ public class ChaosImpact : ModuleRules
 			"Sockets",
 			"WebSockets",
 			"Json",
+			"JsonUtilities",
 			"MoviePlayer",
 			"MediaAssets",
 			// ペイント: the pictures kept as PNG.

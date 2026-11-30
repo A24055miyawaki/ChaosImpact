@@ -135,32 +135,11 @@ mottle = fbm(S, S, 6, 71)
 glass *= (0.75 + 0.5 * mottle)[..., None]
 save("T_Hall_Rose", glass)
 
-# 5. The banner: the United States of Dett Ball's flag, balls for stars (navy canton, red and white stripes, gold fringe).
-W, H = 512, 1024
-im = Image.new("RGB", (W, H), (240, 238, 232))
-d = ImageDraw.Draw(im)
-body = int(H * 0.9)
-stripes = 9
-for i in range(stripes):
-    if i % 2 == 0:
-        d.rectangle((0, int(body * i / stripes), W, int(body * (i + 1) / stripes)), fill=(178, 22, 40))
-d.rectangle((0, 0, W, int(body * 0.42)), fill=(22, 34, 92))
-for row in range(4):
-    for col in range(3):
-        bx = W * (0.2 + 0.3 * col) + (W * 0.15 if row % 2 else 0)
-        by = body * (0.06 + 0.1 * row)
-        r = W * 0.06
-        if bx + r > W * 0.97:
-            continue
-        d.ellipse((bx - r, by - r, bx + r, by + r), fill=(245, 245, 250))
-        # (A ball's seam: one soft curve across it, never read as a letter.)
-        d.arc((bx - r * 1.6, by - r * 1.3, bx + r * 0.6, by + r * 1.3), -38, 38, fill=(196, 200, 214), width=4)
-# the fringe: a scalloped gold edge with tassels
-d.rectangle((0, body, W, body + 18), fill=(200, 155, 60))
-for i in range(16):
-    x0 = W * i / 16
-    d.polygon([(x0, body + 18), (x0 + W / 16, body + 18), (x0 + W / 32, H - 6)], fill=(190, 145, 50))
-banner = np.asarray(im, dtype=np.float64) / 255.0
+# 5. The banner: デットボール合衆国の国旗 (2026-11-30, the user: the old stars-and-stripes look was far too American): the
+# original design drawn by dettball_flag.py (also the opening's waving flag), with the cloth's folds.
+import dettball_flag  # noqa: E402
+banner = dettball_flag.banner()
+H, W = banner.shape[:2]
 cloth = fbm(H, W, 5, 81)
 y, x = np.mgrid[0:H, 0:W]
 folds = 0.88 + 0.12 * np.sin(x / W * math.pi * 6 + cloth * 2)

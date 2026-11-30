@@ -44,7 +44,7 @@ public:
 	/**
 	 * ラスボス (2026-11-19): the President's scenes in the White Ball House's great hall: the arrival (the doors, the lined
 	 * soldiers, the lights going out, the six balls lit, its name), the words before the fight (the soldiers' rush and the
-	 * hero's special ball), and after it the words, then the ending (a film's end roll) and its last little scene.
+	 * hero's special ball), and after it the words, then the ending (a film's end roll and ～Fin～).
 	 */
 	static AChaosImpactBossScene* BeginPresident(AChaosImpactSoloRoom* Room, AChaosImpactCharacter* Hero, AChaosImpactPresidentBoss* Boss, bool bArrival);
 	/** The ending is playing (the music keeps quiet for it). */

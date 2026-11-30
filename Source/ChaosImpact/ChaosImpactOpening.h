@@ -180,6 +180,14 @@ private:
 	UStaticMeshComponent* Spot = nullptr;
 	FName PresHand;
 	FName PresHead;
+	/** Its neck (its face is the elephant head above it: the model has no head bone) and its right upper palm (in the hand
+	 * bone's frame), found from the model. */
+	FName PresNeck;
+	FVector PresPalm = FVector::ZeroVector;
+	bool bPresPalm = false;
+	/** Where the hero's hand let the ball go (its last held place before the throw): the flight starts there. */
+	FVector ThrowFrom = FVector::ZeroVector;
+	bool bThrowFrom = false;
 	float PresScale = 1.0f;
 	float StoryTime = -1.0f;
 	bool bHallForTitle = true;

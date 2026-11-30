@@ -89,23 +89,23 @@ void AChaosImpactSoloRings::BuildShrine()
 	UMaterialInstanceDynamic* Stone = Paint(this, MatGloss, FLinearColor(0.82f, 0.78f, 0.7f));
 	UMaterialInstanceDynamic* StoneDark = Paint(this, MatSteel, FLinearColor(0.32f, 0.3f, 0.28f));
 	UMaterialInstanceDynamic* Red = Paint(this, MatGloss, FLinearColor(0.78f, 0.1f, 0.05f));
-	UMaterialInstanceDynamic* Gold = Paint(this, MatGloss, FLinearColor(0.95f, 0.68f, 0.2f));
+	UMaterialInstanceDynamic* GoldPaint = Paint(this, MatGloss, FLinearColor(0.95f, 0.68f, 0.2f));
 	UMaterialInstanceDynamic* Rope = Paint(this, MatSteel, FLinearColor(0.62f, 0.5f, 0.32f));
-	UMaterialInstanceDynamic* Paper = Glow(this, FLinearColor(1.0f, 0.97f, 0.9f), 1.2f);
+	UMaterialInstanceDynamic* PaperGlow = Glow(this, FLinearColor(1.0f, 0.97f, 0.9f), 1.2f);
 	Part(this, Root, Cylinder(), Stone, FVector(0.0f, 0.0f, -20.0f), FVector(ShrineRadius / 50.0f, ShrineRadius / 50.0f, 0.4f), FRotator::ZeroRotator, true);
 	Part(this, Root, Cone(), StoneDark, FVector(0.0f, 0.0f, -1100.0f), FVector(ShrineRadius / 50.0f, ShrineRadius / 50.0f, 21.0f), FRotator(180.0f, 0.0f, 0.0f));
-	Part(this, Root, Cylinder(), Gold, FVector(0.0f, 0.0f, 0.5f), FVector(2.2f, 2.2f, 0.01f));
+	Part(this, Root, Cylinder(), GoldPaint, FVector(0.0f, 0.0f, 0.5f), FVector(2.2f, 2.2f, 0.01f));
 	Part(this, Root, Cylinder(), Stone, FVector(0.0f, 0.0f, 0.8f), FVector(1.8f, 1.8f, 0.01f));
 	for (int32 Index = 0; Index < 8; ++Index)
 	{
 		const FVector Out = FRotator(0.0f, 22.5f + Index * 45.0f, 0.0f).Vector();
 		Column(this, Root, Red, Out * (ShrineRadius - 40.0f), 22.0f, 260.0f, true);
-		Part(this, Root, Sphere(), Gold, Out * (ShrineRadius - 40.0f) + FVector(0.0f, 0.0f, 268.0f), FVector(0.34f));
+		Part(this, Root, Sphere(), GoldPaint, Out * (ShrineRadius - 40.0f) + FVector(0.0f, 0.0f, 268.0f), FVector(0.34f));
 		const FVector Next = FRotator(0.0f, 22.5f + (Index + 1) * 45.0f, 0.0f).Vector() * (ShrineRadius - 40.0f);
 		const FVector Mid = (Out * (ShrineRadius - 40.0f) + Next) * 0.5f + FVector(0.0f, 0.0f, 230.0f);
 		Part(this, Root, Cylinder(), Rope, Mid, FVector(0.06f, 0.06f, FVector::Dist(Out * (ShrineRadius - 40.0f), Next) / 100.0f),
 			FRotationMatrix::MakeFromZ((Next - Out * (ShrineRadius - 40.0f)).GetSafeNormal()).Rotator());
-		Block(this, Root, Paper, Mid - FVector(0.0f, 0.0f, 40.0f), FVector(4.0f, 22.0f, 60.0f), (22.5f + Index * 45.0f) + 90.0f);
+		Block(this, Root, PaperGlow, Mid - FVector(0.0f, 0.0f, 40.0f), FVector(4.0f, 22.0f, 60.0f), (22.5f + Index * 45.0f) + 90.0f);
 		// A low wall between the posts: the player stays on the shrine (a drive ball flies over it).
 		if (UStaticMeshComponent* Fence = Block(this, Root, nullptr, (Out * (ShrineRadius - 40.0f) + Next) * 0.5f + FVector(0.0f, 0.0f, 50.0f),
 			FVector(FVector::Dist(Out * (ShrineRadius - 40.0f), Next), 30.0f, 100.0f),

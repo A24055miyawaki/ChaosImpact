@@ -4,7 +4,7 @@
 // its shadow huge on the wall; six balls lighting in its six hands under its face; the soldiers' stamp; looking up the dais at
 // it, the rose window behind its head, its name. The words before the fight (its soldiers rushing in, the hero's special ball
 // blasting them away into stars), its leap down into the arena; after the fight the words, then the ending: the dawn, a
-// film's end roll over the hall at peace, ～Fin～, and a last little scene.
+// film's end roll over the hall at peace and ～Fin～.
 #include "ChaosImpactBossScene.h"
 #include "ChaosImpactRecords.h"
 #include "ChaosImpactMovies.h"
@@ -147,7 +147,8 @@ namespace
 	constexpr float CreditsSeconds = 56.0f;
 	constexpr float FinFrom = CreditsFrom + CreditsSeconds + 0.5f;
 	constexpr float GagFrom = FinFrom + 5.0f;
-	constexpr float EndingEnd = GagFrom + 6.5f;
+	// (2026-11-30, the user: no last little scene after ～Fin～: the shima-enaga peeking in is gone; over in the dark.)
+	constexpr float EndingEnd = GagFrom + 0.6f;
 
 	FVector Ground(UWorld* World, const FVector& Near, const AActor* Ignore)
 	{
@@ -328,7 +329,8 @@ void AChaosImpactBossScene::TickArrivalPresident(const float T)
 	{
 		const float U = Ease(Span(T, 7.4f, 10.2f));
 		const FVector Behind = HeroMark + FVector(-420.0f + 120.0f * U, -150.0f, 210.0f);
-		SetCamera(Behind, Seat + FVector(0.0f, 0.0f, 120.0f), FMath::Lerp(30.0f, 26.0f, U), 0.6f);
+		// (2026-11-30, the user: its elephant face was out of the picture) On its face.
+		SetCamera(Behind, Pres->GetFace(), FMath::Lerp(30.0f, 26.0f, U), 0.6f);
 		if (Room30)
 		{
 			Room30->TurnSoldiers(Behind, 1.0f - Ease(Span(T, 8.6f, 9.4f)));
@@ -487,7 +489,8 @@ void AChaosImpactBossScene::TickArrivalPresident(const float T)
 		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::PresPowerUp, 0.6f);
 	}
 	const float U = Ease(Span(T, 21.0f, 25.0f));
-	SetCamera(FVector(Hall30::ThroneX - FMath::Lerp(1300.0f, 1050.0f, U), 260.0f, Hall30::DaisTop + 30.0f), Seat + FVector(0.0f, 0.0f, 320.0f), 50.0f);
+	// (2026-11-30, the user: its elephant face was out of the picture) Its face in the middle, the rose window over it.
+	SetCamera(FVector(Hall30::ThroneX - FMath::Lerp(1300.0f, 1050.0f, U), 260.0f, Hall30::DaisTop + 30.0f), Pres->GetFace() + FVector(0.0f, 0.0f, 40.0f), 50.0f);
 	if (T >= 25.2f)
 	{
 		TitleTime = -1.0f;
@@ -773,6 +776,16 @@ void AChaosImpactBossScene::TickTalkPresident(const float DeltaSeconds)
 			const float Push = Ease(FMath::Min(EmoteTime / 3.5f, 1.0f));
 			At = FMath::Lerp(TalkCamera, (TalkCamera + TalkLook) * 0.5f, 0.35f * Push);
 		}
+		else if (Line.bBoss && Line.Emote != 16)
+		{
+			// (2026-11-30, the user: its elephant face was out of the picture) Its words: on its face, from a little to the side in front of it.
+			const FVector Face = Pres->GetFace();
+			const FVector Front = Pres->GetActorForwardVector().GetSafeNormal2D().RotateAngleAxis(28.0f, FVector::UpVector);
+			const float Push = Ease(FMath::Min(LineTime / 0.5f, 1.0f));
+			At = FMath::Lerp(TalkCamera, Face + Front * 700.0f - FVector(0.0f, 0.0f, 60.0f), Push);
+			Look = FMath::Lerp(Look, Face, Push);
+			Fov = FMath::Lerp(52.0f, 40.0f, Push);
+		}
 		else if (Line.Emote == 18)
 		{
 			// Pulled back, the two side by side, the rose window blazing behind them.
@@ -790,7 +803,8 @@ void AChaosImpactBossScene::TickTalkPresident(const float DeltaSeconds)
 	{
 		// The President on its throne, from low on the dais steps (a shout shakes the frame).
 		const float U = Ease(FMath::Min(LineTime / 4.0f, 1.0f));
-		SetCamera(FVector(Hall30::ThroneX - FMath::Lerp(1250.0f, 1150.0f, U), -240.0f, Hall30::DaisTop + 40.0f), Seat + FVector(0.0f, 0.0f, 280.0f), 48.0f);
+		// (2026-11-30, the user: its elephant face was out of the picture) Its face in the middle.
+		SetCamera(FVector(Hall30::ThroneX - FMath::Lerp(1250.0f, 1150.0f, U), -240.0f, Hall30::DaisTop + 40.0f), Pres->GetFace() - FVector(0.0f, 0.0f, 20.0f), 32.0f);
 		break;
 	}
 	case 11:
@@ -867,7 +881,7 @@ void AChaosImpactBossScene::TickTalkPresident(const float DeltaSeconds)
 	{
 		// Over the hero's shoulder at the throne.
 		const float U = Ease(FMath::Min(LineTime / 5.0f, 1.0f));
-		SetCamera(HeroAtNow - HeroForward * (380.0f - 60.0f * U) - HeroSide * 150.0f + FVector(0.0f, 0.0f, 200.0f), Seat + FVector(0.0f, 0.0f, 150.0f), 30.0f, 0.6f);
+		SetCamera(HeroAtNow - HeroForward * (380.0f - 60.0f * U) - HeroSide * 150.0f + FVector(0.0f, 0.0f, 200.0f), Pres->GetFace() - FVector(0.0f, 0.0f, 30.0f), 30.0f, 0.6f);
 		break;
 	}
 	}
@@ -1070,7 +1084,7 @@ void AChaosImpactBossScene::TickEnding(const float Step)
 			if (Pres)
 			{
 				const FVector Face = Pres->GetFace();
-				SetCamera(Face + Pres->GetActorForwardVector().RotateAngleAxis(-30.0f + 40.0f * U, FVector::UpVector) * 620.0f - FVector(0.0f, 0.0f, 120.0f), Face, 44.0f, 0.7f);
+				SetCamera(Face + Pres->GetActorForwardVector().RotateAngleAxis(-30.0f + 40.0f * U, FVector::UpVector) * 620.0f - FVector(0.0f, 0.0f, 30.0f), Face, 44.0f, 0.7f);
 			}
 			break;
 		case 2:
@@ -1083,7 +1097,7 @@ void AChaosImpactBossScene::TickEnding(const float Step)
 			{
 				const FVector Way = (Pres->GetActorLocation() - Player->GetActorLocation()).GetSafeNormal2D();
 				const FVector Side = FVector::CrossProduct(FVector::UpVector, Way);
-				SetCamera(Player->GetActorLocation() - Way * (360.0f + 80.0f * U) + Side * 140.0f + FVector(0.0f, 0.0f, 120.0f), Pres->GetFace() - FVector(0.0f, 0.0f, 120.0f), 40.0f, 0.6f);
+				SetCamera(Player->GetActorLocation() - Way * (360.0f + 80.0f * U) + Side * 140.0f + FVector(0.0f, 0.0f, 120.0f), Pres->GetFace() - FVector(0.0f, 0.0f, 30.0f), 40.0f, 0.6f);
 			}
 			break;
 		default:
@@ -1102,45 +1116,8 @@ void AChaosImpactBossScene::TickEnding(const float Step)
 		return;
 	}
 	FinAge = -1.0f;
-	// ---- The last little scene: the great doors creak open a crack, and a shima-enaga peeks in.
-	if (Cue == 1)
-	{
-		++Cue;
-		if (Room30)
-		{
-			Room30->SetDoors(0.0f);
-		}
-		GagLine = TEXT("……もう終わったシマ？");
-		if (World)
-		{
-			FActorSpawnParameters Params;
-			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			Params.bDeferConstruction = true;
-			const FVector Peek(Hall30::DoorX - 380.0f, 260.0f, 300.0f);
-			if (AChaosImpactSimaeBoss* Simae = World->SpawnActor<AChaosImpactSimaeBoss>(AChaosImpactSimaeBoss::StaticClass(), FTransform(FRotator(0.0f, 0.0f, 0.0f), Peek), Params))
-			{
-				Simae->SetDormant(true);
-				Simae->bHarmless = true;
-				Simae->bHoldMoves = true;
-				UGameplayStatics::FinishSpawningActor(Simae, FTransform(FRotator(0.0f, 0.0f, 0.0f), Peek));
-				Simae->SetSceneHold(true);
-				Simae->PlaySceneClip(0, true, 1.0f);
-				Gag = Simae;
-			}
-		}
-	}
-	Black = 1.0f - Ease(Span(T, GagFrom, GagFrom + 0.6f));
-	if (Room30)
-	{
-		Room30->SetDoors(0.28f * Ease(Span(T, GagFrom + 0.4f, GagFrom + 1.4f)));
-	}
-	if (Cue == 2 && T >= GagFrom + 0.5f)
-	{
-		++Cue;
-		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::HallDoor, 0.6f, 1.15f);
-	}
-	GagAge = T - (GagFrom + 1.6f);
-	SetCamera(FVector(Hall30::DoorX + 650.0f, -140.0f, 220.0f), FVector(Hall30::DoorX, 220.0f, 380.0f), 44.0f);
+	// (After ～Fin～: dark to the end.)
+	Black = 1.0f;
 	if (T >= EndingEnd - 0.6f)
 	{
 		Black = Ease(Span(T, EndingEnd - 0.6f, EndingEnd));

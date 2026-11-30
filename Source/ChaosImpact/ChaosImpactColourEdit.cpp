@@ -2148,7 +2148,7 @@ int32 UChaosImpactColourEdit::PaintPhone(const FGeometry& Design, FSlateWindowEl
 	}
 
 	// ---- The tabs.
-	const TCHAR* const TabNames[] = {TEXT("キャラ"), TEXT("色をぬる"), TEXT("プリセット")};
+	const TCHAR* const TabTitles[] = {TEXT("キャラ"), TEXT("色をぬる"), TEXT("プリセット")};
 	const TCHAR* const TabNotes[] = {TEXT("色を変えるキャラをえらぶ"), TEXT("部位ごとに色をえらぶ"), TEXT("保存した色をよびだす")};
 	for (int32 Tab = 0; Tab < 3; ++Tab)
 	{
@@ -2175,12 +2175,12 @@ int32 UChaosImpactColourEdit::PaintPhone(const FGeometry& Design, FSlateWindowEl
 		const FLinearColor NameColour = bCurrent ? Paper : WithAlpha(Paper, 0.7f);
 		if (L.bUpright)
 		{
-			const float Size = HudFit(TabNames[Tab], 32.0f, W - 24.0f);
-			P.Text(TabNames[Tab], X + W * 0.5f, Y + H * 0.5f - Size * 0.72f - 2.0f, Size, NameColour, ETextAlign::Center, TEXT("Black"));
+			const float Size = HudFit(TabTitles[Tab], 32.0f, W - 24.0f);
+			P.Text(TabTitles[Tab], X + W * 0.5f, Y + H * 0.5f - Size * 0.72f - 2.0f, Size, NameColour, ETextAlign::Center, TEXT("Black"));
 		}
 		else
 		{
-			P.Text(TabNames[Tab], X + 26.0f, Y + 8.0f, HudFit(TabNames[Tab], 32.0f, W - 40.0f), NameColour, ETextAlign::Left, TEXT("Black"));
+			P.Text(TabTitles[Tab], X + 26.0f, Y + 8.0f, HudFit(TabTitles[Tab], 32.0f, W - 40.0f), NameColour, ETextAlign::Left, TEXT("Black"));
 			P.Text(TabNotes[Tab], X + 27.0f, Y + 56.0f, HudFit(TabNotes[Tab], 18.0f, W - 40.0f, TEXT("Bold")), bCurrent ? WithAlpha(Paper, 0.85f) : Muted,
 				ETextAlign::Left, TEXT("Bold"));
 		}

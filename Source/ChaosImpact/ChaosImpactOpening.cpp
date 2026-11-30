@@ -847,9 +847,10 @@ void AChaosImpactOpening::PoseLogo(const float T)
 			continue;
 		}
 		FlyIn(Pieces[TopOrder[K]], T, LetterLand[K], 0.13f, LetterFrom[K], LetterTurn[K], 1.3f);
-		Flash = FMath::Max(Flash, Pulse(T, LetterLand[K], 0.09f) * 0.55f);
-		Shake = FMath::Max(Shake, Pulse(T, LetterLand[K], 0.22f));
-		Split = FMath::Max(Split, Pulse(T, LetterLand[K], 0.15f) * 0.8f);
+		// (2026-11-30, the user: more force in the title.)
+		Flash = FMath::Max(Flash, Pulse(T, LetterLand[K], 0.1f) * 0.75f);
+		Shake = FMath::Max(Shake, Pulse(T, LetterLand[K], 0.25f) * 1.6f);
+		Split = FMath::Max(Split, Pulse(T, LetterLand[K], 0.18f) * 1.2f);
 	}
 	if (T < Cue::Whole)
 	{
@@ -877,9 +878,9 @@ void AChaosImpactOpening::PoseLogo(const float T)
 		// (It ends low and a little to the right, looking up at the title and across the hall: not straight on.)
 		SetCamera(Target, FMath::Lerp(62.0f, -14.0f, Swing), FMath::Lerp(-12.0f, 11.0f, Swing), FMath::Lerp(-10.0f, 0.0f, Swing),
 			FMath::Lerp(260.0f, FMath::Lerp(430.0f, 500.0f, Settle), Swing) - Push, 40.0f);
-		Flash = FMath::Max(Flash, Pulse(T, Cue::Whole, 0.25f) * 0.9f);
-		Split = FMath::Max(Split, Pulse(T, Cue::Whole, 0.35f) * 1.5f);
-		Shake = FMath::Max(Shake, Pulse(T, Cue::Whole, 0.35f) * 1.4f);
+		Flash = FMath::Max(Flash, Pulse(T, Cue::Whole, 0.28f) * 1.0f);
+		Split = FMath::Max(Split, Pulse(T, Cue::Whole, 0.4f) * 2.0f);
+		Shake = FMath::Max(Shake, Pulse(T, Cue::Whole, 0.4f) * 2.2f);
 	}
 	// The landing's burst: shards of red, orange and white light flung out from behind the logo.
 	for (int32 I = 0; I < Shards.Num(); ++I)
@@ -995,35 +996,57 @@ void AChaosImpactOpening::PoseLogo(const float T)
 	const FVector Tip = SweepHome + FVector(-8.0f, 62.0f, 14.0f);
 	const FVector Foot = SweepHome + FVector(-8.0f, -62.0f, -4.0f);
 	const FVector NoAt = BallPiece ? BallPiece->Home + FVector(-14.0f, 0.0f, 0.0f) : SubCenter;
-	const float Hop = Ramp(T, Cue::Hikyu, Cue::No);
 	Ball->SetVisibility(T >= Cue::BallIn && T < Cue::No);
 	Ball->SetRelativeScale3D(FVector(0.13f));
 	if (BallMID)
 	{
 		BallMID->SetScalarParameterValue(TEXT("Glow"), 0.9f);
 	}
+	// (2026-11-30, the user: like the game's title screen, the ball comes from the front.) It starts right before the lens,
+	// big, and sweeps in, hooking onto 避's sweep: a curve from beside the camera to the tip.
+	const FVector Lens = GetActorTransform().InverseTransformPosition(Camera->GetComponentLocation());
+	const FVector LensFwd = GetActorTransform().InverseTransformVector(Camera->GetForwardVector()).GetSafeNormal();
+	const FVector LensRight = GetActorTransform().InverseTransformVector(Camera->GetRightVector()).GetSafeNormal();
+	const FVector LensUp = GetActorTransform().InverseTransformVector(Camera->GetUpVector()).GetSafeNormal();
+	// (From right before the lens, a little low and left of the middle, so it is seen big; it curves away into the picture
+	// to 避's sweep at its right end and runs back along it.)
+	const FVector EntryFrom = Lens + LensFwd * 45.0f - LensRight * 8.0f - LensUp * 12.0f;
+	const FVector EntryBend = FMath::Lerp(Lens, Tip, 0.45f) - LensRight * 25.0f + LensUp * 35.0f;
+	const auto Entry = [&](const float U)
+	{
+		const float V = Clamp01(U);
+		return EntryFrom * FMath::Square(1.0f - V) + EntryBend * (2.0f * V * (1.0f - V)) + Tip * FMath::Square(V);
+	};
 	if (T >= Cue::BallIn && T < Cue::Hikyu)
 	{
 		const float In = Ramp(T, Cue::BallIn, Cue::BallIn + 0.35f);
-		const FVector From = Tip + FVector(-60.0f, 260.0f, 70.0f);
-		const FVector P = In < 1.0f ? FMath::Lerp(From, Tip, EaseOut(In)) : FMath::Lerp(Tip, Foot, EaseInOut(Ramp(T, Cue::BallIn + 0.35f, Cue::Hikyu)));
+		const FVector P = In < 1.0f ? Entry(EaseOut(In)) : FMath::Lerp(Tip, Foot, EaseInOut(Ramp(T, Cue::BallIn + 0.35f, Cue::Hikyu)));
 		Ball->SetRelativeLocation(P);
 		Ball->SetRelativeRotation(FRotator(0.0f, 0.0f, T * 900.0f));
 	}
 	else if (T >= Cue::Hikyu && T < Cue::No)
 	{
-		const FVector P = FMath::Lerp(Foot, NoAt, EaseInOut(Hop)) + FVector(-30.0f * FMath::Sin(Hop * PI), 0.0f, 70.0f * FMath::Sin(Hop * PI));
+		// (2026-11-30, the user: the ball into の floated.) It waits at 避's foot, sinking a little as if gathering itself, then
+		// shoots into の in a fast, flat arc, still speeding up as it lands.
+		constexpr float ShootTime = 0.2f;
+		const float Shoot = Ramp(T, Cue::No - ShootTime, Cue::No);
+		const float Gather = EaseOut(Ramp(T, Cue::Hikyu, Cue::No - ShootTime));
+		const FVector Wait = Foot + FVector(0.0f, 0.0f, -6.0f * Gather);
+		const float S = Shoot * Shoot * Shoot;
+		const FVector P = FMath::Lerp(Wait, NoAt, S) + FVector(-10.0f * FMath::Sin(S * PI), 0.0f, 18.0f * FMath::Sin(S * PI));
 		Ball->SetRelativeLocation(P);
-		Ball->SetRelativeRotation(FRotator(T * 700.0f, 0.0f, 0.0f));
+		Ball->SetRelativeRotation(FRotator(T * (Shoot > 0.0f ? 2200.0f : 500.0f), 0.0f, 0.0f));
+		Ball->SetRelativeScale3D(FVector(0.13f) * FVector(1.0f + 0.12f * Gather * (1.0f - Shoot), 1.0f + 0.12f * Gather * (1.0f - Shoot), 1.0f - 0.12f * Gather * (1.0f - Shoot)));
 	}
 	if (Trail)
 	{
-		const bool bRun = T >= Cue::BallIn && T < Cue::Hikyu;
+		const bool bShot = T >= Cue::No - 0.2f && T < Cue::No;
+		const bool bRun = (T >= Cue::BallIn && T < Cue::Hikyu) || bShot;
 		Trail->SetVisibility(bRun);
 		if (bRun)
 		{
 			const FVector Head = Ball->GetRelativeLocation();
-			const FVector From = T < Cue::BallIn + 0.35f ? Head + FVector(0.0f, 140.0f, 30.0f) : Tip;
+			const FVector From = bShot ? Foot : (T < Cue::BallIn + 0.35f ? Entry(EaseOut(Ramp(T, Cue::BallIn, Cue::BallIn + 0.35f)) - 0.3f) : Tip);
 			const float Len = FMath::Max(FVector::Dist(Head, From), 1.0f);
 			Trail->SetRelativeLocation((Head + From) * 0.5f + FVector(-6.0f, 0.0f, 0.0f));
 			Trail->SetRelativeRotation(FRotationMatrix::MakeFromXZ(From - Head, FVector(-1.0f, 0.0f, 0.0f)).Rotator());
@@ -1061,8 +1084,9 @@ void AChaosImpactOpening::PoseLogo(const float T)
 			FlyIn(*P, T, Cue::No, 0.05f, FVector(-40.0f, 0.0f, 0.0f), FRotator::ZeroRotator, 1.25f);
 		}
 	}
-	Flash = FMath::Max(Flash, Pulse(T, Cue::No, 0.1f) * 0.45f);
-	Shake = FMath::Max(Shake, Pulse(T, Cue::No, 0.15f) * 0.6f);
+	Flash = FMath::Max(Flash, Pulse(T, Cue::No, 0.12f) * 0.85f);
+	Shake = FMath::Max(Shake, Pulse(T, Cue::No, 0.25f) * 1.8f);
+	Split = FMath::Max(Split, Pulse(T, Cue::No, 0.2f) * 1.4f);
 	for (int32 K = 0; K < 13; ++K)
 	{
 		if (FPiece* Star = Find(TEXT("sub"), *FString::Printf(TEXT("star%02d"), K)))

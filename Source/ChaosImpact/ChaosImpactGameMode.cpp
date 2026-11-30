@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ChaosImpactGameMode.h"
+#include "ChaosImpactReplays.h"
 #include "ChaosImpactCharacterSelect.h"
 #include "ChaosImpactPartyTag.h"
 #include "ChaosImpactParty.h"
@@ -1931,6 +1932,11 @@ void AChaosImpactGameMode::StartMatchIntro()
 	{
 		return;
 	}
+	// (2026-11-30) リプレイ: the battle is recorded from its intro to just after its results come up.
+	if (UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this))
+	{
+		Replays->BeginBattle(GetWorld());
+	}
 	TArray<AChaosImpactPlayerState*> Competitors = Match->GetCompetitors(true);
 	if (Match->Rules.IsTeamBattle())
 	{
@@ -2212,6 +2218,10 @@ void AChaosImpactGameMode::EndMatch()
 		}
 	}
 	SetMatchPhase(EChaosImpactOnlinePhase::Results, ChaosImpactMatch::ResultsSeconds);
+	if (UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this))
+	{
+		Replays->EndBattle(GetWorld());
+	}
 	// Online, everyone who played is on the results until they come back to the lobby (or the wait runs out).
 	if (AChaosImpactGameState* Room = GetGameState<AChaosImpactGameState>(); Room && IsOnlineRoom())
 	{

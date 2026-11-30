@@ -32,6 +32,9 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimSingleNodeInstance.h"
+#include "AnimationRuntime.h"
+#include "Rendering/SkeletalMeshRenderData.h"
+#include "Rendering/SkeletalMeshLODRenderData.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
@@ -98,8 +101,62 @@ void AChaosImpactOpening::BuildStory()
 			{
 				PresHead = Ref.GetBoneName(I);
 			}
+			if (PresNeck.IsNone() && Name.EndsWith(TEXT("Neck")))
+			{
+				PresNeck = Ref.GetBoneName(I);
+			}
+			if (Name == TEXT("Character1_RightHand"))
+			{
+				PresHand = Ref.GetBoneName(I);
+			}
 		}
 		(void)BestHand;
+		// (2026-11-30, the user: the ball floated off its hand.) The right upper palm: the middle of the vertices that follow
+		// that hand and its fingers, in the hand bone's own frame (so it goes wherever the hand goes).
+		const int32 HandIndex = PresHand.IsNone() ? INDEX_NONE : Ref.FindBoneIndex(PresHand);
+		FSkeletalMeshRenderData* Render = Mesh->GetResourceForRendering();
+		if (HandIndex != INDEX_NONE && Render && !Render->LODRenderData.IsEmpty())
+		{
+			const FSkeletalMeshLODRenderData& Lod = Render->LODRenderData[0];
+			const uint32 Vertices = Lod.StaticVertexBuffers.PositionVertexBuffer.GetNumVertices();
+			if (Vertices > 0 && Lod.SkinWeightVertexBuffer.GetNumVertices() == Vertices && Lod.StaticVertexBuffers.PositionVertexBuffer.GetVertexData()
+				&& Lod.SkinWeightVertexBuffer.GetDataVertexBuffer() && Lod.SkinWeightVertexBuffer.GetDataVertexBuffer()->GetWeightData())
+			{
+				TArray<FTransform> Space;
+				FAnimationRuntime::FillUpComponentSpaceTransforms(Ref, Ref.GetRefBonePose(), Space);
+				const int32 Influences = Lod.SkinWeightVertexBuffer.GetMaxBoneInfluences();
+				FVector Sum = FVector::ZeroVector;
+				int32 Count = 0;
+				for (const FSkelMeshRenderSection& Section : Lod.RenderSections)
+				{
+					for (uint32 V = Section.BaseVertexIndex; V < Section.BaseVertexIndex + Section.NumVertices && V < Vertices; ++V)
+					{
+						int32 Best = INDEX_NONE;
+						uint32 BestWeight = 0;
+						for (int32 Inf = 0; Inf < Influences; ++Inf)
+						{
+							const uint32 Weight = Lod.SkinWeightVertexBuffer.GetBoneWeight(V, Inf);
+							if (Weight > BestWeight)
+							{
+								BestWeight = Weight;
+								Best = static_cast<int32>(Lod.SkinWeightVertexBuffer.GetBoneIndex(V, Inf));
+							}
+						}
+						const int32 Bone = Section.BoneMap.IsValidIndex(Best) ? Section.BoneMap[Best] : INDEX_NONE;
+						if (Bone != INDEX_NONE && (Bone == HandIndex || Ref.BoneIsChildOf(Bone, HandIndex)))
+						{
+							Sum += FVector(Lod.StaticVertexBuffers.PositionVertexBuffer.VertexPosition(V));
+							++Count;
+						}
+					}
+				}
+				if (Count > 0)
+				{
+					PresPalm = Space[HandIndex].InverseTransformPosition(Sum / Count);
+					bPresPalm = true;
+				}
+			}
+		}
 	}
 	Pres->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Pres->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
@@ -309,6 +366,7 @@ void AChaosImpactOpening::PoseStory(const float T)
 	ShowHall(true);
 	float Flash = 0.0f;
 	float Shake = 0.0f;
+	float ThrowSplit = 0.0f;
 	float Fade = T < Cue::LightsOn ? 1.0f : 0.0f;
 	PP.DepthOfFieldFstop = 4.0f;
 	PP.DepthOfFieldSensorWidth = 24.89f;
@@ -355,10 +413,13 @@ void AChaosImpactOpening::PoseStory(const float T)
 			Pres->SetPlayRate(0.0f);
 		}
 		const float Len = PresClip->GetPlayLength();
-		Pres->SetPosition(bDeclare ? FMath::Min((T - Cue::Narr3) * 0.85f, Len * 0.98f) : FMath::Fmod(T, FMath::Max(Len, 0.01f)), false);
+		// (2026-11-30, the user: always sitting cross-legged, not its sitting-down motion over and over: the clip's last frame.)
+		Pres->SetPosition(bDeclare ? FMath::Min((T - Cue::Narr3) * 0.85f, Len * 0.98f) : FMath::Max(Len - 0.01f, 0.0f), false);
 	}
-	const FVector Head = PresHead.IsNone() ? InHall(PresAt + FVector(0.0f, 0.0f, PresHeight * 0.75f))
-		: GetActorTransform().InverseTransformPosition(Pres->GetSocketLocation(PresHead));
+	// Its face (2026-11-30, the user: its elephant face was out of the picture): the head's middle, 12 cm (in the model's own
+	// size) over its neck; the model has no head bone.
+	const FVector Head = !PresNeck.IsNone() ? GetActorTransform().InverseTransformPosition(Pres->GetSocketLocation(PresNeck)) + FVector(0.0f, 0.0f, 12.0f * PresScale)
+		: (PresHead.IsNone() ? InHall(PresAt + FVector(0.0f, 0.0f, PresHeight * 0.75f)) : GetActorTransform().InverseTransformPosition(Pres->GetSocketLocation(PresHead)));
 
 	// The white ball: spinning over the President's raised right hand at first; in the lone spotlight; in the hero's hand.
 	Ball->SetVisibility(false);
@@ -366,7 +427,11 @@ void AChaosImpactOpening::PoseStory(const float T)
 	{
 		const FVector Side = FRotator(0.0f, Facing, 0.0f).RotateVector(FVector(0.0f, 1.0f, 0.0f));
 		Ball->SetVisibility(true);
-		Ball->SetRelativeLocation(InHall(PresAt) + Side * 120.0f + FVector(0.0f, 0.0f, PresHeight * 0.78f + 10.0f * FMath::Sin(T * 5.0f)));
+		// (On its right upper palm, spinning just over it.)
+		const FVector OnPalm = bPresPalm ? GetActorTransform().InverseTransformPosition(Pres->GetSocketTransform(PresHand, RTS_World).TransformPosition(PresPalm))
+			+ FVector(0.0f, 0.0f, 22.0f + 3.0f * FMath::Sin(T * 5.0f))
+			: InHall(PresAt) + Side * 120.0f + FVector(0.0f, 0.0f, PresHeight * 0.78f + 10.0f * FMath::Sin(T * 5.0f));
+		Ball->SetRelativeLocation(OnPalm);
 		Ball->SetRelativeRotation(FRotator(15.0f, T * 720.0f, 0.0f));
 		Ball->SetRelativeScale3D(FVector(0.3f));
 	}
@@ -429,11 +494,17 @@ void AChaosImpactOpening::PoseStory(const float T)
 		HeroHand = GetActorTransform().InverseTransformPosition(Palm);
 	}
 	const bool bHeld = T >= Cue::Fist && T < Cue::Throw;
-	Hero->SetHeldBalls(bHeld ? Ball : nullptr, nullptr);
+	// (2026-11-30, the user: the ball sat through its hand.) Held out of the palm, away from its body, the fingers round it.
+	Hero->SetHeldBalls(nullptr, nullptr);
 	if (bHeld)
 	{
 		Ball->SetVisibility(true);
 		Ball->SetRelativeScale3D(FVector(0.24f));
+		const FVector Out = (HeroHand - (Pos + FVector(0.0f, 0.0f, 135.0f))).GetSafeNormal();
+		Ball->SetRelativeLocation(HeroHand + Out * 15.0f);
+		ThrowFrom = Ball->GetRelativeLocation();
+		bThrowFrom = true;
+		Ball->SetRelativeRotation(FRotator(10.0f, T * 30.0f, 0.0f));
 		if (BallMID)
 		{
 			BallMID->SetScalarParameterValue(TEXT("Glow"), 0.4f + 2.0f * Pulse(T, Cue::Fist, 0.5f));
@@ -463,7 +534,9 @@ void AChaosImpactOpening::PoseStory(const float T)
 	{
 		// It turns round; its glasses glint; the camera closes in.
 		const float K = EasyEase(Ramp(T, Cue::Grin + 0.15f, Cue::Narr1 - 0.2f));
-		SetCameraAt(InHall(FMath::Lerp(FVector(5150.0f, -250.0f, 420.0f), FVector(5300.0f, -120.0f, 520.0f), K)), Head + FVector(0.0f, 0.0f, -20.0f), FMath::Lerp(48.0f, 34.0f, K));
+		// (2026-11-30: the aim slides from the rose window down to its face, no jump on the cut.)
+		const FVector Aim = FMath::Lerp(InHall(FVector(6300.0f, 40.0f, 760.0f)), Head, EasyEase(Ramp(T, Cue::Grin, Cue::Grin + 0.55f)));
+		SetCameraAt(InHall(FMath::Lerp(FVector(5150.0f, -250.0f, 420.0f), FVector(5300.0f, -120.0f, 520.0f), K)), Aim, FMath::Lerp(48.0f, 34.0f, K));
 	}
 	else if (T < Cue::Narr2)
 	{
@@ -475,7 +548,7 @@ void AChaosImpactOpening::PoseStory(const float T)
 	{
 		// Its face from below in the flashes.
 		const float K = EasyEase(Ramp(T, Cue::Narr2, Cue::Narr3));
-		SetCameraAt(Head + FVector(-520.0f, -260.0f, -320.0f) + FVector(60.0f, 30.0f, 0.0f) * K, Head + FVector(0.0f, 0.0f, -60.0f), 40.0f, 4.0f);
+		SetCameraAt(Head + FVector(-560.0f, -260.0f, -230.0f) + FVector(60.0f, 30.0f, 0.0f) * K, Head + FVector(0.0f, 0.0f, -25.0f), 40.0f, 4.0f);
 		for (const float At : {Cue::Narr2 + Cue::Beat * 1.0f, Cue::Narr2 + Cue::Beat * 2.5f, Cue::Narr2 + Cue::Beat * 4.0f, Cue::Narr2 + Cue::Beat * 5.5f})
 		{
 			Flash = FMath::Max(Flash, Pulse(T, At, 0.08f) * 0.45f);
@@ -585,7 +658,8 @@ void AChaosImpactOpening::PoseStory(const float T)
 	{
 		// Its back, the hall ahead, the President far off on its dais.
 		const float K = EasyEase(Ramp(T, Cue::HeroBack, Cue::HeroWalk));
-		SetCameraAt(Pos + FVector(-420.0f + K * 120.0f, -90.0f, 150.0f), InHall(FVector(6200.0f, 0.0f, 420.0f)), 46.0f);
+		// (2026-11-30: it was cut by the picture's edge; further back and nearer the middle.)
+		SetCameraAt(Pos + FVector(-560.0f + K * 120.0f, -55.0f, 165.0f), InHall(FVector(6200.0f, 0.0f, 380.0f)), 46.0f);
 	}
 	else if (T < Cue::Turn)
 	{
@@ -597,7 +671,8 @@ void AChaosImpactOpening::PoseStory(const float T)
 	{
 		// The soldiers' heads turning to it as one: along their line behind the columns.
 		const float K = EasyEase(Ramp(T, Cue::Turn, Cue::PresGlare));
-		SetCameraAt(InHall(FVector(3050.0f + K * 120.0f, 1950.0f, 175.0f)), InHall(FVector(4250.0f, Hall30::GalleryY, 250.0f)), 40.0f, -4.0f);
+		// (2026-11-30: one soldier behind a column read as nothing; now down their row, from its far end inside the columns.)
+		SetCameraAt(InHall(FVector(5300.0f - K * 120.0f, Hall30::GalleryY - 230.0f, 300.0f)), InHall(FVector(3200.0f, Hall30::GalleryY - 20.0f, 290.0f)), 38.0f, -4.0f);
 		Shake = FMath::Max(Shake, Pulse(T, Cue::Turn, 0.2f) * 0.6f);
 	}
 	else if (T < Cue::Fist)
@@ -605,9 +680,9 @@ void AChaosImpactOpening::PoseStory(const float T)
 		// The President from below, on its throne: its glasses glowing red.
 		Pres->SetVisibility(true);
 		const float K = EasyEase(Ramp(T, Cue::PresGlare, Cue::Fist));
-		SetCameraAt(Head + FVector(-300.0f + K * 60.0f, 90.0f, -120.0f), Head + FVector(0.0f, 0.0f, -10.0f), 38.0f, 5.0f);
+		SetCameraAt(Head + FVector(-340.0f + K * 60.0f, 90.0f, -110.0f), Head, 38.0f, 5.0f);
 		const float Glow = EasyEase(Ramp(T, Cue::PresGlare + 0.25f, Cue::PresGlare + 0.75f)) * (0.85f + 0.15f * FMath::Sin(T * 20.0f));
-		const FVector Eyes = Head + FVector(-38.0f, 0.0f, 6.0f);
+		const FVector Eyes = Head + FVector(-38.0f, 0.0f, -20.0f);
 		RedFlare->SetVisibility(true);
 		RedFlare->SetRelativeLocation(Eyes);
 		RedFlare->SetRelativeScale3D(FVector(0.5f + Glow * 0.3f));
@@ -627,7 +702,9 @@ void AChaosImpactOpening::PoseStory(const float T)
 	{
 		// Its hand closing on the ball: close, the ball lighting up.
 		const float K = EasyEase(Ramp(T, Cue::Fist, Cue::HeroEyes));
-		SetCameraAt(HeroHand + FVector(75.0f - K * 15.0f, 55.0f, 18.0f), HeroHand, 30.0f, -8.0f);
+		// (The ball in the middle, the fingers closing over it.)
+		const FVector Grip = Ball->GetRelativeLocation() * 0.7f + HeroHand * 0.3f;
+		SetCameraAt(Grip + FVector(80.0f - K * 15.0f, 55.0f, 30.0f), Grip, 30.0f, -8.0f);
 		PP.DepthOfFieldFstop = 2.0f;
 		Flash = FMath::Max(Flash, Pulse(T, Cue::Fist, 0.12f) * 0.35f);
 		Shake = FMath::Max(Shake, Pulse(T, Cue::Fist, 0.2f) * 0.7f);
@@ -642,16 +719,33 @@ void AChaosImpactOpening::PoseStory(const float T)
 	else
 	{
 		// 許せない！ and the wind-up: the camera swinging round it, low; the throw at us.
-		const float K = EasyEase(Ramp(T, Cue::Yurusenai, Cue::Throw));
+		const float K = EasyEase(Ramp(T, Cue::Yurusenai, Cue::Throw - 0.12f));
 		const float Ang = FMath::DegreesToRadians(FMath::Lerp(40.0f, 160.0f, K));
-		const FVector Around(FMath::Cos(Ang) * 280.0f, FMath::Sin(Ang) * 280.0f, 60.0f);
-		SetCameraAt(Pos + Around, Pos + FVector(0.0f, 0.0f, 130.0f), 46.0f, -6.0f);
+		// (2026-11-30, the user: more force in the throw.) Closing in as it winds up; a punch of the lens as the ball leaves.
+		const float Close = EaseInOut(Ramp(T, Cue::Throw - 0.6f, Cue::Throw));
+		const float Radius = FMath::Lerp(280.0f, 210.0f, Close);
+		const FVector Around(FMath::Cos(Ang) * Radius, FMath::Sin(Ang) * Radius, FMath::Lerp(60.0f, 40.0f, Close));
+		const float Punch = Pulse(T, Cue::Throw, 0.18f);
+		const float ThrowFov = FMath::Lerp(46.0f, 38.0f, Close) - 10.0f * Punch;
+		const float ThrowRoll = -6.0f - 6.0f * Punch;
+		SetCameraAt(Pos + Around, Pos + FVector(0.0f, 0.0f, 130.0f), ThrowFov, ThrowRoll);
 		Shake = FMath::Max(Shake, Pulse(T, Cue::Yurusenai, 0.4f) * 1.4f);
+		Shake = FMath::Max(Shake, Punch * 2.4f);
+		ThrowSplit = Pulse(T, Cue::Throw, 0.2f) * 1.6f;
 		if (T >= Cue::Throw)
 		{
 			const FVector CamAt = Pos + Around;
-			const FVector BallAt = FMath::Lerp(HeroHand, CamAt, FMath::Square(Ramp(T, Cue::Throw, Cue::BallMacro + 0.02f)) * 0.96f);
+			// (2026-11-30, the user: the flight felt odd and weak.) The camera stays put on the hero; the ball leaves the hand at
+			// full speed (no slow start) and comes straight at the middle of the lens: it closes in exponentially, so it swells
+			// at a steady, fast rate and is right on the glass by the cut (the next picture opens on it filling the frame).
+			const FVector Lens = CamAt + (Pos + FVector(0.0f, 0.0f, 130.0f) - CamAt).GetSafeNormal() * 22.0f;
+			const float Fly = Ramp(T, Cue::Throw, Cue::BallMacro);
+			constexpr float Rate = 1.3f;
+			const float Closing = (1.0f - FMath::Exp(-Rate * Fly)) / (1.0f - FMath::Exp(-Rate));
+			// (From where the hand let it go: not dragged down with the hand's follow-through.)
+			const FVector BallAt = FMath::Lerp(bThrowFrom ? ThrowFrom : HeroHand, Lens, Closing);
 			Ball->SetRelativeLocation(BallAt);
+			Ball->SetRelativeRotation(FRotator(T * 2400.0f, 0.0f, 0.0f));
 			if (BallMID)
 			{
 				BallMID->SetScalarParameterValue(TEXT("Glow"), 2.0f);
@@ -660,10 +754,10 @@ void AChaosImpactOpening::PoseStory(const float T)
 			Trail->SetVisibility(true);
 			Trail->SetRelativeLocation((BallAt + HeroHand) * 0.5f);
 			Trail->SetRelativeRotation(FRotationMatrix::MakeFromXZ(HeroHand - BallAt, CamAt - BallAt).Rotator());
-			Trail->SetRelativeScale3D(FVector(FMath::Max(FVector::Dist(BallAt, HeroHand), 1.0f) / 100.0f * 1.2f, 0.3f, 1.0f));
+			Trail->SetRelativeScale3D(FVector(FMath::Max(FVector::Dist(BallAt, HeroHand), 1.0f) / 100.0f * 1.2f, 0.45f, 1.0f));
 			if (TrailMID)
 			{
-				TrailMID->SetScalarParameterValue(TEXT("Intensity"), 9.0f);
+				TrailMID->SetScalarParameterValue(TEXT("Intensity"), 13.0f);
 			}
 			const float R = Ramp(T, Cue::Throw, Cue::Throw + 0.25f);
 			Ring->SetVisibility(R < 1.0f);
@@ -677,6 +771,7 @@ void AChaosImpactOpening::PoseStory(const float T)
 			}
 		}
 		Flash = FMath::Max(Flash, Pulse(T, Cue::Throw, 0.15f));
+		Flash = FMath::Max(Flash, Ramp(T, Cue::BallMacro - 0.06f, Cue::BallMacro) * 0.9f);
 	}
 	if (!(T >= Cue::Flag && T < Cue::Narr4))
 	{
@@ -721,7 +816,7 @@ void AChaosImpactOpening::PoseStory(const float T)
 	{
 		PostMID->SetScalarParameterValue(TEXT("Flash"), Clamp01(Flash));
 		PostMID->SetScalarParameterValue(TEXT("Amount"), 0.0f);
-		PostMID->SetScalarParameterValue(TEXT("Split"), 0.0f);
+		PostMID->SetScalarParameterValue(TEXT("Split"), ThrowSplit);
 		PostMID->SetScalarParameterValue(TEXT("Fade"), Fade);
 	}
 }
@@ -841,7 +936,9 @@ void AChaosImpactOpening::PoseDash(const float T)
 		Ball->SetRelativeScale3D(FVector(1.0f));
 		Ball->SetRelativeRotation(FRotator(22.0f, 30.0f + T * 40.0f, T * 140.0f));
 		const float Ang = FMath::DegreesToRadians(FMath::Lerp(-38.0f, -18.0f, K));
-		const FVector Cam = Void + FVector(-FMath::Cos(Ang) * 240.0f, FMath::Sin(Ang) * 240.0f, 40.0f - K * 12.0f);
+		// (2026-11-30, the user: the cut from the throw jumped.) From right on it, as the thrown ball reached the lens, back out.
+		const float Away = FMath::Lerp(62.0f, 240.0f, EaseOut(Ramp(T, Cue::BallMacro, Cue::BallMacro + 0.45f)));
+		const FVector Cam = Void + FVector(-FMath::Cos(Ang) * Away, FMath::Sin(Ang) * Away, (40.0f - K * 12.0f) * Away / 240.0f);
 		SetCameraAt(Cam, Void + FVector(0.0f, 0.0f, 6.0f), 34.0f, -9.0f + K * 4.0f);
 		PP.DepthOfFieldFstop = 1.4f;
 		PP.DepthOfFieldSensorWidth = 36.0f;
@@ -855,7 +952,25 @@ void AChaosImpactOpening::PoseDash(const float T)
 		Key->SetLightColor(FLinearColor(0.5f, 0.65f, 1.0f));
 		BallGlow = 0.0f;
 		Bokehs(Void, (Void - Cam).GetSafeNormal(), 2.5f);
-		Flash = Pulse(T, Cue::BallMacro, 0.12f) * 0.6f;
+		Flash = Pulse(T, Cue::BallMacro, 0.22f) * 0.9f;
+		Shake = FMath::Max(Shake, Pulse(T, Cue::BallMacro, 0.3f) * 1.2f);
+		// (2026-11-30, the user: more speed in the throw.) For its first moments, lines of light rushing past it, out from
+		// behind it toward us, as if still flying at full speed.
+		const float Rush = 1.0f - Ramp(T, Cue::BallMacro, Cue::BallMacro + 0.45f);
+		if (Rush > 0.0f)
+		{
+			const FVector Toward = (Cam - Void).GetSafeNormal();
+			const FVector Side = FVector::CrossProduct(Toward, FVector::UpVector).GetSafeNormal();
+			const FVector Up = FVector::CrossProduct(Side, Toward);
+			for (int32 I = 0; I < Rays.Num() && I < 10; ++I)
+			{
+				const float A = I * (UE_TWO_PI / 10.0f) + Hash(I * 3.7f) * 0.4f;
+				const FVector Out = Side * FMath::Cos(A) + Up * FMath::Sin(A);
+				const float Run = FMath::Frac((T - Cue::BallMacro) * 3.2f + Hash(I * 1.9f));
+				const FVector From = Void - Toward * 80.0f + Out * (70.0f + 40.0f * Hash(I)) + Toward * (Run * 260.0f);
+				Streak(Rays[I], From, From + Toward * 140.0f + Out * 30.0f, 0.05f + 0.04f * Hash(I * 2.3f), 4.0f * Rush * FMath::Sin(Run * PI));
+			}
+		}
 	}
 	else if (T < Cue::Tunnel)
 	{
@@ -1078,7 +1193,10 @@ void AChaosImpactOpening::PoseDash(const float T)
 		Flash = FMath::Max(Flash, Pulse(T, Through - 0.05f, 0.15f) * 0.5f);
 		Shake = FMath::Max(Shake, Pulse(T, Cue::Shatter, 0.45f) * 1.6f);
 		Split = Pulse(T, Cue::Shatter, 0.4f) * 2.0f;
-		ColA = T < Through ? FLinearColor(0.08f, 0.0f, 0.02f) : FLinearColor(0.015f, 0.02f, 0.06f);
+		// (2026-11-30: the red to blue was a jump at the hole; now one slow change through it.)
+		ColA = FMath::Lerp(FLinearColor(0.08f, 0.0f, 0.02f), FLinearColor(0.015f, 0.02f, 0.06f), EaseInOut(Ramp(T, Cue::Shatter + 0.55f, Through + 0.3f)));
+		// (The hall goes from under us in a burst of white, not a blink.)
+		Flash = FMath::Max(Flash, FMath::Max(0.0f, 1.0f - FMath::Abs(T - (Cue::Shatter + 0.65f)) / 0.14f) * 0.85f);
 		ColB = FLinearColor(0.0f, 0.0f, 0.0f);
 		// The dark at the end, as the music dies.
 		const float Dim = Ramp(T, Cue::Collapse + 0.5f, Cue::Silence);

@@ -57,10 +57,10 @@ namespace
 	};
 	const FCsLayout& CsL()
 	{
-		static const FCsLayout Wide{142.0f, 10.0f, 96.0f, 180.0f, 56.0f, 688.0f, 136.0f, 792.0f, 770.0f, 136.0f, 792.0f, 774.0f, 56.0f, 1488.0f, 806.0f, 64.0f};
+		static const FCsLayout Wide{ 112.0f, 8.0f, 160.0f, 180.0f, 56.0f, 688.0f, 136.0f, 792.0f, 770.0f, 136.0f, 792.0f, 774.0f, 56.0f, 1488.0f, 806.0f, 64.0f };
 		// (スマホ版 sideways: the panels a little shorter, the bar taller for a thumb.)
-		static const FCsLayout PhoneWide{142.0f, 10.0f, 96.0f, 180.0f, 56.0f, 688.0f, 136.0f, 770.0f, 770.0f, 136.0f, 770.0f, 774.0f, 56.0f, 1488.0f, 786.0f, 92.0f};
-		static const FCsLayout Upright{180.0f, 10.0f, 75.0f, 196.0f, 40.0f, 820.0f, 150.0f, 966.0f, 40.0f, 984.0f, 1440.0f, 820.0f, 40.0f, 820.0f, 1458.0f, 92.0f};
+		static const FCsLayout PhoneWide{ 108.0f, 8.0f, 168.0f, 178.0f, 56.0f, 688.0f, 136.0f, 770.0f, 770.0f, 136.0f, 770.0f, 774.0f, 56.0f, 1488.0f, 786.0f, 92.0f };
+		static const FCsLayout Upright{ 144.0f, 8.0f, 156.0f, 196.0f, 40.0f, 820.0f, 150.0f, 966.0f, 40.0f, 984.0f, 1440.0f, 820.0f, 40.0f, 820.0f, 1458.0f, 92.0f };
 		return UChaosImpactMenuWidget::IsUprightCanvas() ? Upright : UChaosImpactMenuWidget::IsPhoneBuild() ? PhoneWide : Wide;
 	}
 
@@ -174,14 +174,51 @@ namespace
 	}
 }
 
+int32 UChaosImpactCharacterSelect::GetRandomTileIndex()
+{
+	// スマホ版はリストの最後、PC/TV版（4x5グリッド）は20マス目（インデックス19＝一番右下）
+	return UChaosImpactMenuWidget::IsPhoneBuild() ? ChaosImpactRoster::Num() : (GetTileCount() - 1);
+}
+
 bool UChaosImpactCharacterSelect::IsTileUnlocked(const int32 Tile)
 {
+	if (Tile == GetRandomTileIndex())
+	{
+		return true;
+	}
 	// (2026-11-22) 元ドッチ・ボール大統領: once solo mode has been cleared (a silhouette, ？？？, till then).
 	if (Tile == ChaosImpactRoster::PresidentIndex && !ChaosImpactSolo::IsGameCleared())
 	{
 		return false;
 	}
 	return Tile >= 0 && Tile < ChaosImpactRoster::Num();
+}
+
+void UChaosImpactCharacterSelect::PickRandomCharacter(const int32 Player)
+{
+	if (!Slots.IsValidIndex(Player))
+	{
+		return;
+	}
+	// 解放済みのキャラだけを候補に集める
+	TArray<int32> Candidates;
+	for (int32 i = 0; i < ChaosImpactRoster::Num(); ++i)
+	{
+		if (IsTileUnlocked(i))
+		{
+			Candidates.Add(i);
+		}
+	}
+	if (Candidates.IsEmpty())
+	{
+		return;
+	}
+	FSlot& Slot = Slots[Player];
+	Slot.Character = Candidates[FMath::RandRange(0, Candidates.Num() - 1)];
+	Slot.Preset = INDEX_NONE;
+	// 色も被らない範囲でランダムに選ぶ
+	const int32 RandomStartColour = FMath::RandRange(0, ChaosImpactRoster::ColourCount - 1);
+	Slot.Colour = FindFreeColour(Player, Slot.Character, RandomStartColour, 1);
 }
 
 bool UChaosImpactCharacterSelect::IsPhoneGrid() const
@@ -218,8 +255,8 @@ FBox2D UChaosImpactCharacterSelect::GetTileRect(const int32 Tile) const
 
 int32 UChaosImpactCharacterSelect::GetShownTileCount() const
 {
-	// (スマホ版: only the fighters there are; no locked card.)
-	return IsPhoneGrid() ? PhoneCardCount() : GetTileCount();
+	// スマホ版はキャラ数+1、PC/TV版は全マス（20マス）を表示する
+	return IsPhoneGrid() ? PhoneCardCount() + 1 : GetTileCount();
 }
 
 bool UChaosImpactCharacterSelect::IsTileInView(const int32 Tile) const
@@ -731,6 +768,20 @@ void UChaosImpactCharacterSelect::PressConfirm(const int32 Player)
 		if (!IsTileUnlocked(Slot.Cursor))
 		{
 			ChaosImpactSfx::Play2D(Controller.Get(), EChaosImpactSfx::UiDeny);
+			return;
+		}
+		if (Slot.Cursor == GetRandomTileIndex())
+		{
+			ChaosImpactSfx::Play2D(Controller.Get(), EChaosImpactSfx::UiReady);
+			PickRandomCharacter(Player);
+			SetStep(Player, EStep::Done);
+			Slot.ChangedAt = Slot.StepAt;
+			RefreshPreview(Player);
+			Commit(Player);
+			if (Previews.IsValidIndex(Player) && IsValid(Previews[Player]))
+			{
+				Previews[Player]->PlayReady();
+			}
 			return;
 		}
 		ChaosImpactSfx::Play2D(Controller.Get(), EChaosImpactSfx::UiSelect);
@@ -1339,7 +1390,25 @@ int32 UChaosImpactCharacterSelect::Paint(const FGeometry& Design, FSlateWindowEl
 		const FPainter I{IconSpace, Elements, IconLayer, In};
 		const FPainter IFace{IconSpace, Elements, IconLayer + 1, In};
 		const FPainter ILabel{IconSpace, Elements, IconLayer + 2, In};
-		if (bUnlocked)
+		if (Tile == GetRandomTileIndex())
+		{
+			// おまかせタイルの描画
+			RoundBox(I, 0.0f, 0.0f, TW, TH, 22.0f, Here.IsEmpty()
+				? FLinearColor(0.08f, 0.05f, 0.22f, 1.0f)
+				: FMath::Lerp(FLinearColor(0.14f, 0.08f, 0.36f, 1.0f), ActiveAccent, 0.35f));
+			RoundFrame(I, 1.5f, 1.5f, TW - 3.0f, TH - 3.0f, 21.0f,
+				Here.IsEmpty() ? WithAlpha(Gold, 0.55f) : WithAlpha(Paper, 0.85f), 2.5f);
+			I.Text(TEXT("?"), TW * 0.5f, TH * 0.12f, bPhoneGrid ? 72.0f : 56.0f,
+				Here.IsEmpty() ? Gold : Paper, ETextAlign::Center, TEXT("BlackItalic"), 2.0f, Ink);
+
+			const float PlateY = TH - PlateH - 6.0f;
+			RoundBox(ILabel, 6.0f, PlateY, TW - 12.0f, PlateH, 10.0f, FLinearColor(0.005f, 0.01f, 0.025f, 0.92f));
+			ILabel.Box(14.0f, PlateY + 1.0f, TW - 28.0f, 2.5f, Here.IsEmpty() ? WithAlpha(Gold, 0.75f) : ActiveAccent);
+			const float FontSize = bPhoneGrid ? 22.0f : 15.0f;
+			ILabel.Text(TEXT("おまかせ"), TW * 0.5f, bPhoneGrid ? PlateY + PlateH * 0.5f - FontSize * 0.72f : PlateY + 2.5f,
+				FontSize, Here.IsEmpty() ? Gold : Paper, ETextAlign::Center, TEXT("Black"), 1.5f, Ink);
+		}
+		else if (bUnlocked)
 		{
 			const auto ModelKind = ChaosImpactRoster::Get(Tile).Kind;
 			const FLinearColor TopCard = Here.IsEmpty()
@@ -1637,7 +1706,7 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 	const FPainter Back{Space, Elements, Layer, In};
 	const FPainter Photo{Space, Elements, Layer + 1, In};
 	const bool bOnLockedTile = Slot.Step == EStep::Character && !IsTileUnlocked(Slot.Cursor);
-
+	const bool bOnRandomTile = Slot.Step == EStep::Character && Slot.Cursor == GetRandomTileIndex();
 	// Window: dark, rounded, lit in the player's colour once they are done.
 	RoundBox(Back, 0.0f, 0.0f, W, H, 30.0f, FLinearColor(0.012f, 0.02f, 0.048f, 0.94f));
 	RoundBox(Back, 0.0f, 0.0f, W, H, 30.0f, WithAlpha(Swatch, bDone ? 0.22f : 0.08f));
@@ -1714,7 +1783,13 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 	// Framed 3D viewport card behind the character render
 	RoundBox(Back, PictureX - 4.0f, PictureY - 2.0f, PictureW + 8.0f, PictureH + 4.0f, 20.0f, FLinearColor(0.008f, 0.012f, 0.03f, 0.85f));
 	RoundFrame(C, PictureX - 4.0f, PictureY - 2.0f, PictureW + 8.0f, PictureH + 4.0f, 20.0f, WithAlpha(Accent, 0.32f), 2.0f);
-	if (PictureBrushes.IsValidIndex(Player))
+	if (bOnRandomTile)
+	{
+		// おまかせ選択中は3Dモデルの代わりに大きな「？」を表示
+		C.Text(TEXT("?"), PictureX + PictureW * 0.5f, PictureY + PictureH * 0.25f, PictureH * 0.45f,
+			Gold, ETextAlign::Center, TEXT("BlackItalic"), 4.0f, Ink);
+	}
+	else if (PictureBrushes.IsValidIndex(Player))
 	{
 		FSlateBrush& Picture = PictureBrushes[Player];
 		Picture.SetUVRegion(FBox2f(FVector2f(0.0f, VisibleTop), FVector2f(1.0f, VisibleTop + VisibleHeight)));
@@ -1731,13 +1806,13 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 	// (A small window's カスタムカラー row takes the bio's place while it is open.)
 	const bool bRowOverBio = Slot.Step != EStep::Character && !Info.bColourVariants && PresetCount(Slot.Character) > 0
 		&& !bWide && !bBigWindow;
-	const bool bHasDesc1 = !bOnLockedTile && !bRowOverBio && Info.DescriptionLine1 && *Info.DescriptionLine1;
-	const bool bHasDesc2 = !bOnLockedTile && !bRowOverBio && Info.DescriptionLine2 && *Info.DescriptionLine2;
+	const bool bHasDesc1 = !bOnLockedTile && !bRowOverBio && (bOnRandomTile || (Info.DescriptionLine1 && *Info.DescriptionLine1));
+	const bool bHasDesc2 = !bOnLockedTile && !bRowOverBio && (bOnRandomTile || (Info.DescriptionLine2 && *Info.DescriptionLine2));
 	// A bio of more than two lines takes the room down to whatever is below it, all its lines at one size that fits.
 	TArray<FString> LongBio;
-	if (!bOnLockedTile && !bRowOverBio && *Info.DescriptionLine3)
+	if (!bOnLockedTile && !bOnRandomTile && !bRowOverBio && *Info.DescriptionLine3)
 	{
-		for (const TCHAR* Line : {Info.DescriptionLine1, Info.DescriptionLine2, Info.DescriptionLine3, Info.DescriptionLine4, Info.DescriptionLine5})
+		for (const TCHAR* Line : { Info.DescriptionLine1, Info.DescriptionLine2, Info.DescriptionLine3, Info.DescriptionLine4, Info.DescriptionLine5 })
 		{
 			if (*Line) { LongBio.Add(Line); }
 		}
@@ -1776,7 +1851,9 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 			: bHasDesc1 ? 48.0f * BigName + (bHasDesc2 ? 2.0f : 1.0f) * 21.0f * Big + 8.0f : 50.0f * BigName;
 		RoundBox(Back, BannerX, NameY - 4.0f, BannerW, BannerH, 14.0f, FLinearColor(0.006f, 0.01f, 0.025f, 0.82f));
 		C.Box(BannerX + 10.0f, NameY + 42.0f * BigName, BannerW - 20.0f, 2.5f, WithAlpha(Accent, 0.75f));
-		C.Text(bOnLockedTile ? FString(TEXT("NO.??")) : FString::Printf(TEXT("FIGHTER NO.%02d"), Slot.Character + 1),
+		C.Text(bOnLockedTile ? FString(TEXT("NO.??"))
+			: bOnRandomTile ? FString(TEXT("RANDOM"))
+			: FString::Printf(TEXT("FIGHTER NO.%02d"), Slot.Character + 1),
 			bWide ? NameX : W * 0.5f, NameY - 19.0f * BigName, 12.5f * BigName, WithAlpha(Accent, 0.9f), NameAlign, TEXT("BlackItalic"));
 	}
 	else
@@ -1785,7 +1862,9 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 			FLinearColor(0.006f, 0.01f, 0.025f, 0.82f));
 	}
 	// (A long name, as 元ドッチ・ボール大統領, shrinks to stay inside its banner.)
-	const FString ShownName = bOnLockedTile ? FString(TEXT("？？？")) : FString(Info.Name);
+	const FString ShownName = bOnLockedTile ? FString(TEXT("？？？"))
+		: bOnRandomTile ? FString(TEXT("おまかせ"))
+		: FString(Info.Name);
 	const float NameRoom = bWide ? W - NameX - 34.0f : bBigWindow ? W - 76.0f : W - 40.0f;
 	const float NameSize = ChaosImpactPaint::HudFit(ShownName, (bWide || bBigWindow ? 32.0f : 20.0f) * BigName, NameRoom, TEXT("Black"));
 	C.Text(ShownName, NameX, NameY, NameSize, bOnLockedTile ? Muted : Paper, NameAlign, TEXT("Black"), 2.0f, Ink);
@@ -1795,21 +1874,23 @@ void UChaosImpactCharacterSelect::PaintWindow(const int32 Player, const FGeometr
 	}
 	if (bHasDesc1 && LongBio.IsEmpty())
 	{
+		const TCHAR* Desc1 = bOnRandomTile ? TEXT("全ファイターの中からランダムでえらびます") : Info.DescriptionLine1;
+		const TCHAR* Desc2 = bOnRandomTile ? TEXT("どのキャラが出るかはおたのしみ！") : Info.DescriptionLine2;
 		// (Both lines at one size that fits the banner.)
 		const float DescRoom = bWide ? W - NameX - 28.0f : bBigWindow ? W - 76.0f : W - 40.0f;
 		float DescFontSize = (bWide ? 14.5f : bBigWindow ? 15.5f : 11.5f) * Big;
-		DescFontSize = FMath::Min(DescFontSize, ChaosImpactPaint::HudFit(Info.DescriptionLine1, DescFontSize, DescRoom, TEXT("Bold")));
+		DescFontSize = FMath::Min(DescFontSize, ChaosImpactPaint::HudFit(Desc1, DescFontSize, DescRoom, TEXT("Bold")));
 		if (bHasDesc2)
 		{
-			DescFontSize = FMath::Min(DescFontSize, ChaosImpactPaint::HudFit(Info.DescriptionLine2, DescFontSize, DescRoom, TEXT("Bold")));
+			DescFontSize = FMath::Min(DescFontSize, ChaosImpactPaint::HudFit(Desc2, DescFontSize, DescRoom, TEXT("Bold")));
 		}
 		const float DescY1 = NameY + (bWide || bBigWindow ? 48.0f * BigName : 30.0f);
 		const float DescY2 = DescY1 + (bWide || bBigWindow ? 21.0f : 16.0f) * Big;
 		const FLinearColor DescCol = FMath::Lerp(Paper, Muted, 0.2f);
-		C.Text(Info.DescriptionLine1, NameX, DescY1, DescFontSize, DescCol, NameAlign, TEXT("Bold"), 1.0f, Ink);
+		C.Text(Desc1, NameX, DescY1, DescFontSize, DescCol, NameAlign, TEXT("Bold"), 1.0f, Ink);
 		if (bHasDesc2)
 		{
-			C.Text(Info.DescriptionLine2, NameX, DescY2, DescFontSize, DescCol, NameAlign, TEXT("Bold"), 1.0f, Ink);
+			C.Text(Desc2, NameX, DescY2, DescFontSize, DescCol, NameAlign, TEXT("Bold"), 1.0f, Ink);
 		}
 	}
 	if (!bWide && Slot.Step == EStep::Character)

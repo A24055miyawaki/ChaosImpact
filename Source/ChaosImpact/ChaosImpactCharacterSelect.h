@@ -29,7 +29,7 @@ class UChaosImpactCharacterSelect : public UObject
 
 public:
 	static constexpr int32 GridColumns = 4;
-	static constexpr int32 GridRows = 4;
+	static constexpr int32 GridRows = 5;
 
 	/** Where a player is: moving over the icons, choosing a colour for their character, or done. */
 	enum class EStep : uint8
@@ -96,6 +96,7 @@ public:
 	bool IsStarting() const { return bStarting; }
 	static int32 GetTileCount() { return GridColumns * GridRows; }
 	static bool IsTileUnlocked(int32 Tile);
+	static int32 GetRandomTileIndex();
 	/** Where an icon is, in design space (スマホ版: a card, where the list is scrolled to now). */
 	FBox2D GetTileRect(int32 Tile) const;
 	/** The icons shown: every tile, or (スマホ版) only the fighters there are. */
@@ -168,6 +169,7 @@ private:
 	void Commit(int32 Player);
 	void RefreshPreview(int32 Player);
 	void SetStep(int32 Player, EStep Step);
+	void PickRandomCharacter(int32 Player);
 	FVector2D TileOrigin(int32 Tile) const;
 	FVector2D TileSize() const;
 	bool IsTileInView(int32 Tile) const;

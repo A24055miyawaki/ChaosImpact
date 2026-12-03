@@ -748,6 +748,8 @@ AChaosImpactHazardZone::AChaosImpactHazardZone()
 	// Short-lived and important to read: every screen gets it wherever it happens.
 	bAlwaysRelevant = true;
 	SetNetUpdateFrequency(10.0f);
+	// (As soon as it appears, ahead of the rest: a replay's recording too, which gets only a sliver of each frame.)
+	NetPriority = 3.0f;
 
 	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
 	SetRootComponent(SceneRoot);

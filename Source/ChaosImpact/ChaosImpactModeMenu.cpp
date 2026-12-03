@@ -355,6 +355,22 @@ namespace
 			Icon.Line(FVector2D(R, At.Y), FVector2D(R + Unit * 0.5f, At.Y), WithAlpha(Gold, Lit), 5.0f);
 			Icon.Disc(FVector2D(R + Unit * 0.66f, At.Y), Unit * (0.16f + 0.03f * FMath::Sin(Time * 4.0f) * B), WithAlpha(Gold, Lit));
 		}
+		else if (Kind == TEXT("replay"))
+		{
+			// (2026-12-01) A play mark inside an arrow going back round (rewinding), the arrow turning slowly.
+			const float Turn = Time * 50.0f * Live;
+			const float Radius = Unit * 0.72f;
+			Icon.Arc(At, Radius, Turn + 40.0f, Turn + 330.0f, Mark, 5.0f);
+			const float Start = FMath::DegreesToRadians(Turn + 40.0f);
+			const FVector2D Out(FMath::Cos(Start), FMath::Sin(Start));
+			const FVector2D Along(-Out.Y, Out.X);
+			const FVector2D Tip = At + Out * Radius;
+			HudPoly(Icon, {Tip - Along * Unit * 0.24f, Tip + Along * Unit * 0.08f + Out * Unit * 0.2f, Tip + Along * Unit * 0.08f - Out * Unit * 0.2f},
+				SolidFill(Mark), 1);
+			const float Play = Unit * (0.34f + 0.03f * FMath::Sin(Time * 4.0f) * B);
+			HudPoly(HudAbove(Icon, 1), {At + FVector2D(-Play * 0.45f, -Play * 0.6f), At + FVector2D(Play * 0.65f, 0.0), At + FVector2D(-Play * 0.45f, Play * 0.6f)},
+				SolidFill(WithAlpha(Gold, 0.5f + 0.5f * B)), 1);
+		}
 	}
 }
 
@@ -396,7 +412,8 @@ FString ChaosImpactModeMenu::Tagline(const FString& Kind)
 		: Kind == TEXT("settings") ? TEXT("操作・画面・音")
 		: Kind == TEXT("local") ? TEXT("この1台でいっしょに")
 		: Kind == TEXT("online") ? TEXT("インターネットで対戦")
-		: Kind == TEXT("tourney") ? TEXT("トーナメントをひらく") : TEXT("");
+		: Kind == TEXT("tourney") ? TEXT("トーナメントをひらく")
+		: Kind == TEXT("replay") ? TEXT("バトルを見返す") : TEXT("");
 }
 
 FString ChaosImpactModeMenu::Detail(const FString& Kind)
@@ -434,7 +451,23 @@ FString ChaosImpactModeMenu::Detail(const FString& Kind)
 		: Kind == TEXT("local") ? TEXT("1台で最大4人まで。CPUを入れて対戦もできる")
 		: Kind == TEXT("online") ? TEXT("ランダムマッチ・合言葉マッチ・トーナメント・戦績")
 		: Kind == TEXT("tourney") ? TEXT("この1台でトーナメントをひらく。1対1の勝ちぬき戦")
-		: Kind == TEXT("vsback") ? TEXT("モード選択にもどる") : TEXT("");
+		: Kind == TEXT("replay") ? TEXT("VSのバトルのリプレイを見る。一時停止・巻き戻し・早送り、好きな選手の視点で")
+		: Kind == TEXT("vsback") ? TEXT("モード選択にもどる")
+		// (2026-12-01) The replay list's bar.
+		: Kind == TEXT("replay_row") ? TEXT("このリプレイを再生する。右で保存・削除")
+		: Kind == TEXT("replay_play") ? TEXT("選んだリプレイを再生する。一時停止・巻き戻し・早送り・選手の視点")
+		: Kind == TEXT("replay_save") ? TEXT("前回のバトルを保存して残す（30件まで）")
+		: Kind == TEXT("replay_full") ? TEXT("保存は30件まで。古いリプレイを削除すると保存できる")
+		: Kind == TEXT("replay_delete") ? TEXT("このリプレイを削除する（確認があります）")
+		: Kind == TEXT("replay_yes") ? TEXT("このリプレイを削除する。元に戻せません")
+		: Kind == TEXT("replay_no") ? TEXT("削除をやめる")
+		: Kind == TEXT("replay_page") ? TEXT("リストの前のページ・次のページ")
+		: Kind == TEXT("replayback") ? TEXT("VSモードにもどる")
+		// (2026-12-01) Stage select's bar.
+		: Kind == TEXT("stage") ? TEXT("このステージではじめる")
+		: Kind == TEXT("stagerandom") ? TEXT("ステージをくじで決めてはじめる")
+		: Kind == TEXT("stagego") ? TEXT("左に出ているステージではじめる")
+		: Kind == TEXT("stageback") ? TEXT("ルールの画面にもどる") : TEXT("");
 }
 
 void ChaosImpactModeMenu::PaintTile(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer, const FTile& Tile,
@@ -447,7 +480,8 @@ void ChaosImpactModeMenu::PaintTile(const FGeometry& Design, FSlateWindowElement
 	const float B = EaseOut(Blend);
 	const FLinearColor Accent = Tile.Accent;
 	const bool bBack = Tile.Kind == TEXT("back") || Tile.Kind == TEXT("vsback") || Tile.Kind == TEXT("localback") || Tile.Kind == TEXT("quit")
-		|| Tile.Kind == TEXT("quitarmed") || Tile.Kind == TEXT("phone") || Tile.Kind == TEXT("settingsbar");
+		|| Tile.Kind == TEXT("quitarmed") || Tile.Kind == TEXT("phone") || Tile.Kind == TEXT("settingsbar") || Tile.Kind == TEXT("replayback")
+		|| Tile.Kind == TEXT("stageback");
 
 	// A way back: a slim leaning bar with an arrow, filling white once chosen.
 	if (bBack)

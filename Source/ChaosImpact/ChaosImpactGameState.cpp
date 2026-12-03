@@ -256,7 +256,7 @@ TArray<AChaosImpactPlayerState*> AChaosImpactGameState::GetMembersInJoinOrder() 
 	for (APlayerState* State : PlayerArray)
 	{
 		if (AChaosImpactPlayerState* Member = Cast<AChaosImpactPlayerState>(State);
-			Member && !Member->IsInactive() && !Member->IsABot() && !Member->bSpectating)
+			Member && !Member->IsInactive() && !Member->IsABot() && !Member->bSpectating && !Member->IsOnlyASpectator())
 		{
 			Members.Add(Member);
 		}
@@ -320,7 +320,7 @@ TArray<AChaosImpactPlayerState*> AChaosImpactGameState::GetCompetitors(const boo
 		for (APlayerState* State : PlayerArray)
 		{
 			if (AChaosImpactPlayerState* Member = Cast<AChaosImpactPlayerState>(State);
-				Member && Member->IsABot() && !Member->IsInactive())
+				Member && Member->IsABot() && !Member->IsInactive() && !Member->IsOnlyASpectator())
 			{
 				CPUs.Add(Member);
 			}

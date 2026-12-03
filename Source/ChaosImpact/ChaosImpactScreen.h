@@ -87,6 +87,8 @@ enum class EChaosImpactScreen : uint8
 	MemberCards,
 	/** (2026-11-26) マイルーム: the アドベンチャー's scenes to watch again (ChaosImpactMovies). */
 	MovieRoom,
+	/** (2026-12-01) VS: the saved replays and the last battle (play, save, delete). */
+	ReplayList,
 };
 
 /** Which mode the player-count and controller-assignment screens are setting up. */

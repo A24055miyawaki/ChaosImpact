@@ -529,6 +529,13 @@ private:
 	/** ステージ6 (the molten core foundry). */
 	UPROPERTY(EditDefaultsOnly, Category="Chaos Impact|Versus", meta=(AllowPrivateAccess="true"))
 	TSubclassOf<AChaosImpactStageBase> ForgeStageClass;
+	/** ステージ7-9 (2026-12-01: the castle under cherry blossom, the lagoon, ホワイトボールハウス). */
+	UPROPERTY(EditDefaultsOnly, Category="Chaos Impact|Versus", meta=(AllowPrivateAccess="true"))
+	TSubclassOf<AChaosImpactStageBase> SakuraStageClass;
+	UPROPERTY(EditDefaultsOnly, Category="Chaos Impact|Versus", meta=(AllowPrivateAccess="true"))
+	TSubclassOf<AChaosImpactStageBase> LagoonStageClass;
+	UPROPERTY(EditDefaultsOnly, Category="Chaos Impact|Versus", meta=(AllowPrivateAccess="true"))
+	TSubclassOf<AChaosImpactStageBase> HallStageClass;
 	/** ランクマッチ's arena (カオスアリーナ), used by every duel whatever stage is chosen. */
 	UPROPERTY(EditDefaultsOnly, Category="Chaos Impact|Versus", meta=(AllowPrivateAccess="true"))
 	TSubclassOf<AChaosImpactStageBase> DuelStageClass;

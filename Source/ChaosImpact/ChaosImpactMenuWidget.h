@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "ChaosImpactScreen.h"
+#include "ChaosImpactReplays.h"
 #include "ChaosImpactMenuWidget.generated.h"
 
 class UTexture2D;
@@ -296,6 +297,43 @@ private:
 	int32 PaintMemberCards(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float T) const;
 	/** (2026-11-26) ムービー: the アドベンチャー's scenes as cards (seen ones open), to play again. */
 	int32 PaintMovieRoom(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float T) const;
+
+	/**
+	 * (2026-12-01) リプレイ: the rows (the last battle first while it is not saved, then the saved ones, newest first), the
+	 * first row on the page (the list scrolls), the row chosen (its card beside the list; 再生 / 保存 / 削除 act on it), and
+	 * 削除's question being asked.
+	 */
+	TArray<FChaosImpactReplayInfo> ReplayRows;
+	int32 ReplayTop = 0;
+	int32 ReplayPick = 0;
+	bool bReplayConfirm = false;
+	/** When the chosen row last changed (the card slides in again). */
+	double ReplayPickedAt = 0.0;
+	/** A replay's stage picture (the stage select's), or null. */
+	const FSlateBrush* ReplayStagePicture(const FChaosImpactReplayInfo& Info) const;
+	/** What the bar says about an entry (ChaosImpactModeMenu::Detail's kind). */
+	FString ReplayEntryKind(int32 Index) const;
+	/** A click or a tap is confirming (a row not chosen yet is chosen first, not played). */
+	bool bPointerConfirm = false;
+	void OpenReplayList();
+	void RefreshReplayRows();
+	void BuildReplayListEntries();
+	int32 ReplayEntryOf(const FString& Detail) const;
+	/** The row an entry shows (INDEX_NONE: a button). */
+	int32 ReplayRowOf(int32 EntryIndex) const;
+	void ScrollReplayRows(int32 Rows);
+	void PickReplayRow(int32 Row);
+	void NavigateReplayList(FKey Key);
+	void ConfirmReplayList();
+	int32 PaintReplayList(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float T) const;
+	/** Stage select (2026-12-01): the stage under the cursor large on the left, every stage and おまかせ small on the
+	 *  right, このステージで決定. StagePreview: the card shown large (it stays while the cursor is on a button). */
+	int32 PaintStageSelect(const FGeometry& Design, FSlateWindowElementList& Elements, int32 Layer, float T) const;
+	mutable int32 StagePreview = 0;
+	mutable double StagePreviewAt = 0.0;
+	/** A press on the card already shown large chooses it; on another card, shows that one first (a finger has no
+	 *  cursor to show it beforehand). */
+	bool bStagePressOnPreview = true;
 
 	/** 訓練場's lesson list. */
 	UPROPERTY(Transient)

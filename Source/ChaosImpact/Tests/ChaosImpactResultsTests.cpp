@@ -5,6 +5,7 @@
 #include "ChaosImpactPlayerController.h"
 #include "Framework/Application/SlateApplication.h"
 #include "ChaosImpactResults.h"
+#include "ChaosImpactReplays.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/App.h"
@@ -76,10 +77,27 @@ namespace
 				FSlateApplication::Get().ProcessKeyDownEvent(FKeyEvent(EKeys::Gamepad_FaceButton_Right, FModifierKeysState(), 0, false, 0, 0));
 				Test->TestEqual(TEXT("A button goes on to the numbers"), Results->GetPage(), 1);
 				// Four rows (each picks whose line the graph shows), the arrow to the awards (when they are on), and the
-				// three choices.
+				// three choices and リプレイを保存 (2026-12-01).
 				const int32 Arrow = UChaosImpactResultsView::bAwardsEnabled ? 1 : 0;
-				Test->TestEqual(TEXT("…with the rows, the awards arrow and the rematch menu"), PC->GetMenuWidget()->GetEntryCount(), 7 + Arrow);
+				Test->TestEqual(TEXT("…with the rows, the awards arrow, the rematch menu and the replay's save"), PC->GetMenuWidget()->GetEntryCount(), 8 + Arrow);
 				Test->TestEqual(TEXT("The cursor starts on もう一度"), PC->GetMenuWidget()->GetSelectedIndex(), 4 + Arrow);
+				// リプレイを保存 (the last choice): the battle is saved, and the button says so.
+				if (UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(PC))
+				{
+					const int32 Before = Replays->ListSaved().Num();
+					PC->GetMenuWidget()->Navigate(EKeys::Gamepad_DPad_Right);
+					PC->GetMenuWidget()->Navigate(EKeys::Gamepad_DPad_Right);
+					PC->GetMenuWidget()->Navigate(EKeys::Gamepad_DPad_Right);
+					Test->TestEqual(TEXT("Right three times: on リプレイを保存"), PC->GetMenuWidget()->GetSelectedIndex(), 7 + Arrow);
+					FSlateApplication::Get().ProcessKeyDownEvent(FKeyEvent(EKeys::Gamepad_FaceButton_Bottom, FModifierKeysState(), 0, false, 0, 0));
+					const TArray<FChaosImpactReplayInfo> Saved = Replays->ListSaved();
+					Test->TestEqual(TEXT("The battle's replay is saved"), Saved.Num(), Before + 1);
+					Test->TestTrue(TEXT("…and is the last battle"), Replays->IsLastSaved());
+					if (Saved.Num() == Before + 1)
+					{
+						Replays->Delete(Saved[0].Id);
+					}
+				}
 			}
 			if (Shot >= UE_ARRAY_COUNT(Shots) && bChecked)
 			{

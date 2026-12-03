@@ -4,6 +4,7 @@
 #include "ChaosImpactPlayerController.h"
 #include "ChaosImpactPhonePad.h"
 #include "Components/AudioComponent.h"
+#include "Engine/DemoNetDriver.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -261,6 +262,11 @@ namespace
 		if (!World && GEngine && GEngine->GameViewport)
 		{
 			World = GEngine->GameViewport->GetWorld();
+		}
+		// (リプレイ: none while it races through to a moment it was moved to.)
+		if (World && World->GetDemoNetDriver() && World->GetDemoNetDriver()->IsFastForwarding())
+		{
+			return nullptr;
 		}
 		return World && World->GetNetMode() != NM_DedicatedServer && !IsRunningCommandlet() ? World : nullptr;
 	}

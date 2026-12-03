@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactTrainingTarget.generated.h"
 
 class UPointLightComponent;
@@ -23,6 +24,12 @@ UCLASS(Blueprintable, meta=(DisplayName="Chaos Impact Training Target"))
 class AChaosImpactTrainingTarget : public AActor
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactTrainingTarget();

@@ -39,6 +39,12 @@ public:
     bool IsActive() const;
     double GetStunDeadline() const { return FMath::Max(State.StunnedUntil,ClientStunUntil); }
     bool CanStart() const;
+    /** Seconds until its owner can act again (stunned, rushing and recovering, stumbling after a miss); 0: free now. */
+    float GetBusySeconds() const
+    { return static_cast<float>(FMath::Max(0.0, FMath::Max3(GetStunDeadline(), State.Started+ActiveSeconds+RecoverySeconds, State.WhiffUntil)-Now())); }
+    /** Seconds of the rush still to go (0: not rushing), and which way it goes. */
+    float GetRushSecondsLeft() const { return static_cast<float>(FMath::Max(0.0, State.Started+ActiveSeconds-Now())); }
+    FVector GetRushDirection() const { return FVector(State.Direction); }
     bool HandleKey(const FKey& Key, EInputEvent Event);
     bool HandleInput();
     void QueueSimpleDash();

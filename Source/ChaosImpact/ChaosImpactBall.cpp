@@ -239,7 +239,8 @@ void AChaosImpactBall::ObserveServerTime(const double ServerTime)
 
 void AChaosImpactBall::UpdateNetState()
 {
-	if (!HasAuthority() || bCosmeticPrediction || GetNetMode() == NM_Standalone || !GetWorld())
+	// (Offline too while a replay records the battle: its playback draws the ball from this, as a guest does.)
+	if (!HasAuthority() || bCosmeticPrediction || !ChaosImpactReplayNet::IsSeenElsewhere(this) || !GetWorld())
 	{
 		return;
 	}

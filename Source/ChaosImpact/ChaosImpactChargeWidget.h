@@ -143,6 +143,8 @@ public:
 	 * spectator camera pushes their values in each frame). bNewOne: someone else than before (no hit/heal flash for it).
 	 */
 	void SetWatchedShown(bool bShown, bool bNewOne = false) { bWatchedShown = bShown; if (bNewOne) { bHealthKnown = false; } }
+	/** 観戦's camera (the pawn, or a replay viewer's spectator), if this HUD is a spectator's. */
+	const class AChaosImpactSpectatorPawn* GetSpectatorCamera() const;
 	/** Whose HP and balls this HUD shows: the player's own character, or (観戦) the one followed. */
 	const class AChaosImpactCharacter* GetHudCharacter() const;
 	/** A mode with its own HUD (the removable battle royale) turns this whole HUD off: nothing here draws or takes the pointer. */

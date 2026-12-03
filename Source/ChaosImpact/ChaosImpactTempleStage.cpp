@@ -195,6 +195,8 @@ AChaosImpactTempleStage::AChaosImpactTempleStage()
 	{
 		BallPointOffsets.Add(FVector(TempleStage::CornerDirections[Corner] * 1750.0f, 0.0f));
 	}
+	ApplyLookUpgrade();
+	BuildDetailPass();
 }
 
 UStaticMeshComponent* AChaosImpactTempleStage::AddPart(USceneComponent* Parent, const FString& Name, UStaticMesh* Mesh,
@@ -1069,6 +1071,346 @@ void AChaosImpactTempleStage::Tick(const float DeltaSeconds)
 			const float Wave = 0.5f + 0.5f * FMath::Sin(LookClock * 2.2f - Index * 1.1f);
 			const float Base = Index == 0 ? 700.0f : Index == 1 ? 480.0f : 280.0f;
 			Glow->SetRelativeScale3D(FVector(Base / 70.0f, Base / 70.0f, (6.0f + 10.0f * Wave) / 13.0f));
+		}
+	}
+}
+
+// ===================================================================================================================
+// The look upgrade and the detail pass (2026-12-02, the user: "既存ステージのクオリティも同じような感じで細部まで上げて
+// ほしい", "追加パーツもそうだけどグラフィック上げてほしい"). Looks only: nothing below moves, resizes or adds a piece
+// that stops a player or a ball.
+
+void AChaosImpactTempleStage::ApplyLookUpgrade()
+{
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LkStone(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Rockwork.MI_CI_Rockwork"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LkStonePale(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkPale.MI_CI_RockworkPale"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LkStoneMoss(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkMoss.MI_CI_RockworkMoss"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LkStoneDark(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkDark.MI_CI_RockworkDark"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LkEarth(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Earth.MI_CI_Earth"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LkMoss(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Moss.MI_CI_Moss"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LkPine(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LeafPine.MI_CI_LeafPine"));
+
+	const FChaosImpactTempleAssets& A = Assets;
+	TInlineComponentArray<UStaticMeshComponent*> Pieces(this);
+	for (UStaticMeshComponent* Piece : Pieces)
+	{
+		// The great ring turns: a look drawn from world position would swim over its stones.
+		if (!Piece || Piece->GetAttachParent() == RingRoot.Get())
+		{
+			continue;
+		}
+		// (To leave the bobbing islets as they were too, add here: if (Piece->GetAttachParent() != SceneRoot) { continue; })
+		const FString PieceName = Piece->GetFName().ToString();
+		const UMaterialInterface* Worn = Piece->GetMaterial(0);
+		UMaterialInterface* Look = nullptr;
+		if (Worn == A.Pale)
+		{
+			// The plaza and the seals' stones, shafts, pillars, the pale kerb stones, the lip under the edge.
+			Look = LkStonePale.Object;
+		}
+		else if (Worn == A.Sand)
+		{
+			if (PieceName.StartsWith(TEXT("PathEdge")))
+			{
+				// A line inlaid along the paths: no surface to speak of.
+				continue;
+			}
+			if (Piece->GetStaticMesh() == A.Cone)
+			{
+				// The rock each island floats on.
+				Look = LkEarth.Object;
+			}
+			else if (PieceName.StartsWith(TEXT("LowWall")) || PieceName.StartsWith(TEXT("Kerb")) || PieceName.StartsWith(TEXT("Hang"))
+				|| PieceName.EndsWith(TEXT("Capital")) || PieceName.EndsWith(TEXT("Lintel")))
+			{
+				// Old stone left to the weather: moss on what looks up.
+				Look = LkStoneMoss.Object;
+			}
+			else
+			{
+				// Walked on or under cover: the altar's lowest step, plinths, the gates' bases.
+				Look = LkStone.Object;
+			}
+		}
+		else if (Worn == A.Dark)
+		{
+			Look = LkStoneDark.Object;
+		}
+		else if (Worn == A.Moss)
+		{
+			Look = LkMoss.Object;
+		}
+		else if (Worn == A.Pine)
+		{
+			Look = LkPine.Object;
+		}
+		if (Look)
+		{
+			Piece->SetMaterial(0, Look);
+		}
+	}
+}
+
+void AChaosImpactTempleStage::BuildDetailPass()
+{
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DtSphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DtRockFinder(TEXT("/Game/WaterMaterials/Meshes/SM_River_Rock.SM_River_Rock"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtStoneFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Rockwork.MI_CI_Rockwork"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtStonePaleFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkPale.MI_CI_RockworkPale"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtStoneMossFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkMoss.MI_CI_RockworkMoss"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtStoneDarkFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkDark.MI_CI_RockworkDark"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtEarthFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Earth.MI_CI_Earth"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtMossFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Moss.MI_CI_Moss"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtRockSandFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockSand.MI_CI_RockSand"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtLeafGreenFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LeafGreen.MI_CI_LeafGreen"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtLeafGoldFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LeafGold.MI_CI_LeafGold"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtTorchFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Torch.MI_CI_Torch"));
+
+	const FChaosImpactTempleAssets& A = Assets;
+	UStaticMesh* const SphereMesh = DtSphereFinder.Object;
+	UStaticMesh* const RockMesh = DtRockFinder.Object;
+	// (Should a kit look ever be missing, the stage's own stone stands in.)
+	UMaterialInterface* const Stone = DtStoneFinder.Succeeded() ? DtStoneFinder.Object.Get() : A.Sand;
+	UMaterialInterface* const StonePale = DtStonePaleFinder.Succeeded() ? DtStonePaleFinder.Object.Get() : A.Pale;
+	UMaterialInterface* const StoneMoss = DtStoneMossFinder.Succeeded() ? DtStoneMossFinder.Object.Get() : A.Sand;
+	UMaterialInterface* const StoneDark = DtStoneDarkFinder.Succeeded() ? DtStoneDarkFinder.Object.Get() : A.Dark;
+	UMaterialInterface* const Earth = DtEarthFinder.Succeeded() ? DtEarthFinder.Object.Get() : A.Sand;
+	UMaterialInterface* const MossLook = DtMossFinder.Succeeded() ? DtMossFinder.Object.Get() : A.Moss;
+	UMaterialInterface* const RockLook = DtRockSandFinder.Succeeded() ? DtRockSandFinder.Object.Get() : A.Sand;
+	UMaterialInterface* const LeafGreen = DtLeafGreenFinder.Succeeded() ? DtLeafGreenFinder.Object.Get() : A.Moss;
+	UMaterialInterface* const LeafGold = DtLeafGoldFinder.Succeeded() ? DtLeafGoldFinder.Object.Get() : A.Gold;
+	UMaterialInterface* const Torch = DtTorchFinder.Succeeded() ? DtTorchFinder.Object.Get() : A.NeonAmber;
+
+	// ---- Helpers (every piece: no collision).
+	const auto Dir = [](const float Degrees)
+	{
+		const float Radians = FMath::DegreesToRadians(Degrees);
+		return FVector(FMath::Cos(Radians), FMath::Sin(Radians), 0.0f);
+	};
+	// An inlay lying on a surface at Base (Base.Z the surface's height): Long along Yaw, Wide across, Top cm proud of it.
+	const auto Flat = [&](const FString& Name, UMaterialInterface* Material, const FVector& Base, const float Long, const float Wide,
+		const float Yaw, const float Top)
+	{
+		UStaticMeshComponent* Part = AddBox(SceneRoot, Name, Material, Base + FVector(0.0f, 0.0f, Top * 0.5f), FVector(Long, Wide, Top), Yaw, false, false);
+		Part->SetCastShadow(false);
+		return Part;
+	};
+	// The same from one point to another.
+	const auto Line = [&](const FString& Name, UMaterialInterface* Material, const FVector& From, const FVector& To, const float Wide,
+		const float Top)
+	{
+		const FVector Span = To - From;
+		return Flat(Name, Material, (From + To) * 0.5f, static_cast<float>(Span.Size2D()), Wide,
+			static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(Span.Y, Span.X))), Top);
+	};
+	// A block: Size its full size about Middle.
+	const auto Block = [&](USceneComponent* Parent, const FString& Name, UMaterialInterface* Material, const FVector& Middle,
+		const FVector& Size, const float Yaw, const bool bChamfer)
+	{
+		return AddPart(Parent, Name, bChamfer ? Assets.Chamfer : Assets.Cube, Material, Middle, Size / 100.0f, FRotator(0.0f, Yaw, 0.0f), false, true);
+	};
+	// A flat patch of moss (an ellipse 2 cm thick) with its underside at Base.
+	const auto MossPatch = [&](USceneComponent* Parent, const FString& Name, const FVector& Base, const float Long, const float Wide,
+		const float Yaw)
+	{
+		// (Not one clean ellipse, which reads as a sticker: a ragged clump of three, the two smaller ones off its rim.)
+		const FRotator Turned(0.0f, Yaw, 0.0f);
+		AddPart(Parent, Name + TEXT("B"), Assets.Cylinder, MossLook, Base + Turned.RotateVector(FVector(Long * 0.3f, Wide * 0.22f, 0.05f)),
+			FVector(Long * 0.44f / 100.0f, Wide * 0.5f / 100.0f, 0.02f), FRotator(0.0f, Yaw + 35.0f, 0.0f), false, false);
+		AddPart(Parent, Name + TEXT("C"), Assets.Cylinder, MossLook, Base + Turned.RotateVector(FVector(-Long * 0.26f, -Wide * 0.3f, 0.1f)),
+			FVector(Long * 0.36f / 100.0f, Wide * 0.3f / 100.0f, 0.02f), FRotator(0.0f, Yaw - 50.0f, 0.0f), false, false);
+		return AddPart(Parent, Name, Assets.Cylinder, MossLook, Base, FVector(Long * 0.62f / 100.0f, Wide * 0.62f / 100.0f, 0.02f), Turned, false, false);
+	};
+	// A real stone standing on Base (SM_River_Rock: about 140 x 148 x 77 at scale 1, its base at 0; sunk a little).
+	const auto Pebble = [&](USceneComponent* Parent, const FString& Name, const FVector& Base, const float Scale, const float Yaw)
+	{
+		return AddPart(Parent, Name, RockMesh, RockLook, Base - FVector(0.0f, 0.0f, 6.0f * Scale), FVector(Scale), FRotator(0.0f, Yaw, 0.0f), false, true);
+	};
+	// A clump of leaves: Size its full size about Middle.
+	const auto Leaves = [&](USceneComponent* Parent, const FString& Name, UMaterialInterface* Material, const FVector& Middle, const FVector& Size)
+	{
+		return AddPart(Parent, Name, SphereMesh, Material, Middle, Size / 100.0f, FRotator::ZeroRotator, false, true);
+	};
+
+	constexpr float InlayTop = 1.3f;
+	constexpr float Straight = DeckHalf - DeckCornerRadius;
+	const FVector SideOut[4] = {FVector(1.0f, 0.0f, 0.0f), FVector(0.0f, 1.0f, 0.0f), FVector(-1.0f, 0.0f, 0.0f), FVector(0.0f, -1.0f, 0.0f)};
+	// The kerb stones along a straight side, as BuildDeck lays them (18 of them, 227.8 apart, the same either side of the middle).
+	const int32 KerbCount = FMath::RoundToInt(Straight * 2.0f / 230.0f);
+	const float KerbStep = Straight * 2.0f / KerbCount;
+	constexpr float KerbLine = DeckHalf - 35.0f;
+	constexpr float KerbTop = 40.0f;
+
+	// ================================================================================== The plaza: a mosaic ring round the altar
+	for (int32 Index = 0; Index < 16; ++Index)
+	{
+		const float Yaw = Index * 22.5f;
+		Flat(FString::Printf(TEXT("DtMosaic%d"), Index), Index % 2 ? StoneDark : Stone, Dir(Yaw) * 830.0f, 100.0f, 230.0f, Yaw, InlayTop);
+	}
+	AddRing(SceneRoot, TEXT("DtMosaicIn"), A.Dark, FVector(0.0f, 0.0f, 0.6f), 765.0f, 3.0f);
+	AddRing(SceneRoot, TEXT("DtMosaicOut"), A.Dark, FVector(0.0f, 0.0f, 0.6f), 895.0f, 3.0f);
+	// Joints carved in the altar's lowest step (its top at 30; the gold ring swells well above them).
+	for (int32 Index = 0; Index < 8; ++Index)
+	{
+		const float Yaw = 22.5f + Index * 45.0f;
+		Flat(FString::Printf(TEXT("DtAltarSeam%d"), Index), A.Dark, Dir(Yaw) * 545.0f + FVector(0.0f, 0.0f, 30.0f), 180.0f, 9.0f, Yaw, 1.0f);
+	}
+
+	// ================================================================================== The four sides (each with its mirror half)
+	for (int32 Side = 0; Side < 4; ++Side)
+	{
+		const FVector Out = SideOut[Side];
+		const FVector Across(-Out.Y, Out.X, 0.0f);
+		const float SideYaw = Side * 90.0f;
+
+		// The border course inside the kerb, and a line round the seal's stone (outside it: the pillar's ground stays bare).
+		Flat(FString::Printf(TEXT("DtBand%d"), Side), A.Dark, Out * 2880.0f, 34.0f, Straight * 2.0f, SideYaw, InlayTop);
+		AddRing(SceneRoot, FString::Printf(TEXT("DtSealBorder%d"), Side), A.Dark, GetSealOffset(Side) + FVector(0.0f, 0.0f, 0.6f), SealRadius + 195.0f, 3.0f);
+
+		for (const float Sign : {-1.0f, 1.0f})
+		{
+			const int32 Mirror = Sign > 0.0f ? 1 : 0;
+			const FVector AcS = Across * Sign;
+			// A point Along cm out from the middle, Aside cm to this half's side, Height up.
+			const auto Spot = [&](const float Along, const float Aside, const float Height)
+			{
+				return Out * Along + AcS * Aside + FVector(0.0f, 0.0f, Height);
+			};
+
+			// ---- Floor: the lane from the court to the seal, a crack from the border toward the low wall, moss.
+			Line(FString::Printf(TEXT("DtLane%d_%d"), Side, Mirror), A.Sand, Spot(1100.0f, 200.0f, 0.0f), Spot(1606.0f, 200.0f, 0.0f), 20.0f, InlayTop);
+			Line(FString::Printf(TEXT("DtCrack%d_%d_0"), Side, Mirror), A.Dark, Spot(2862.0f, 1330.0f, 0.0f), Spot(2640.0f, 1255.0f, 0.0f), 9.0f, 1.0f);
+			Line(FString::Printf(TEXT("DtCrack%d_%d_1"), Side, Mirror), A.Dark, Spot(2640.0f, 1255.0f, 0.0f), Spot(2372.0f, 1304.0f, 0.0f), 9.0f, 1.0f);
+			MossPatch(SceneRoot, FString::Printf(TEXT("DtMossWall%d_%d"), Side, Mirror), Spot(2140.0f, 1238.0f, 0.4f), 260.0f, 150.0f, SideYaw);
+			// (A hair higher than the kerb's own moss patches, which it may meet.)
+			MossPatch(SceneRoot, FString::Printf(TEXT("DtMossKerb%d_%d"), Side, Mirror), Spot(3012.0f, 912.0f, 0.7f), 136.0f, 300.0f, SideYaw);
+			MossPatch(SceneRoot, FString::Printf(TEXT("DtMossFallen%d_%d"), Side, Mirror), Spot(2400.0f, 640.0f, 0.4f), 300.0f, 360.0f, SideYaw);
+
+			// ---- Rubble: at the low wall's inner end, and a piece by the fallen column.
+			Pebble(SceneRoot, FString::Printf(TEXT("DtRubble%d_%d_0"), Side, Mirror), Spot(1668.0f, 1126.0f, 0.0f), 0.34f, SideYaw + Sign * 40.0f);
+			Pebble(SceneRoot, FString::Printf(TEXT("DtRubble%d_%d_1"), Side, Mirror), Spot(1640.0f, 1204.0f, 0.0f), 0.22f, SideYaw + Sign * 115.0f);
+			Pebble(SceneRoot, FString::Printf(TEXT("DtRubble%d_%d_2"), Side, Mirror), Spot(2196.0f, 640.0f, 0.0f), 0.3f, SideYaw + Sign * 70.0f);
+
+			// ---- The low wall (LowWall<Side>_<Mirror>: middle at 1950 / 1150, 480 long along Out, 80 thick, 95 high).
+			// A footing course round its foot; a leafy band over it; a gilt-framed rune tablet through it (seen on both
+			// faces). The band and the tablet are single pieces through the wall, toward its outer end, so that in
+			// クラッシュボール they are cleared exactly when their wall is.
+			Block(SceneRoot, FString::Printf(TEXT("DtWallFoot%d_%d"), Side, Mirror), StoneDark, Spot(1950.0f, 1150.0f, 4.5f), FVector(520.0f, 116.0f, 9.0f), SideYaw, false);
+			Block(SceneRoot, FString::Printf(TEXT("DtWallVine%d_%d"), Side, Mirror), LeafGreen, Spot(2100.0f, 1150.0f, 49.9f), FVector(20.0f, 89.0f, 99.8f), SideYaw, false);
+			Block(SceneRoot, FString::Printf(TEXT("DtWallPlaque%d_%d"), Side, Mirror), A.Gold, Spot(1930.0f, 1150.0f, 50.0f), FVector(76.0f, 87.0f, 44.0f), SideYaw, false);
+			Block(SceneRoot, FString::Printf(TEXT("DtWallRune%d_%d"), Side, Mirror), A.RuneTeal, Spot(1930.0f, 1150.0f, 50.0f), FVector(56.0f, 89.0f, 24.0f), SideYaw, false);
+
+			// ---- Kerb, straight sides (each kerb stone: 70 deep, 200 long, its top at 40).
+			// A brazier on the third stone from the middle: a stem, a bronze bowl (a cone on its point), a flame.
+			const FVector Brazier = Spot(KerbLine, 2.5f * KerbStep, KerbTop);
+			AddCylinder(SceneRoot, FString::Printf(TEXT("DtBrazierStem%d_%d"), Side, Mirror), StoneDark, Brazier, 24.0f, 20.0f, false);
+			AddPart(SceneRoot, FString::Printf(TEXT("DtBrazierBowl%d_%d"), Side, Mirror), A.Cone, A.Gold, Brazier + FVector(0.0f, 0.0f, 32.0f),
+				FVector(0.62f, 0.62f, 0.32f), FRotator(180.0f, 0.0f, 0.0f), false, true);
+			AddPart(SceneRoot, FString::Printf(TEXT("DtBrazierFlame%d_%d"), Side, Mirror), A.Cone, Torch, Brazier + FVector(0.0f, 0.0f, 70.0f),
+				FVector(0.34f, 0.34f, 0.44f), FRotator::ZeroRotator, false, false);
+			// What is left of the balustrade on the fifth and sixth stones: two balusters still under a piece of rail, a
+			// broken one, a stump.
+			const float StoneA = 4.5f * KerbStep;
+			const float StoneB = 5.5f * KerbStep;
+			const float PostAt[4] = {StoneA - 75.0f, StoneA, StoneA + 75.0f, StoneB};
+			const float PostHigh[4] = {58.0f, 58.0f, 30.0f, 22.0f};
+			for (int32 Index = 0; Index < 4; ++Index)
+			{
+				AddCylinder(SceneRoot, FString::Printf(TEXT("DtBaluster%d_%d_%d"), Side, Mirror, Index), StonePale,
+					Spot(KerbLine + 8.0f, PostAt[Index], KerbTop), 24.0f, PostHigh[Index], false);
+			}
+			Block(SceneRoot, FString::Printf(TEXT("DtRail%d_%d"), Side, Mirror), Stone, Spot(KerbLine + 8.0f, StoneA - 37.5f, KerbTop + 58.0f + 7.0f),
+				FVector(32.0f, 128.0f, 14.0f), SideYaw, true);
+
+			// ---- Just off the edge: a boulder adrift, its top below the floor (the camera never meets it).
+			Pebble(SceneRoot, FString::Printf(TEXT("DtPerch%d_%d"), Side, Mirror), Spot(3790.0f, 830.0f, -250.0f), 2.6f, SideYaw + Sign * 50.0f);
+			AddPart(SceneRoot, FString::Printf(TEXT("DtPerchUnder%d_%d"), Side, Mirror), A.Cone, Earth, Spot(3790.0f, 830.0f, -390.0f),
+				FVector(3.0f, 3.0f, 3.0f), FRotator(180.0f, SideYaw, 0.0f), false, true);
+		}
+
+		// ---- Far off this side (14 m and more beyond the play square): an islet with a broken arch, and one with a tree.
+		// (They stand still: their looks are drawn from world position. Local X is Out, local Y is Across.)
+		USceneComponent* ArchRoot = CreateDefaultSubobject<USceneComponent>(FName(*FString::Printf(TEXT("DtArchIslet%d"), Side)));
+		ArchRoot->SetupAttachment(SceneRoot);
+		ArchRoot->SetRelativeLocation(Out * 5600.0f + Across * 2400.0f + FVector(0.0f, 0.0f, -200.0f));
+		ArchRoot->SetRelativeRotation(FRotator(0.0f, SideYaw, 0.0f));
+		AddPart(ArchRoot, FString::Printf(TEXT("DtArchTop%d"), Side), A.Cylinder, A.Floor, FVector(0.0f, 0.0f, -40.0f), FVector(10.0f, 10.0f, 0.4f),
+			FRotator::ZeroRotator, false, true);
+		AddPart(ArchRoot, FString::Printf(TEXT("DtArchRock%d"), Side), A.Cone, Earth, FVector(0.0f, 0.0f, -740.0f), FVector(10.2f, 10.2f, 14.0f),
+			FRotator(180.0f, 0.0f, 0.0f), false, true);
+		// The arch faces the temple: one pillar whole with half its lintel, the other broken off, the fallen half on the ground.
+		Block(ArchRoot, FString::Printf(TEXT("DtArchPillarA%d"), Side), StonePale, FVector(0.0f, -190.0f, 260.0f), FVector(110.0f, 110.0f, 520.0f), 0.0f, true);
+		Block(ArchRoot, FString::Printf(TEXT("DtArchPillarB%d"), Side), StonePale, FVector(0.0f, 190.0f, 120.0f), FVector(110.0f, 110.0f, 240.0f), 9.0f, true);
+		Block(ArchRoot, FString::Printf(TEXT("DtArchLintel%d"), Side), StoneMoss, FVector(0.0f, -95.0f, 560.0f), FVector(140.0f, 340.0f, 80.0f), 0.0f, true);
+		Block(ArchRoot, FString::Printf(TEXT("DtArchFallen%d"), Side), StoneMoss, FVector(-170.0f, 90.0f, 40.0f), FVector(120.0f, 230.0f, 80.0f), 28.0f, true);
+		MossPatch(ArchRoot, FString::Printf(TEXT("DtArchMoss%d"), Side), FVector(130.0f, 150.0f, 0.4f), 360.0f, 280.0f, 30.0f);
+		AddCylinder(ArchRoot, FString::Printf(TEXT("DtArchTrunk%d"), Side), A.Bark, FVector(200.0f, -330.0f, 0.0f), 44.0f, 210.0f, false);
+		Leaves(ArchRoot, FString::Printf(TEXT("DtArchLeafA%d"), Side), LeafGreen, FVector(200.0f, -330.0f, 290.0f), FVector(320.0f, 320.0f, 260.0f));
+		Leaves(ArchRoot, FString::Printf(TEXT("DtArchLeafB%d"), Side), LeafGreen, FVector(275.0f, -265.0f, 215.0f), FVector(220.0f, 220.0f, 180.0f));
+
+		USceneComponent* TreeRoot = CreateDefaultSubobject<USceneComponent>(FName(*FString::Printf(TEXT("DtTreeIslet%d"), Side)));
+		TreeRoot->SetupAttachment(SceneRoot);
+		TreeRoot->SetRelativeLocation(Out * 5300.0f - Across * 2700.0f + FVector(0.0f, 0.0f, -350.0f));
+		TreeRoot->SetRelativeRotation(FRotator(0.0f, SideYaw, 0.0f));
+		AddPart(TreeRoot, FString::Printf(TEXT("DtTreeTop%d"), Side), A.Cylinder, MossLook, FVector(0.0f, 0.0f, -40.0f), FVector(7.0f, 7.0f, 0.4f),
+			FRotator::ZeroRotator, false, true);
+		AddPart(TreeRoot, FString::Printf(TEXT("DtTreeRock%d"), Side), A.Cone, Earth, FVector(0.0f, 0.0f, -530.0f), FVector(7.14f, 7.14f, 9.8f),
+			FRotator(180.0f, 40.0f, 0.0f), false, true);
+		AddCylinder(TreeRoot, FString::Printf(TEXT("DtTreeTrunk%d"), Side), A.Bark, FVector(40.0f, -30.0f, 0.0f), 48.0f, 240.0f, false);
+		Leaves(TreeRoot, FString::Printf(TEXT("DtTreeLeafA%d"), Side), LeafGold, FVector(40.0f, -30.0f, 330.0f), FVector(340.0f, 340.0f, 280.0f));
+		Leaves(TreeRoot, FString::Printf(TEXT("DtTreeLeafB%d"), Side), LeafGold, FVector(125.0f, 45.0f, 255.0f), FVector(230.0f, 230.0f, 190.0f));
+		Pebble(TreeRoot, FString::Printf(TEXT("DtTreeStone%d"), Side), FVector(-170.0f, 110.0f, 0.0f), 1.1f, 35.0f);
+	}
+
+	// ================================================================================== The four corners (diagonals)
+	for (int32 Quarter = 0; Quarter < 4; ++Quarter)
+	{
+		const float WayYaw = 45.0f + Quarter * 90.0f;
+		const FVector Way = Dir(WayYaw);
+
+		// The border course carried round the rounded corner (it passes behind the gate), in five straight pieces.
+		const FVector Centre = Way * (Straight * UE_SQRT_2);
+		for (int32 Index = 0; Index < 5; ++Index)
+		{
+			const float Yaw = Quarter * 90.0f + (Index + 0.5f) * 18.0f;
+			Flat(FString::Printf(TEXT("DtBandArc%d_%d"), Quarter, Index), A.Dark, Centre + Dir(Yaw) * 820.0f, 262.0f, 34.0f, Yaw + 90.0f, InlayTop);
+		}
+
+		// Joints across the path to the gate (clear of the ball pad at 2475 and of the arrows from 2795).
+		const float SeamAt[3] = {1780.0f, 2080.0f, 2700.0f};
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			Flat(FString::Printf(TEXT("DtPathSeam%d_%d"), Quarter, Index), A.Sand, Way * SeamAt[Index], 14.0f, 516.0f, WayYaw, InlayTop);
+		}
+
+		// ---- The column (Column<Quarter>: foot at 1250 on the diagonal; plinth 210 square to 44, shaft 130 across to
+		// 344 with its rune ring at 120 and gilt ring at 314, capital 200 square to 384).
+		const FVector Column = Way * 1250.0f;
+		MossPatch(SceneRoot, FString::Printf(TEXT("DtMossCol%d"), Quarter), Column + FVector(0.0f, 0.0f, 0.5f), 336.0f, 336.0f, 0.0f);
+		AddRing(SceneRoot, FString::Printf(TEXT("DtColVineA%d"), Quarter), LeafGreen, Column + FVector(0.0f, 0.0f, 178.0f), 71.0f, 9.0f)
+			->SetRelativeRotation(FRotator(10.0f, WayYaw, 0.0f));
+		AddRing(SceneRoot, FString::Printf(TEXT("DtColVineB%d"), Quarter), LeafGreen, Column + FVector(0.0f, 0.0f, 250.0f), 71.0f, 8.0f)
+			->SetRelativeRotation(FRotator(-9.0f, WayYaw + 70.0f, 0.0f));
+		Block(SceneRoot, FString::Printf(TEXT("DtColStrand%d"), Quarter), LeafGreen, Column + Way * 66.0f + FVector(0.0f, 0.0f, 262.0f),
+			FVector(10.0f, 20.0f, 166.0f), WayYaw, false);
+		Flat(FString::Printf(TEXT("DtColCap%d"), Quarter), MossLook, Column + Way * 14.0f + FVector(0.0f, 0.0f, 384.0f), 150.0f, 110.0f, WayYaw + 20.0f, 2.0f);
+		Leaves(SceneRoot, FString::Printf(TEXT("DtColTuft%d"), Quarter), LeafGreen, Column + Way * 72.0f + FVector(0.0f, 0.0f, 396.0f), FVector(64.0f, 64.0f, 34.0f));
+
+		// ---- The gate (Portal<Quarter>: pillars 120 square at 290 either side of its middle, to 460; lintel 150 deep,
+		// 760 wide, 460-550). Moss and a crest stone on the lintel's top; a vine down each pillar's outer side. Nothing
+		// in the opening, on the rune strips or near the turning bands.
+		const FVector Gate = GetPortalOffset(Quarter);
+		const FVector Facing = GetPortalFacing(Quarter);
+		const FVector GateAcross(-Facing.Y, Facing.X, 0.0f);
+		const float GateYaw = WayYaw + 180.0f;
+		Flat(FString::Printf(TEXT("DtGateMoss%d"), Quarter), MossLook, Gate + FVector(0.0f, 0.0f, 550.0f), 96.0f, 420.0f, GateYaw, 2.0f);
+		// (No shadow, as the lintel itself casts none.)
+		Block(SceneRoot, FString::Printf(TEXT("DtGateCrest%d"), Quarter), StoneMoss, Gate + FVector(0.0f, 0.0f, 568.0f), FVector(110.0f, 170.0f, 36.0f), GateYaw, true)
+			->SetCastShadow(false);
+		for (const float Sign : {-1.0f, 1.0f})
+		{
+			Block(SceneRoot, FString::Printf(TEXT("DtGateVine%d_%d"), Quarter, Sign > 0.0f ? 1 : 0), LeafGreen,
+				Gate + GateAcross * Sign * 352.0f + Facing * 10.0f + FVector(0.0f, 0.0f, 340.0f), FVector(40.0f, 7.0f, 240.0f), GateYaw, false);
 		}
 	}
 }

@@ -220,6 +220,8 @@ AChaosImpactCyberStage::AChaosImpactCyberStage()
 	Look.VignetteIntensity = 0.36f;
 	Look.bOverride_WhiteTemp = true;
 	Look.WhiteTemp = 5400.0f;
+	ApplyLookUpgrade();
+	BuildDetailPass();
 }
 
 void AChaosImpactCyberStage::BuildCenterCourt()
@@ -1236,5 +1238,308 @@ void AChaosImpactCyberStage::Tick(const float DeltaSeconds)
 			const float Bob = FMath::Cos(LookClock * 2.1f + Index) * 35.0f;
 			Drone->SetRelativeLocation(CyberStage::Turn(FVector(5100.0f, Travel, 520.0f + Bob), Index));
 		}
+	}
+}
+
+// ===================================================================================================================
+// The look upgrade and the detail pass (2026-12-02, the user: "既存ステージのクオリティも同じような感じで細部まで上げて
+// ほしい", "追加パーツもそうだけどグラフィック上げてほしい"). Looks only: nothing below moves, resizes or adds a piece
+// that stops a player or a ball.
+
+void AChaosImpactCyberStage::ApplyLookUpgrade()
+{
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtWetRoad(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_SandWet.MI_CI_SandWet"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtRampTile(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PavingDark.MI_CI_PavingDark"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtGlossTile(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_TileNavy.MI_CI_TileNavy"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtRibbed(TEXT("/Game/ChaosImpact/Versus/Splash/M_CI_Corrugated.M_CI_Corrugated"));
+
+	UMaterialInterface* WetRoad = DtWetRoad.Succeeded() ? DtWetRoad.Object.Get() : nullptr;
+	UMaterialInterface* RampTile = DtRampTile.Succeeded() ? DtRampTile.Object.Get() : nullptr;
+	UMaterialInterface* GlossTile = DtGlossTile.Succeeded() ? DtGlossTile.Object.Get() : nullptr;
+	UMaterialInterface* Ribbed = DtRibbed.Succeeded() ? DtRibbed.Object.Get() : nullptr;
+
+	TInlineComponentArray<UStaticMeshComponent*> Pieces(this);
+	// Every piece whose name starts with InPrefix (and holds InAlso, when given) and still wears InOld gets InNew. Its
+	// CIPaint tag stays, so the palette goes on tinting it with the same colour.
+	const auto Reskin = [&Pieces](const TCHAR* InPrefix, const TCHAR* InAlso, const UMaterialInterface* InOld, UMaterialInterface* InNew)
+	{
+		if (!InOld || !InNew)
+		{
+			return;
+		}
+		for (UStaticMeshComponent* Piece : Pieces)
+		{
+			if (!Piece || Piece->GetMaterial(0) != InOld)
+			{
+				continue;
+			}
+			const FString PieceName = Piece->GetFName().ToString();
+			if (PieceName.StartsWith(InPrefix) && (!InAlso || PieceName.Contains(InAlso)))
+			{
+				Piece->SetMaterial(0, InNew);
+			}
+		}
+	};
+
+	// The road: wet night asphalt (the three slabs lie in one plane and must stay one material).
+	Reskin(TEXT("Highway"), nullptr, ConcreteMaterial.Get(), WetRoad);
+	// Ramps: paving tiles.
+	Reskin(TEXT("CenterRamp"), nullptr, ConcreteMaterial.Get(), RampTile);
+	Reskin(TEXT("OverpassRamp"), nullptr, ConcreteMaterial.Get(), RampTile);
+	// Bank walls, pylons, cover blocks, the step, the pedestal: glossy tile panels in the trim colour.
+	Reskin(TEXT("HoloPylon"), nullptr, ConcreteMaterial.Get(), GlossTile);
+	Reskin(TEXT("ReflectorWall"), nullptr, ConcreteMaterial.Get(), GlossTile);
+	Reskin(TEXT("MidCover"), nullptr, ConcreteMaterial.Get(), GlossTile);
+	Reskin(TEXT("OverpassCenterStep"), nullptr, ConcreteMaterial.Get(), GlossTile);
+	Reskin(TEXT("CenterPedestal"), nullptr, ConcreteMaterial.Get(), GlossTile);
+	// The neon sound barriers of the corner pockets and the overpass's face: the same tiles in their own neon colour.
+	Reskin(TEXT("CornerShelter"), nullptr, PaintMaterial.Get(), GlossTile);
+	Reskin(TEXT("OverpassFace"), nullptr, PaintMaterial.Get(), GlossTile);
+	// The far neon tower: panels instead of one flat colour.
+	Reskin(TEXT("CyberMonolithB"), nullptr, PaintMaterial.Get(), PanelMaterial.Get());
+	// Steel that was one flat colour: the walkway's belt (ribbed) and combs, the gates' posts, the drones.
+	Reskin(TEXT("WalkwayBelt"), nullptr, FlatMaterial.Get(), Ribbed);
+	Reskin(TEXT("WalkwayComb"), nullptr, FlatMaterial.Get(), MetalFloorMaterial.Get());
+	Reskin(TEXT("PulseGate"), TEXT("Post"), FlatMaterial.Get(), MetalFloorMaterial.Get());
+	Reskin(TEXT("DroneBody"), nullptr, FlatMaterial.Get(), MetalFloorMaterial.Get());
+}
+
+void AChaosImpactCyberStage::BuildDetailPass()
+{
+	using CyberStage::CenterCourtTop;
+	using CyberStage::OverpassTop;
+	using CyberStage::WallHeight;
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DtConeFinder(TEXT("/Engine/BasicShapes/Cone.Cone"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtPavingFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PavingDark.MI_CI_PavingDark"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtWarmFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PaperWarm.MI_CI_PaperWarm"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DtTowerLitFinder(
+		TEXT("/Game/Cartoon_City_Free/Meshes/Buildings/SM_Regular_Building_TwistedTower_Large_NightLight.SM_Regular_Building_TwistedTower_Large_NightLight"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DtTerraceLitFinder(
+		TEXT("/Game/Cartoon_City_Free/Meshes/Buildings/SM_Eco_Building_Terrace_NightLight.SM_Eco_Building_Terrace_NightLight"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DtFarBoardFinder(
+		TEXT("/Game/Cartoon_City_Free/Meshes/Billboards/SM_Billboard_4x1_04.SM_Billboard_4x1_04"));
+
+	UStaticMesh* ConeMesh = DtConeFinder.Succeeded() ? DtConeFinder.Object.Get() : nullptr;
+	UMaterialInterface* PavingSurface = DtPavingFinder.Succeeded() ? DtPavingFinder.Object.Get() : nullptr;
+	UMaterialInterface* WarmSurface = DtWarmFinder.Succeeded() ? DtWarmFinder.Object.Get() : nullptr;
+	UStaticMesh* TowerLitMesh = DtTowerLitFinder.Succeeded() ? DtTowerLitFinder.Object.Get() : nullptr;
+	UStaticMesh* TerraceLitMesh = DtTerraceLitFinder.Succeeded() ? DtTerraceLitFinder.Object.Get() : nullptr;
+	UStaticMesh* FarBoardMesh = DtFarBoardFinder.Succeeded() ? DtFarBoardFinder.Object.Get() : nullptr;
+
+	// Road yellow: the palette's amber as lit gloss paint (the same in all four quarters).
+	const uint8 RoadYellow = Neon + 2;
+	// A kit material on a piece: off the palette, so it keeps the material's own colour.
+	const auto KitLook = [](UStaticMeshComponent* InPiece, UMaterialInterface* InSurface)
+	{
+		if (InPiece && InSurface)
+		{
+			InPiece->SetMaterial(0, InSurface);
+			InPiece->ComponentTags.Reset();
+		}
+	};
+	// A point given along a quarter's diagonal (toward its corner) and across it (toward the next quarter).
+	const auto Diag = [](const float InAlong, const float InAcross, const float InZ)
+	{
+		return FVector((InAlong - InAcross) * 0.70710678f, (InAlong + InAcross) * 0.70710678f, InZ);
+	};
+	const auto RingSize = [](const float InRadius, const float InThickness)
+	{
+		return FVector(InRadius * 100.0f / 70.0f, InRadius * 100.0f / 70.0f, InThickness * 100.0f / 13.0f);
+	};
+
+	for (int32 Quarter = 0; Quarter < 4; ++Quarter)
+	{
+		const FString Q = FString::Printf(TEXT("_Q%d"), Quarter);
+		const float Turned = 90.0f * Quarter;
+		const uint8 GlowHere = NeonGlow + Quarter;
+
+		// A box piece without collision: quarter-local centre, size, yaw.
+		const auto Put = [&](const FString& InLabel, const uint8 InPaint, const FVector& InAt, const FVector& InSize, const float InYaw) -> UStaticMeshComponent*
+		{
+			return AddPart(SceneRoot, InLabel + Q, InPaint, BoxMesh.Get(), CyberStage::Spread(CyberStage::Turn(InAt, Quarter)), InSize,
+				FRotator(0.0f, InYaw + Turned, 0.0f), false);
+		};
+		// The same with another mesh (the cylinder and the ring have their base at the given height, the cone its middle).
+		const auto PutMesh = [&](const FString& InLabel, const uint8 InPaint, UStaticMesh* InMesh, const FVector& InAt, const FVector& InSize) -> UStaticMeshComponent*
+		{
+			return AddPart(SceneRoot, InLabel + Q, InPaint, InMesh, CyberStage::Spread(CyberStage::Turn(InAt, Quarter)), InSize,
+				FRotator(0.0f, Turned, 0.0f), false);
+		};
+
+		// ---- Centre court (+40) ---------------------------------------------------------------------------------------
+		// The two step edges of the notch round the pylon (the other edges have their glow already).
+		Put(TEXT("DtCourtEdgeA"), Stripe, FVector(700.0f, 574.0f, CenterCourtTop + 0.6f), FVector(236.0f, 8.0f, 1.2f), 0.0f);
+		Put(TEXT("DtCourtEdgeB"), Stripe, FVector(574.0f, 700.0f, CenterCourtTop + 0.6f), FVector(8.0f, 236.0f, 1.2f), 0.0f);
+		// Flush hologram projector lenses between the two floor rings.
+		for (int32 Lens = 0; Lens < 2; ++Lens)
+		{
+			const float Angle = FMath::DegreesToRadians(Lens == 0 ? 22.5f : 67.5f);
+			const FVector LensAt(600.0f * FMath::Cos(Angle), 600.0f * FMath::Sin(Angle), CenterCourtTop);
+			PutMesh(FString::Printf(TEXT("DtCourtLens%d"), Lens), Steel, CylinderMesh.Get(), LensAt, FVector(64.0f, 64.0f, 3.0f));
+			PutMesh(FString::Printf(TEXT("DtCourtLensRing%d"), Lens), GlowHere, RingMesh.Get(), LensAt + FVector(0.0f, 0.0f, 1.0f), RingSize(24.0f, 3.0f));
+		}
+		// A white bar across the foot of the centre ramp.
+		Put(TEXT("DtRampBar"), Stripe, FVector(1250.0f, 0.0f, 0.7f), FVector(18.0f, 440.0f, 1.2f), 0.0f);
+
+		// ---- Road arm (0) ---------------------------------------------------------------------------------------------
+		int32 Pair = 0;
+		for (const float Side : {-1.0f, 1.0f})
+		{
+			// Stop line outside the crosswalk (two halves: the ball pad in the middle stays clear).
+			Put(FString::Printf(TEXT("DtStopLine%d"), Pair), Stripe, FVector(1610.0f, Side * 510.0f, 0.7f), FVector(30.0f, 760.0f, 1.2f), 0.0f);
+			// Dashed lane divider, with cat's-eye studs in its gaps.
+			for (int32 Dash = 0; Dash < 3; ++Dash)
+			{
+				Put(FString::Printf(TEXT("DtLaneDash%d_%d"), Pair, Dash), Stripe, FVector(1790.0f + Dash * 270.0f, Side * 460.0f, 0.7f),
+					FVector(150.0f, 12.0f, 1.2f), 0.0f);
+			}
+			for (int32 Stud = 0; Stud < 2; ++Stud)
+			{
+				Put(FString::Printf(TEXT("DtCatEye%d_%d"), Pair, Stud), Glow, FVector(1925.0f + Stud * 270.0f, Side * 460.0f, 1.2f),
+					FVector(10.0f, 10.0f, 2.4f), 0.0f);
+			}
+			// Double yellow centre line.
+			Put(FString::Printf(TEXT("DtCentreLine%d"), Pair), RoadYellow, FVector(1940.0f, Side * 10.0f, 0.7f), FVector(500.0f, 8.0f, 1.2f), 0.0f);
+			// White edge line along the foot of the overpass face, either side of the centre step.
+			Put(FString::Printf(TEXT("DtKerbLine%d"), Pair), Stripe, FVector(2474.0f, Side * 755.0f, 0.7f), FVector(10.0f, 950.0f, 1.2f), 0.0f);
+			++Pair;
+		}
+		// Lane arrows: a shaft and two head bars meeting at the tip. InWay +1 points outward (+X), -1 to the court.
+		const auto Arrow = [&](const TCHAR* InLabel, const float InTipX, const float InLaneY, const float InWay)
+		{
+			Put(FString(InLabel) + TEXT("Shaft"), Stripe, FVector(InTipX - InWay * 210.0f, InLaneY, 0.7f), FVector(240.0f, 20.0f, 1.2f), 0.0f);
+			for (const float Wing : {-1.0f, 1.0f})
+			{
+				Put(FString(InLabel) + (Wing < 0.0f ? TEXT("HeadL") : TEXT("HeadR")), Stripe,
+					FVector(InTipX - InWay * 45.0f, InLaneY + Wing * 31.5f, 0.7f), FVector(110.0f, 20.0f, 1.2f), -InWay * Wing * 35.0f);
+			}
+		};
+		Arrow(TEXT("DtArrowIn"), 1800.0f, -230.0f, -1.0f);
+		Arrow(TEXT("DtArrowOut"), 2110.0f, 230.0f, 1.0f);
+		// Manhole covers: a steel cover and its rim (one in the lane, one in the corner pocket).
+		const auto Manhole = [&](const TCHAR* InLabel, const FVector& InSpot)
+		{
+			PutMesh(FString(InLabel) + TEXT("Cover"), Steel, CylinderMesh.Get(), InSpot, FVector(92.0f, 92.0f, 1.6f));
+			PutMesh(FString(InLabel) + TEXT("Rim"), Trim, RingMesh.Get(), InSpot + FVector(0.0f, 0.0f, 0.2f), RingSize(50.0f, 2.2f));
+		};
+		Manhole(TEXT("DtManholeA"), FVector(2330.0f, -700.0f, 0.0f));
+		Manhole(TEXT("DtManholeB"), FVector(1790.0f, 2330.0f, 0.0f));
+		// Drain grate at the foot of the overpass face.
+		Put(TEXT("DtGrateFrame"), Trim, FVector(2440.0f, 900.0f, 0.5f), FVector(56.0f, 112.0f, 1.0f), 0.0f);
+		Put(TEXT("DtGratePlate"), Steel, FVector(2440.0f, 900.0f, 0.8f), FVector(44.0f, 100.0f, 1.6f), 0.0f);
+		// Three small cones beside the centre step (base plate + cone: 30 cm in all).
+		if (ConeMesh)
+		{
+			int32 ConeIndex = 0;
+			for (const FVector& ConeSpot : {FVector(2300.0f, -320.0f, 0.0f), FVector(2380.0f, -380.0f, 0.0f), FVector(2450.0f, -450.0f, 0.0f)})
+			{
+				Put(FString::Printf(TEXT("DtConeBase%d"), ConeIndex), RoadYellow, ConeSpot + FVector(0.0f, 0.0f, 1.25f), FVector(24.0f, 24.0f, 2.5f), 0.0f);
+				PutMesh(FString::Printf(TEXT("DtCone%d"), ConeIndex), RoadYellow, ConeMesh, ConeSpot + FVector(0.0f, 0.0f, 2.5f + 14.0f), FVector(17.0f, 17.0f, 28.0f));
+				++ConeIndex;
+			}
+		}
+
+		// ---- Corner (0) -----------------------------------------------------------------------------------------------
+		// Yellow box hatching on the diagonal between the pulse gate and the reflector wall (its near edge is 345 cm
+		// outside the gate's danger strip): a border and three diagonals cut to the box.
+		{
+			constexpr float BoxMid = 1850.0f;
+			constexpr float BoxAlong = 220.0f;
+			constexpr float BoxAcross = 230.0f;
+			Put(TEXT("DtBoxNear"), RoadYellow, Diag(BoxMid - BoxAlong + 6.0f, 0.0f, 0.7f), FVector(12.0f, BoxAcross * 2.0f, 1.2f), 45.0f);
+			Put(TEXT("DtBoxFar"), RoadYellow, Diag(BoxMid + BoxAlong - 6.0f, 0.0f, 0.7f), FVector(12.0f, BoxAcross * 2.0f, 1.2f), 45.0f);
+			Put(TEXT("DtBoxSideA"), RoadYellow, Diag(BoxMid, -BoxAcross + 6.0f, 0.7f), FVector(BoxAlong * 2.0f, 12.0f, 1.2f), 45.0f);
+			Put(TEXT("DtBoxSideB"), RoadYellow, Diag(BoxMid, BoxAcross - 6.0f, 0.7f), FVector(BoxAlong * 2.0f, 12.0f, 1.2f), 45.0f);
+			for (int32 Line = 0; Line < 3; ++Line)
+			{
+				// A line through the box's middle line at Shift, running square to the quarter's X (so 45 degrees to the box).
+				const float Shift = (Line - 1) * 170.0f;
+				const float LineFrom = FMath::Max(-BoxAlong - Shift, -BoxAcross) + 8.0f;
+				const float LineTo = FMath::Min(BoxAlong - Shift, BoxAcross) - 8.0f;
+				const float Middle = (LineFrom + LineTo) * 0.5f;
+				Put(FString::Printf(TEXT("DtBoxHatch%d"), Line), RoadYellow, Diag(BoxMid + Shift + Middle, Middle, 0.7f),
+					FVector((LineTo - LineFrom) * UE_SQRT_2, 12.0f, 1.2f), 90.0f);
+			}
+		}
+		// A paved pavement along the foot of the bevel wall (the bus stop stands on it), its kerb stone, and the yellow
+		// tactile strip in front of the bus stop (the bus stop is 3465 along / -523 across).
+		KitLook(Put(TEXT("DtSidewalk"), Asphalt, Diag(3502.0f, 0.0f, 0.5f), FVector(344.0f, 2200.0f, 1.0f), 45.0f), PavingSurface);
+		Put(TEXT("DtSidewalkKerb"), Trim, Diag(3324.0f, 0.0f, 1.2f), FVector(14.0f, 2200.0f, 2.4f), 45.0f);
+		Put(TEXT("DtTactile"), RoadYellow, Diag(3365.0f, -523.0f, 1.5f), FVector(30.0f, 420.0f, 1.0f), 45.0f);
+		// A vending machine front on the road face of CornerShelterA (the face is at Y 1488), beside the bin.
+		Put(TEXT("DtVendBody"), Stripe, FVector(2130.0f, 1482.5f, 93.0f), FVector(112.0f, 11.0f, 186.0f), 0.0f);
+		KitLook(Put(TEXT("DtVendWindow"), Glow, FVector(2130.0f, 1476.0f, 128.0f), FVector(92.0f, 3.0f, 84.0f), 0.0f), WarmSurface);
+		Put(TEXT("DtVendShelf"), Steel, FVector(2130.0f, 1475.5f, 128.0f), FVector(92.0f, 4.0f, 3.0f), 0.0f);
+		// By the bin (2340, 1390): a flyer flat on the road and a paper cup.
+		Put(TEXT("DtFlyer"), Neon + 1, FVector(2270.0f, 1325.0f, 0.3f), FVector(30.0f, 21.0f, 0.5f), -35.0f);
+		PutMesh(TEXT("DtCup"), Stripe, CylinderMesh.Get(), FVector(2405.0f, 1335.0f, 0.0f), FVector(8.0f, 8.0f, 11.0f));
+
+		// ---- Overpass (+120) ------------------------------------------------------------------------------------------
+		Put(TEXT("DtDeckEdgeLine"), Stripe, FVector(2552.0f, 0.0f, OverpassTop + 0.6f), FVector(10.0f, 2460.0f, 1.2f), 0.0f);
+		Pair = 0;
+		for (const float Side : {-1.0f, 1.0f})
+		{
+			// Steel expansion joint across the deck (up to the walkway's rail), a little over the painted lines.
+			Put(FString::Printf(TEXT("DtJoint%d"), Pair), Steel, FVector(2823.0f, Side * 415.0f, OverpassTop + 0.8f), FVector(622.0f, 16.0f, 1.6f), 0.0f);
+			// Lane dashes along the deck (clear of the spawn ring at (2950, 0) and the ball pad at (2750, 780)).
+			for (int32 Dash = 0; Dash < 3; ++Dash)
+			{
+				Put(FString::Printf(TEXT("DtDeckDash%d_%d"), Pair, Dash), Stripe, FVector(2860.0f, Side * (300.0f + Dash * 390.0f), OverpassTop + 0.6f),
+					FVector(12.0f, 130.0f, 1.2f), 0.0f);
+			}
+			// Yellow line on the deck at each end of the moving walkway, beyond its comb plate (and short of the gantry post).
+			Put(FString::Printf(TEXT("DtWalkLine%d"), Pair), RoadYellow, FVector(WalkwayX, Side * (WalkwayHalfLength + 45.0f), OverpassTop + 0.6f),
+				FVector(WalkwayHalfWidth * 2.0f + 24.0f, 10.0f, 1.2f), 0.0f);
+			++Pair;
+		}
+
+		// ---- Fixed on the outer wall and the gantry (named after them so they fade with them on the camera's side) -------
+		constexpr float WallFace = LayoutHalfExtent;
+		int32 PostIndex = 0;
+		for (const float PostY : {-1350.0f, -450.0f, 450.0f, 1350.0f})
+		{
+			Put(FString::Printf(TEXT("OuterWallDtPost%d"), PostIndex), Steel, FVector(WallFace - 7.0f, PostY, WallHeight * 0.5f),
+				FVector(14.0f, 24.0f, WallHeight), 0.0f);
+			++PostIndex;
+		}
+		Pair = 0;
+		for (const float Side : {-1.0f, 1.0f})
+		{
+			// A lamp arm lying on the wall's cap (its top is at WallHeight + 12), reaching in over the floor, with a lit head under it.
+			Put(FString::Printf(TEXT("OuterWallDtLampArm%d"), Pair), Steel, FVector(WallFace - 55.0f, Side * 1350.0f, WallHeight + 16.0f),
+				FVector(190.0f, 10.0f, 8.0f), 0.0f);
+			Put(FString::Printf(TEXT("OuterWallDtLampHead%d"), Pair), Glow, FVector(WallFace - 128.0f, Side * 1350.0f, WallHeight + 9.5f),
+				FVector(60.0f, 22.0f, 5.0f), 0.0f);
+			// A lane-signal head on the front of the gantry beam (the beam's front face is at X 3280, its middle at +500).
+			Put(FString::Printf(TEXT("GantryDtSignal%d"), Pair), Steel, FVector(3268.0f, Side * 900.0f, OverpassTop + 500.0f), FVector(24.0f, 74.0f, 74.0f), 0.0f);
+			Put(FString::Printf(TEXT("GantryDtLens%d"), Pair), GlowHere, FVector(3254.5f, Side * 900.0f, OverpassTop + 500.0f), FVector(4.0f, 46.0f, 46.0f), 0.0f);
+			++Pair;
+		}
+
+		// ---- Far (beyond 7000) ------------------------------------------------------------------------------------------
+		// Lit windows standing in the two towers that have them (the same place, turn and size as SkyscraperMain/North).
+		if (UStaticMeshComponent* TowerLit = AddProp(TEXT("DtTowerLit") + Q, TowerLitMesh, CyberStage::Turn(FVector(8200.0f, 7800.0f, -20.0f), Quarter),
+			45.0f + Turned, 0.85f, false))
+		{
+			TowerLit->SetCastShadow(false);
+		}
+		if (UStaticMeshComponent* TerraceLit = AddProp(TEXT("DtTerraceLit") + Q, TerraceLitMesh, CyberStage::Turn(FVector(8300.0f, -2400.0f, -20.0f), Quarter),
+			Turned, 0.8f, false))
+		{
+			TerraceLit->SetCastShadow(false);
+		}
+		// A billboard standing on the viaduct's outer edge (the deck's top is at -20).
+		if (UStaticMeshComponent* FarBoard = AddProp(TEXT("DtFarBillboard") + Q, FarBoardMesh, CyberStage::Turn(FVector(7240.0f, -3900.0f, -20.0f), Quarter),
+			90.0f + Turned, 2.4f, false))
+		{
+			FarBoard->SetCastShadow(false);
+		}
+		// A monorail along the viaduct's outer edge: piers standing on the deck, the beam (top at +400), one lit train.
+		Put(TEXT("DtRailBeam"), Scenery, FVector(7200.0f, 0.0f, 380.0f), FVector(70.0f, 11000.0f, 40.0f), 0.0f);
+		Put(TEXT("DtRailPier0"), Scenery, FVector(7200.0f, -2750.0f, 170.0f), FVector(60.0f, 60.0f, 380.0f), 0.0f);
+		Put(TEXT("DtRailPier1"), Scenery, FVector(7200.0f, 2750.0f, 170.0f), FVector(60.0f, 60.0f, 380.0f), 0.0f);
+		Put(TEXT("DtTrain"), Wall, FVector(7200.0f, -900.0f, 475.0f), FVector(150.0f, 1500.0f, 150.0f), 0.0f);
+		Put(TEXT("DtTrainWindows"), Glow, FVector(7123.5f, -900.0f, 495.0f), FVector(3.0f, 1380.0f, 38.0f), 0.0f);
 	}
 }

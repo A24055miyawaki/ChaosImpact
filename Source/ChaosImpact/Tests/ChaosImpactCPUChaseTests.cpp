@@ -393,7 +393,8 @@ namespace
 	class FCPUDuelStrengthCommand : public IAutomationLatentCommand
 	{
 	public:
-		explicit FCPUDuelStrengthCommand(FAutomationTestBase* InTest, const bool bInMirror = false) : Test(InTest), bMirror(bInMirror) {}
+		explicit FCPUDuelStrengthCommand(FAutomationTestBase* InTest, const bool bInMirror = false, const bool bInNewOld = false)
+			: Test(InTest), bMirror(bInMirror || bInNewOld), bNewOld(bInNewOld) {}
 
 		virtual bool Update() override
 		{
@@ -404,7 +405,7 @@ namespace
 				if (Context.World() && Context.World()->IsGameWorld()) { World = Context.World(); }
 			}
 			AChaosImpactGameState* Match = World ? World->GetGameState<AChaosImpactGameState>() : nullptr;
-			if (Now - StartedAt > 600.0)
+			if (Now - StartedAt > (bNewOld ? 1700.0 : 600.0))
 			{
 				Test->AddError(TEXT("The duel never finished."));
 				return true;
@@ -449,7 +450,16 @@ namespace
 				for (int32 Side = 0; Side < 2; ++Side)
 				{
 					Brains[Side]->SetDifficulty(Side == BossSide || bMirror ? ChaosImpactMatch::CPULevelStrongest : ChaosImpactMatch::CPULevelStrong);
-					Brains[Side]->SetDuelBossForTests(bMirror || bNoBoss ? TOptional<bool>(Side == BossSide && !bNoBoss) : TOptional<bool>());
+					Brains[Side]->SetDuelBossForTests(bNewOld ? TOptional<bool>(true)
+						: bMirror || bNoBoss ? TOptional<bool>(Side == BossSide && !bNoBoss) : TOptional<bool>());
+					// (New against old: the boss side plays the new way, the other as さいきょう played before. -CIDuelBothOld /
+					// -CIDuelBothNew: the same play on both sides, to see how even the measure itself is.)
+					if (bNewOld)
+					{
+						Brains[Side]->SetLegacyTacticsForTests(FParse::Param(FCommandLine::Get(), TEXT("CIDuelBothOld"))
+							|| (Side != BossSide && !FParse::Param(FCommandLine::Get(), TEXT("CIDuelBothNew"))));
+					}
+					Minds[Side] = Brains[Side];
 				}
 				Strongest = Match->Duel.Sides[BossSide];
 				Other = Match->Duel.Sides[1 - BossSide];
@@ -472,6 +482,14 @@ namespace
 				if (Health < Last)
 				{
 					HitsTaken.FindOrAdd(Who.Get()) += FMath::Max(1, FMath::RoundToInt(Last - Health));
+					if (bNewOld)
+					{
+						const int32 VictimSide = Match->Duel.SideOf(Who.Get());
+						const AChaosImpactCPUController* By = VictimSide == 0 || VictimSide == 1 ? Minds[1 - VictimSide].Get() : nullptr;
+						UE_LOG(LogTemp, Display, TEXT("CPUDUEL hit: %s hit (%.0f left), the other's last throw %s"),
+							Who == Strongest ? TEXT("NEW") : TEXT("OLD"), Health,
+							By ? ChaosImpactBallTypes::GetInternalName(static_cast<EChaosImpactBallType>(By->GetLastThrownTypeForTests())) : TEXT("?"));
+					}
 				}
 				Last = Health;
 			}
@@ -485,7 +503,7 @@ namespace
 			const int32 Theirs = Side != INDEX_NONE ? Match->Duel.Wins[1 - Side] : 0;
 			const TCHAR* Result = Match->Duel.MatchWinner == INDEX_NONE ? TEXT("draw") : Match->Duel.MatchWinner == Side ? TEXT("won") : TEXT("lost");
 			UE_LOG(LogTemp, Display, TEXT("CPUDUEL result: さいきょう (side %d) %s %d - %d against %s (%d rounds; hits taken %d, dealt %d; %.0f s)"),
-				Side, Result, Mine, Theirs, bMirror ? TEXT("さいきょう") : TEXT("つよい"), Match->Duel.Round,
+				Side, Result, Mine, Theirs, bNewOld ? TEXT("the old さいきょう") : bMirror ? TEXT("さいきょう") : TEXT("つよい"), Match->Duel.Round,
 				HitsTaken.FindRef(Strongest.Get()), HitsTaken.FindRef(Other.Get()), Now - StartedAt);
 			Test->TestTrue(TEXT("Who played which side is known"), Side != INDEX_NONE);
 			return true;
@@ -496,6 +514,8 @@ namespace
 		double StartedAt = FPlatformTime::Seconds();
 		bool bSet = false;
 		bool bMirror = false;
+		bool bNewOld = false;
+		TWeakObjectPtr<AChaosImpactCPUController> Minds[2];
 		TWeakObjectPtr<APlayerState> Strongest;
 		TWeakObjectPtr<APlayerState> Other;
 		TMap<APlayerState*, float> LastHealth;
@@ -518,6 +538,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaosImpactCPUDuelBossTest, "ChaosImpact.Versu
 bool FChaosImpactCPUDuelBossTest::RunTest(const FString& Parameters)
 {
 	ADD_LATENT_AUTOMATION_COMMAND(FCPUDuelStrengthCommand(this, true));
+	return true;
+}
+
+// さいきょう as it plays now against さいきょう as it played before 2026-12-02 (both with their duel play), on to
+// -CIDuelRoundsToWin= rounds with -CIDuelPicks=A+B+C balls: the rounds each wins and every hit either way.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaosImpactCPUDuelNewOldTest, "ChaosImpact.Versus.CPUDuelNewOld",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FChaosImpactCPUDuelNewOldTest::RunTest(const FString& Parameters)
+{
+	ADD_LATENT_AUTOMATION_COMMAND(FCPUDuelStrengthCommand(this, false, true));
 	return true;
 }
 

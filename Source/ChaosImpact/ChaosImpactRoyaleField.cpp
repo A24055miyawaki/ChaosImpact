@@ -43,6 +43,15 @@ namespace
 			// 6: the foundry (dark steel, rust, hazard yellow).
 			{{0.06f, 0.055f, 0.05f}, {0.12f, 0.1f, 0.08f}, {0.08f, 0.07f, 0.06f},
 				{0.38f, 0.12f, 0.04f}, {0.2f, 0.21f, 0.23f}, {0.8f, 0.55f, 0.02f}, {0.55f, 0.2f, 0.08f}},
+			// 7: the castle under cherry blossom (paving, plaster, vermilion, dark timber).
+			{{0.42f, 0.4f, 0.38f}, {0.55f, 0.52f, 0.48f}, {0.2f, 0.13f, 0.08f},
+				{0.85f, 0.84f, 0.8f}, {0.6f, 0.07f, 0.04f}, {0.4f, 0.38f, 0.35f}, {0.2f, 0.13f, 0.08f}},
+			// 8: the lagoon (sand, pale boards, bright paint).
+			{{0.82f, 0.72f, 0.52f}, {0.7f, 0.6f, 0.42f}, {0.5f, 0.36f, 0.22f},
+				{0.05f, 0.6f, 0.75f}, {0.95f, 0.72f, 0.08f}, {0.78f, 0.62f, 0.42f}, {0.95f, 0.3f, 0.25f}},
+			// 9: ホワイトボールハウス (marble, dark marble, wood, velvet red).
+			{{0.8f, 0.8f, 0.78f}, {0.3f, 0.3f, 0.32f}, {0.86f, 0.86f, 0.84f},
+				{0.9f, 0.9f, 0.88f}, {0.3f, 0.16f, 0.08f}, {0.09f, 0.085f, 0.1f}, {0.6f, 0.05f, 0.06f}},
 		};
 		return Palettes[FMath::Clamp(Stage, 0, static_cast<int32>(UE_ARRAY_COUNT(Palettes)) - 1)];
 	}
@@ -465,6 +474,8 @@ AChaosImpactRoyaleField::EOutline AChaosImpactRoyaleField::GetOutline(const int3
 	case 3: return EOutline::Bevel;
 	case 4: return EOutline::Round;
 	case 5: return EOutline::Notch;
+	case 6: return EOutline::Bevel;
+	case 7: return EOutline::Round;
 	default: return EOutline::Square;
 	}
 }
@@ -478,6 +489,8 @@ float AChaosImpactRoyaleField::GetCornerSize(const int32 Stage)
 	case 3: return 1800.0f;
 	case 4: return 2200.0f;
 	case 5: return 1600.0f;
+	case 6: return 2000.0f;
+	case 7: return 2800.0f;
 	default: return 0.0f;
 	}
 }
@@ -580,6 +593,9 @@ void AChaosImpactRoyaleField::BuildLayout()
 	case 3: LayoutCity(); break;
 	case 4: LayoutSnowfield(); break;
 	case 5: LayoutFoundry(); break;
+	case 6: LayoutCastle(); break;
+	case 7: LayoutBeach(); break;
+	case 8: LayoutHall(); break;
 	default: LayoutArena(); break;
 	}
 }
@@ -1336,3 +1352,91 @@ void AChaosImpactRoyaleField::AddWarpPads(AActor* StageActor)
 	UE_LOG(LogChaosImpact, Log, TEXT("Royale field: %d warp pads out on the new ground (like %s)"), WarpPads.Num(), *Model->GetName());
 }
 
+void AChaosImpactRoyaleField::LayoutCastle()
+{
+	// ステージ7 (the castle under cherry blossom): the outer baileys. A stone rampart along each side with a ramp at each
+	// end, lengths of plaster wall, stone lantern posts, a turret's base in each corner, cherry trees.
+	const float H = InnerHalf;
+	constexpr float Rise = 88.0f;
+	constexpr float RampRun = 620.0f;
+	const float RampTilt = FMath::RadiansToDegrees(FMath::Atan2(Rise, RampRun));
+	const float Walk = H + 1900.0f;
+	AddQuartered(TEXT("RoyaleRampart"), FVector(Walk, 0.0f, Rise * 0.5f), FVector(700.0f, 2200.0f, Rise), 0.0f, DeckLook);
+	for (const float Side : {-1.0f, 1.0f})
+	{
+		const TCHAR* S = Side > 0.0f ? TEXT("L") : TEXT("R");
+		for (int32 Quarter = 0; Quarter < 4; ++Quarter)
+		{
+			AddPiece(FString::Printf(TEXT("RoyaleRamp%s_Q%d"), S, Quarter), Turn(FVector(Walk, Side * (1100.0f + RampRun * 0.5f), Rise * 0.5f - 10.0f), Quarter),
+				FVector(FMath::Sqrt(RampRun * RampRun + Rise * Rise), 700.0f, 20.0f), FRotator(-RampTilt, Side * 90.0f + 90.0f * Quarter, 0.0f), DeckLook);
+			if (bHasTrees)
+			{
+				AddTree(FString::Printf(TEXT("RoyaleCherry%s_Q%d"), S, Quarter), Turn(FVector(H + 2900.0f, Side * 2500.0f, 0.0f), Quarter), 1.3f);
+				AddTree(FString::Printf(TEXT("RoyaleCherryOut%s_Q%d"), S, Quarter), Turn(FVector(6500.0f, Side * 900.0f, 0.0f), Quarter), 1.1f);
+			}
+		}
+		AddQuartered(FString::Printf(TEXT("RoyaleYardWall%s"), S), FVector(H + 800.0f, Side * 1900.0f, 86.0f), FVector(70.0f, 1100.0f, 172.0f), 0.0f, Cover(0));
+		AddQuartered(FString::Printf(TEXT("RoyaleYardWallOut%s"), S), FVector(6300.0f, Side * 2300.0f, 86.0f), FVector(1100.0f, 70.0f, 172.0f), 0.0f, Cover(0));
+		AddQuartered(FString::Printf(TEXT("RoyaleLantern%s"), S), FVector(H + 900.0f, Side * 700.0f, 110.0f), FVector(110.0f, 110.0f, 220.0f), 0.0f, PillarLook);
+		AddQuartered(FString::Printf(TEXT("RoyaleLanternOut%s"), S), FVector(5600.0f, Side * 3600.0f, 110.0f), FVector(110.0f, 110.0f, 220.0f), 0.0f, PillarLook);
+		AddQuartered(FString::Printf(TEXT("RoyaleHurdle%s"), S), FVector(H + 2800.0f, Side * 1200.0f, 44.0f), FVector(60.0f, 620.0f, 88.0f), Side * 20.0f, Cover(1));
+	}
+	AddQuartered(TEXT("RoyaleTurret"), FVector(5350.0f, 5350.0f, 60.0f), FVector(900.0f, 900.0f, 120.0f), 0.0f, DeckLook);
+	BallPads = Quartered({FVector(Walk, 0.0f, Rise), FVector(H + 900.0f, 0.0f, 0.0f), FVector(6200.0f, 1700.0f, 0.0f), FVector(6200.0f, -1700.0f, 0.0f),
+		FVector(H + 900.0f, 2900.0f, 0.0f), FVector(5350.0f, 5350.0f, 120.0f)});
+}
+
+void AChaosImpactRoyaleField::LayoutBeach()
+{
+	// ステージ8 (the lagoon): the beach going on. A low boardwalk along each side, boats drawn up, surfboards stood in
+	// the sand, rocks, palms' trunks.
+	const float H = InnerHalf;
+	AddQuartered(TEXT("RoyaleBoardwalk"), FVector(H + 1700.0f, 0.0f, 20.0f), FVector(600.0f, 2800.0f, 40.0f), 0.0f, DeckLook);
+	for (const float Side : {-1.0f, 1.0f})
+	{
+		const TCHAR* S = Side > 0.0f ? TEXT("L") : TEXT("R");
+		AddQuartered(FString::Printf(TEXT("RoyaleBoat%s"), S), FVector(H + 800.0f, Side * 1500.0f, 35.0f), FVector(420.0f, 160.0f, 70.0f), Side * 25.0f, Cover(0));
+		AddQuartered(FString::Printf(TEXT("RoyaleBoatOut%s"), S), FVector(6100.0f, Side * 2600.0f, 35.0f), FVector(160.0f, 420.0f, 70.0f), Side * -20.0f, Cover(0));
+		for (int32 Board = 0; Board < 3; ++Board)
+		{
+			AddQuartered(FString::Printf(TEXT("RoyaleSurf%s%d"), S, Board), FVector(H + 2700.0f + Board * 120.0f, Side * (900.0f + Board * 30.0f), 115.0f), FVector(66.0f, 14.0f, 230.0f),
+				Side * 30.0f, Cover(Board + 1));
+		}
+		AddQuartered(FString::Printf(TEXT("RoyalePalm%s"), S), FVector(H + 900.0f, Side * 2700.0f, 170.0f), FVector(52.0f, 52.0f, 340.0f), 0.0f, PillarLook);
+		AddQuartered(FString::Printf(TEXT("RoyalePalmOut%s"), S), FVector(5900.0f, Side * 900.0f, 170.0f), FVector(52.0f, 52.0f, 340.0f), 0.0f, PillarLook);
+		AddQuartered(FString::Printf(TEXT("RoyaleCrates%s"), S), FVector(H + 1700.0f, Side * 1900.0f, 50.0f), FVector(200.0f, 200.0f, 100.0f), Side * 12.0f, Cover(3));
+	}
+	AddQuartered(TEXT("RoyaleBar"), FVector(5250.0f, 0.0f, 50.0f), FVector(90.0f, 700.0f, 100.0f), 0.0f, Cover(2));
+	AddQuartered(TEXT("RoyaleCornerDeck"), FVector(5000.0f, 5000.0f, 22.0f), FVector(800.0f, 800.0f, 44.0f), 45.0f, DeckLook);
+	BallPads = Quartered({FVector(H + 1700.0f, 0.0f, 40.0f), FVector(H + 800.0f, 0.0f, 0.0f), FVector(6000.0f, 1700.0f, 0.0f), FVector(6000.0f, -1700.0f, 0.0f),
+		FVector(H + 900.0f, 3300.0f, 0.0f), FVector(5000.0f, 5000.0f, 44.0f)});
+}
+
+void AChaosImpactRoyaleField::LayoutHall()
+{
+	// ステージ9 (ホワイトボールハウス): the hall's wings. A marble gallery along each side with a ramp at each end, long
+	// tables, plinths, columns' drums.
+	const float H = InnerHalf;
+	constexpr float Rise = 88.0f;
+	constexpr float RampRun = 620.0f;
+	const float RampTilt = FMath::RadiansToDegrees(FMath::Atan2(Rise, RampRun));
+	const float Walk = H + 2000.0f;
+	AddQuartered(TEXT("RoyaleGallery"), FVector(Walk, 0.0f, Rise * 0.5f), FVector(700.0f, 2400.0f, Rise), 0.0f, DeckLook);
+	for (const float Side : {-1.0f, 1.0f})
+	{
+		const TCHAR* S = Side > 0.0f ? TEXT("L") : TEXT("R");
+		for (int32 Quarter = 0; Quarter < 4; ++Quarter)
+		{
+			AddPiece(FString::Printf(TEXT("RoyaleRamp%s_Q%d"), S, Quarter), Turn(FVector(Walk, Side * (1200.0f + RampRun * 0.5f), Rise * 0.5f - 10.0f), Quarter),
+				FVector(FMath::Sqrt(RampRun * RampRun + Rise * Rise), 700.0f, 20.0f), FRotator(-RampTilt, Side * 90.0f + 90.0f * Quarter, 0.0f), DeckLook);
+		}
+		AddQuartered(FString::Printf(TEXT("RoyaleTable%s"), S), FVector(H + 800.0f, Side * 1700.0f, 43.0f), FVector(160.0f, 720.0f, 86.0f), 0.0f, Cover(1));
+		AddQuartered(FString::Printf(TEXT("RoyaleTableOut%s"), S), FVector(6300.0f, Side * 2400.0f, 43.0f), FVector(720.0f, 160.0f, 86.0f), 0.0f, Cover(1));
+		AddQuartered(FString::Printf(TEXT("RoyalePlinth%s"), S), FVector(H + 900.0f, Side * 600.0f, 80.0f), FVector(140.0f, 140.0f, 160.0f), 0.0f, Cover(0));
+		AddQuartered(FString::Printf(TEXT("RoyalePlinthOut%s"), S), FVector(5500.0f, Side * 3500.0f, 80.0f), FVector(140.0f, 140.0f, 160.0f), 0.0f, Cover(0));
+		AddQuartered(FString::Printf(TEXT("RoyaleColumn%s"), S), FVector(H + 2900.0f, Side * 1300.0f, 200.0f), FVector(170.0f, 170.0f, 400.0f), 0.0f, PillarLook);
+	}
+	AddQuartered(TEXT("RoyaleCornerDais"), FVector(5350.0f, 5350.0f, 44.0f), FVector(900.0f, 900.0f, 88.0f), 0.0f, DeckLook);
+	BallPads = Quartered({FVector(Walk, 0.0f, Rise), FVector(H + 900.0f, 0.0f, 0.0f), FVector(6200.0f, 1700.0f, 0.0f), FVector(6200.0f, -1700.0f, 0.0f),
+		FVector(H + 900.0f, 3000.0f, 0.0f), FVector(5350.0f, 5350.0f, 88.0f)});
+}

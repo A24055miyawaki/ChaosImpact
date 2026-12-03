@@ -125,6 +125,7 @@ namespace
 		case EChaosImpactScreen::MyRoom:
 		case EChaosImpactScreen::Collection:
 		case EChaosImpactScreen::MovieRoom:
+		case EChaosImpactScreen::ReplayList:
 		case EChaosImpactScreen::TrainingSetup:
 		case EChaosImpactScreen::SoloReady:
 		case EChaosImpactScreen::MultiReady:

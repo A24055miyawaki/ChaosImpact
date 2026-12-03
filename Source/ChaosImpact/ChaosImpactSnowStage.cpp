@@ -180,6 +180,8 @@ AChaosImpactSnowStage::AChaosImpactSnowStage()
 	Look.VignetteIntensity = 0.26f;
 	Look.bOverride_WhiteTemp = true;
 	Look.WhiteTemp = 5800.0f;
+	ApplyLookUpgrade();
+	BuildDetailPass();
 }
 
 void AChaosImpactSnowStage::BuildFrozenPondAndCenter()
@@ -1099,5 +1101,447 @@ void AChaosImpactSnowStage::Tick(const float DeltaSeconds)
 			const float Radius = FMath::Lerp(220.0f, 440.0f, Phase);
 			Steam->SetRelativeScale3D(FVector(Radius / 70.0f, Radius / 70.0f, (12.0f * (1.0f - Phase)) / 13.0f));
 		}
+	}
+}
+
+// ===================================================================================================================
+// The look upgrade and the detail pass (2026-12-02, the user: "既存ステージのクオリティも同じような感じで細部まで上げて
+// ほしい", "追加パーツもそうだけどグラフィック上げてほしい"). Looks only: nothing below moves, resizes or adds a piece
+// that stops a player or a ball.
+
+void AChaosImpactSnowStage::ApplyLookUpgrade()
+{
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> UpSnowRockFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkSnow.MI_CI_RockworkSnow"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> UpSnowFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Snow.MI_CI_Snow"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> UpDarkRockFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkDark.MI_CI_RockworkDark"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> UpTimberFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Timber.MI_CI_Timber"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> UpCrystalFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_CrystalCyan.MI_CI_CrystalCyan"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> UpNeedleFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LeafPine.MI_CI_LeafPine"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> UpIceWaterFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_WaterIce.MI_CI_WaterIce"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> UpWaterPlaneFinder(TEXT("/Game/WaterMaterials/Meshes/SM_Water_Plane.SM_Water_Plane"));
+
+	UMaterialInterface* const UpSnowRock = UpSnowRockFinder.Succeeded() ? UpSnowRockFinder.Object.Get() : nullptr;
+	UMaterialInterface* const UpSnow = UpSnowFinder.Succeeded() ? UpSnowFinder.Object.Get() : nullptr;
+	UMaterialInterface* const UpDarkRock = UpDarkRockFinder.Succeeded() ? UpDarkRockFinder.Object.Get() : nullptr;
+	UMaterialInterface* const UpTimber = UpTimberFinder.Succeeded() ? UpTimberFinder.Object.Get() : nullptr;
+	UMaterialInterface* const UpCrystal = UpCrystalFinder.Succeeded() ? UpCrystalFinder.Object.Get() : nullptr;
+	UMaterialInterface* const UpNeedles = UpNeedleFinder.Succeeded() ? UpNeedleFinder.Object.Get() : nullptr;
+	UMaterialInterface* const UpIceWater = UpIceWaterFinder.Succeeded() ? UpIceWaterFinder.Object.Get() : nullptr;
+	UStaticMesh* const UpWaterPlane = UpWaterPlaneFinder.Succeeded() ? UpWaterPlaneFinder.Object.Get() : nullptr;
+
+	// ---- Existing pieces: found by the paint they were built with (their "CIPaint<n>" tag) and their name.
+	TInlineComponentArray<UStaticMeshComponent*> UpPieces(this);
+	for (UStaticMeshComponent* UpPiece : UpPieces)
+	{
+		uint8 PaintOf = 0;
+		if (!UpPiece || !ReadPaint(UpPiece, PaintOf))
+		{
+			continue;
+		}
+		const FString PieceName = UpPiece->GetFName().ToString();
+		// (The outer walls and all that is named after them: MakeWallsSeeThrough gives these their fading material.)
+		if (PieceName.StartsWith(TEXT("OuterWall")) || PieceName.StartsWith(TEXT("BevelWall")))
+		{
+			continue;
+		}
+
+		UMaterialInterface* NewLook = nullptr;
+		// Kept: the palette goes on tinting the new material through its "Color". Dropped: the kit's own colour shows.
+		bool bKeepTint = true;
+		if (PaintOf == SnowStone)
+		{
+			// What is snow itself (snow fields, mounds, caps, the snow on roofs, gates and pines) gets the drawn snow;
+			// the rest is snow-stone: cut stone with snow lying on every face that looks up.
+			const bool bSnowItself = PieceName.Contains(TEXT("Snow"), ESearchCase::CaseSensitive) || PieceName.StartsWith(TEXT("IcePillarCap"));
+			if (bSnowItself && UpSnow)
+			{
+				NewLook = UpSnow;
+			}
+			else if (!PieceName.StartsWith(TEXT("PineSnow")))
+			{
+				// (Never the far pines' snow cones: their sides are too steep for the stone's snow and would show masonry.)
+				NewLook = UpSnowRock;
+			}
+		}
+		else if (PaintOf == Scenery)
+		{
+			NewLook = UpSnowRock;
+		}
+		else if (PaintOf == Crystal)
+		{
+			// [P1] The ice pillars: deep face on, bright toward their edges. Brightness to be judged from a picture.
+			NewLook = UpCrystal;
+		}
+		else if (PaintOf == PineGreen)
+		{
+			NewLook = UpNeedles;
+		}
+		else if (PaintOf >= Accent && PaintOf < Accent + 4)
+		{
+			// The taiko bridges' decks: painted planks in the quarter's own colour (rails, posts and screens stay lacquer).
+			if (PieceName.StartsWith(TEXT("TaikoBridge")))
+			{
+				NewLook = PlanksMaterial.Get();
+			}
+		}
+		else if (PaintOf == DarkTimber)
+		{
+			bKeepTint = false;
+			if (PieceName.StartsWith(TEXT("VerandaLantern")) || PieceName.StartsWith(TEXT("OnsenRockRim")))
+			{
+				NewLook = UpDarkRock;
+			}
+			else if (PieceName.StartsWith(TEXT("ByobuScreen")))
+			{
+				NewLook = UpTimber;
+			}
+			else if (PieceName.StartsWith(TEXT("PineTrunk")))
+			{
+				NewLook = BarkMaterial ? BarkMaterial.Get() : UpTimber;
+			}
+			else if (PieceName.StartsWith(TEXT("PagodaStoneBase")))
+			{
+				NewLook = UpSnowRock;
+			}
+		}
+		if (!NewLook)
+		{
+			continue;
+		}
+		UpPiece->SetMaterial(0, NewLook);
+		if (!bKeepTint)
+		{
+			UpPiece->ComponentTags.RemoveAll([](const FName& InTag) { return InTag.ToString().StartsWith(TEXT("CIPaint")); });
+		}
+	}
+
+	// ---- [P2] The frozen pond: the water pack's ice over the slab (the slab stays as it is: the floor players stand
+	// on, and what shows through). Half a centimetre up, inside the verandas' edges all round, under the wind's lanes
+	// (3 cm) and drawn before every other translucent thing so the lanes and floor effects stay on top of it.
+	if (UpWaterPlane && UpIceWater)
+	{
+		UStaticMeshComponent* IceSheet = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("DtIceSheet"));
+		IceSheet->SetupAttachment(SceneRoot);
+		IceSheet->SetStaticMesh(UpWaterPlane);
+		IceSheet->SetMaterial(0, UpIceWater);
+		IceSheet->SetRelativeLocation(FVector(0.0f, 0.0f, SnowStage::PondFloorZ + 0.5f));
+		IceSheet->SetRelativeScale3D(FVector(3604.0f * LayoutScale / 1500.0f, 3604.0f * LayoutScale / 1500.0f, 1.0f));
+		IceSheet->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		IceSheet->SetCanEverAffectNavigation(false);
+		IceSheet->SetGenerateOverlapEvents(false);
+		IceSheet->SetCastShadow(false);
+		IceSheet->bReceivesDecals = false;
+		IceSheet->TranslucencySortPriority = -100;
+		IceSheet->bEditableWhenInherited = true;
+	}
+}
+
+void AChaosImpactSnowStage::BuildDetailPass()
+{
+	using SnowStage::PondFloorZ;
+	using SnowStage::VerandaZ;
+	using SnowStage::BridgeCrownZ;
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DtSphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DtRockFinder(TEXT("/Game/WaterMaterials/Meshes/SM_River_Rock.SM_River_Rock"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtTimberFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Timber.MI_CI_Timber"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtDeckFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_DeckPale.MI_CI_DeckPale"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtThatchFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Thatch.MI_CI_Thatch"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtBlackFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LacquerBlack.MI_CI_LacquerBlack"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtRedFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Lacquer.MI_CI_Lacquer"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtWhiteFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PaintWhite.MI_CI_PaintWhite"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtNavyFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_TileNavy.MI_CI_TileNavy"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtTorchFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Torch.MI_CI_Torch"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtMapleFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LeafMaple.MI_CI_LeafMaple"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtGoldLeafFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LeafGold.MI_CI_LeafGold"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtGreenLeafFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LeafGreen.MI_CI_LeafGreen"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtPineLeafFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LeafPine.MI_CI_LeafPine"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtSnowRockFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockworkSnow.MI_CI_RockworkSnow"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtSnowFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Snow.MI_CI_Snow"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtPlasterFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Plaster.MI_CI_Plaster"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DtSlateFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RoofSlate.MI_CI_RoofSlate"));
+
+	UStaticMesh* const BallShape = DtSphereFinder.Succeeded() ? DtSphereFinder.Object.Get() : BoxMesh.Get();
+	UStaticMesh* const RockShape = DtRockFinder.Succeeded() ? DtRockFinder.Object.Get() : nullptr;
+	UMaterialInterface* const TimberLook = DtTimberFinder.Succeeded() ? DtTimberFinder.Object.Get() : nullptr;
+	UMaterialInterface* const DeckLook = DtDeckFinder.Succeeded() ? DtDeckFinder.Object.Get() : nullptr;
+	UMaterialInterface* const ThatchLook = DtThatchFinder.Succeeded() ? DtThatchFinder.Object.Get() : nullptr;
+	UMaterialInterface* const BlackLook = DtBlackFinder.Succeeded() ? DtBlackFinder.Object.Get() : nullptr;
+	UMaterialInterface* const RedLook = DtRedFinder.Succeeded() ? DtRedFinder.Object.Get() : nullptr;
+	UMaterialInterface* const WhiteLook = DtWhiteFinder.Succeeded() ? DtWhiteFinder.Object.Get() : nullptr;
+	UMaterialInterface* const NavyLook = DtNavyFinder.Succeeded() ? DtNavyFinder.Object.Get() : nullptr;
+	UMaterialInterface* const TorchLook = DtTorchFinder.Succeeded() ? DtTorchFinder.Object.Get() : nullptr;
+	UMaterialInterface* const MapleLook = DtMapleFinder.Succeeded() ? DtMapleFinder.Object.Get() : nullptr;
+	UMaterialInterface* const GoldLeafLook = DtGoldLeafFinder.Succeeded() ? DtGoldLeafFinder.Object.Get() : nullptr;
+	UMaterialInterface* const GreenLeafLook = DtGreenLeafFinder.Succeeded() ? DtGreenLeafFinder.Object.Get() : nullptr;
+	UMaterialInterface* const PineLeafLook = DtPineLeafFinder.Succeeded() ? DtPineLeafFinder.Object.Get() : nullptr;
+	UMaterialInterface* const SnowRockLook = DtSnowRockFinder.Succeeded() ? DtSnowRockFinder.Object.Get() : nullptr;
+	UMaterialInterface* const SnowLook = DtSnowFinder.Succeeded() ? DtSnowFinder.Object.Get() : nullptr;
+	UMaterialInterface* const PlasterLook = DtPlasterFinder.Succeeded() ? DtPlasterFinder.Object.Get() : nullptr;
+	UMaterialInterface* const SlateLook = DtSlateFinder.Succeeded() ? DtSlateFinder.Object.Get() : nullptr;
+	UMaterialInterface* const BarkLook = BarkMaterial ? BarkMaterial.Get() : TimberLook;
+
+	// Flat marks on the ice: over the ice sheet (+0.5), under the wind's lanes (+3).
+	constexpr float MarkBase = PondFloorZ + 0.8f;
+
+	// ---- The pass's pieces: none collide, none are tinted by the palette unless made with Tinted.
+	// A piece in one of the kit's own materials. InSize: its size in cm for the 100 cm shapes.
+	const auto KitPiece = [this](const FString& InName, UMaterialInterface* InLook, UStaticMesh* InMesh, const FVector& InAt,
+		const FVector& InSize, const FRotator& InTurn, const bool bInShadow) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* Made = CreateDefaultSubobject<UStaticMeshComponent>(*InName);
+		Made->SetupAttachment(SceneRoot);
+		Made->SetStaticMesh(InMesh ? InMesh : BoxMesh.Get());
+		Made->SetMaterial(0, InLook ? InLook : FlatMaterial.Get());
+		Made->SetRelativeLocation(InAt);
+		Made->SetRelativeRotation(InTurn);
+		Made->SetRelativeScale3D(InSize / 100.0f);
+		Made->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Made->SetCanEverAffectNavigation(false);
+		Made->SetGenerateOverlapEvents(false);
+		Made->SetCastShadow(bInShadow);
+		Made->bEditableWhenInherited = true;
+		return Made;
+	};
+	// A piece in one of the stage's own paints (it follows the palette like the stage's own pieces).
+	const auto Tinted = [this](const FString& InPartName, const uint8 InPaint, UStaticMesh* InPartMesh, const FVector& InPartAt,
+		const FVector& InPartSize, const FRotator& InPartTurn) -> UStaticMeshComponent*
+	{
+		return AddPart(SceneRoot, InPartName, InPaint, InPartMesh, InPartAt, InPartSize, InPartTurn, false);
+	};
+	// Snow: the kit's drawn snow, in the stage's own snow paint (the palette's SnowStoneColor goes on tinting it).
+	const auto Snowy = [&Tinted, SnowLook](const FString& InSnowName, UStaticMesh* InSnowMesh, const FVector& InSnowAt,
+		const FVector& InSnowSize, const FRotator& InSnowTurn) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* SnowPart = Tinted(InSnowName, SnowStone, InSnowMesh, InSnowAt, InSnowSize, InSnowTurn);
+		if (SnowLook)
+		{
+			SnowPart->SetMaterial(0, SnowLook);
+		}
+		return SnowPart;
+	};
+	// A rod from one point to another (a handle, a pole, a rope, a trunk).
+	const auto Rod = [this, &KitPiece](const FString& InRodName, UMaterialInterface* InRodLook, const FVector& InFrom, const FVector& InTo,
+		const float InThick, const bool bInRodShadow) -> UStaticMeshComponent*
+	{
+		const FVector Way = InTo - InFrom;
+		return KitPiece(InRodName, InRodLook, CylinderMesh.Get(), InFrom, FVector(InThick, InThick, Way.Size()),
+			FRotationMatrix::MakeFromZ(Way.GetSafeNormal()).Rotator(), bInRodShadow);
+	};
+	// A real rock under snow (the water pack's: about 140 x 148 x 77 at size 1, its base at 0), sunk a little.
+	const auto Stone = [this, &KitPiece, RockShape, SnowRockLook](const FString& InStoneName, const FVector& InBase, const FVector& InStoneSize,
+		const float InStoneYaw) -> UStaticMeshComponent*
+	{
+		if (!RockShape)
+		{
+			return KitPiece(InStoneName, SnowRockLook, ChamferMesh.Get(), InBase + FVector(0.0f, 0.0f, InStoneSize.Z * 0.4f), InStoneSize,
+				FRotator(0.0f, InStoneYaw, 0.0f), true);
+		}
+		return KitPiece(InStoneName, SnowRockLook, RockShape, InBase - FVector(0.0f, 0.0f, InStoneSize.Z * 0.12f),
+			FVector(InStoneSize.X / 1.4f, InStoneSize.Y / 1.48f, InStoneSize.Z / 0.77f), FRotator(0.0f, InStoneYaw, 0.0f), true);
+	};
+
+	for (int32 Quarter = 0; Quarter < 4; ++Quarter)
+	{
+		const FString Qn = FString::Printf(TEXT("_Q%d"), Quarter);
+		const float Turned = 90.0f * Quarter;
+		const uint8 DeepHere = AccentDark + Quarter;
+
+		// A place in this quarter (quarter 0's numbers, turned the way BuildQuarter turns them).
+		const auto Here = [Quarter](const float InX, const float InY, const float InZ)
+		{
+			return SnowStage::Spread(SnowStage::Turn(FVector(InX, InY, InZ), Quarter));
+		};
+		// A flat line on a floor from one point to another, half a centimetre thick.
+		const auto Streak = [&](const TCHAR* InStreakName, UMaterialInterface* InStreakLook, const float InX0, const float InY0,
+			const float InX1, const float InY1, const float InFloor, const float InWide)
+		{
+			const float RunX = InX1 - InX0;
+			const float RunY = InY1 - InY0;
+			const float RunLength = FMath::Sqrt(RunX * RunX + RunY * RunY);
+			const float RunYaw = FMath::RadiansToDegrees(FMath::Atan2(RunY, RunX));
+			KitPiece(FString(InStreakName) + Qn, InStreakLook, BoxMesh.Get(), Here((InX0 + InX1) * 0.5f, (InY0 + InY1) * 0.5f, InFloor + 0.25f),
+				FVector(RunLength + InWide, InWide, 0.5f), FRotator(0.0f, RunYaw + Turned, 0.0f), false);
+		};
+		// A disc or a drum standing on InDrumBase (an oval when its two widths differ).
+		const auto Drum = [&](const FString& InDrumName, UMaterialInterface* InDrumLook, const float InDrumX, const float InDrumY,
+			const float InDrumBase, const float InAcross, const float InDeep, const float InHigh, const float InDrumYaw, const bool bInDrumShadow)
+		{
+			return KitPiece(InDrumName + Qn, InDrumLook, CylinderMesh.Get(), Here(InDrumX, InDrumY, InDrumBase), FVector(InAcross, InDeep, InHigh),
+				FRotator(0.0f, InDrumYaw + Turned, 0.0f), bInDrumShadow);
+		};
+		// A lump of snow (a squashed ball in the stage's own snow colour): InLumpMid is its middle's height.
+		const auto SnowLump = [&](const FString& InLumpName, const float InLumpX, const float InLumpY, const float InLumpMid,
+			const FVector& InLumpSize, const float InLumpYaw)
+		{
+			return Snowy(InLumpName + Qn, BallShape, Here(InLumpX, InLumpY, InLumpMid), InLumpSize,
+				FRotator(0.0f, InLumpYaw + Turned, 0.0f));
+		};
+
+		// ============================================================ On the ice
+		// Cracks: dark and hair-thin (they may cross the wind's lanes: nothing pale does). A bent main line and a
+		// small branch each; A between the island and the pond pad's flank, B out toward the corner.
+		Streak(TEXT("DtCrackA0"), NavyLook, 650.0f, 260.0f, 930.0f, 340.0f, MarkBase, 4.0f);
+		Streak(TEXT("DtCrackA1"), NavyLook, 930.0f, 340.0f, 1240.0f, 280.0f, MarkBase, 3.2f);
+		Streak(TEXT("DtCrackA2"), NavyLook, 930.0f, 340.0f, 1010.0f, 500.0f, MarkBase, 2.5f);
+		Streak(TEXT("DtCrackB0"), NavyLook, 1150.0f, -760.0f, 1400.0f, -860.0f, MarkBase, 4.0f);
+		Streak(TEXT("DtCrackB1"), NavyLook, 1400.0f, -860.0f, 1590.0f, -1090.0f, MarkBase, 3.2f);
+		Streak(TEXT("DtCrackB2"), NavyLook, 1400.0f, -860.0f, 1450.0f, -700.0f, MarkBase, 2.5f);
+		// Skate scratches, white: only where no lane runs (beside the bridge: x 1350..1800, |y| 252..650; by the
+		// island: |x|, |y| < 650).
+		Streak(TEXT("DtScratch0"), WhiteLook, 1365.0f, 300.0f, 1770.0f, 520.0f, MarkBase, 2.5f);
+		Streak(TEXT("DtScratch1"), WhiteLook, 1380.0f, -610.0f, 1760.0f, -330.0f, MarkBase, 2.5f);
+		Streak(TEXT("DtScratch2"), WhiteLook, 610.0f, 190.0f, 505.0f, 585.0f, MarkBase, 2.5f);
+		// Leaves frozen in (beside the bridge, off the lanes).
+		Drum(TEXT("DtLeaf0"), MapleLook, 1480.0f, 430.0f, MarkBase, 17.0f, 11.0f, 0.5f, 35.0f, false);
+		Drum(TEXT("DtLeaf1"), GoldLeafLook, 1600.0f, -545.0f, MarkBase, 15.0f, 10.0f, 0.5f, -50.0f, false);
+		// The pond's rim each side of the bridge's foot: a real rock under snow, and snow drifted into the step below
+		// the veranda (17 cm deep at most: the step is 20).
+		Stone(TEXT("DtRimRock0") + Qn, Here(1764.0f, 316.0f, PondFloorZ), FVector(58.0f, 52.0f, 30.0f), 20.0f + Turned);
+		Stone(TEXT("DtRimRock1") + Qn, Here(1766.0f, -312.0f, PondFloorZ), FVector(50.0f, 56.0f, 26.0f), -35.0f + Turned);
+		SnowLump(TEXT("DtRimDrift0"), 1792.0f, 470.0f, PondFloorZ, FVector(110.0f, 300.0f, 34.0f), 6.0f);
+		SnowLump(TEXT("DtRimDrift1"), 1792.0f, -470.0f, PondFloorZ, FVector(120.0f, 290.0f, 32.0f), -5.0f);
+		// Snow against the centre island's rim (radius 470), on the diagonal between two of its step-ramps.
+		SnowLump(TEXT("DtIsleDrift"), 335.0f, 335.0f, PondFloorZ, FVector(90.0f, 300.0f, 32.0f), 45.0f);
+
+		// ============================================================ On the taiko bridge's rails
+		// (Rail: 540 x 28 x 44 round (1560, +-238), its top at BridgeCrownZ + 54, its underside at BridgeCrownZ + 10;
+		// posts with giboshi at x 1300, 1560, 1820.)
+		for (const float Side : {-1.0f, 1.0f})
+		{
+			const TCHAR* SideTag = Side < 0.0f ? TEXT("L") : TEXT("R");
+			for (int32 Span = 0; Span < 2; ++Span)
+			{
+				// Snow lying on the rail between the giboshi.
+				Snowy(FString::Printf(TEXT("DtRailSnow%s%d"), SideTag, Span) + Qn, BoxMesh.Get(),
+					Here(1430.0f + Span * 260.0f, Side * 238.0f, BridgeCrownZ + 54.0f + 2.0f), FVector(200.0f, 18.0f, 5.0f), FRotator(0.0f, Turned, 0.0f));
+			}
+			// An icicle under the rail's outer edge (outside the deck's edge at 230: it hangs over the ice).
+			Tinted(FString::Printf(TEXT("DtIcicle%s"), SideTag) + Qn, Crystal, ConeMesh.Get(),
+				Here(Side < 0.0f ? 1470.0f : 1650.0f, Side * 244.0f, BridgeCrownZ + 11.5f - 8.0f), FVector(5.0f, 5.0f, 16.0f), FRotator(0.0f, Turned, 180.0f));
+		}
+
+		// ============================================================ The veranda's floor
+		// Plank end-caps: a dark edge board behind the kerb along the pond side, and behind the corner ramp's head
+		// (dark and flat: they may cross the lanes).
+		KitPiece(TEXT("DtEdgeBoard") + Qn, TimberLook, BoxMesh.Get(), Here(1856.0f, 0.0f, VerandaZ + 0.4f),
+			SnowStage::Spread(FVector(30.0f, 2720.0f, 0.8f)), FRotator(0.0f, Turned, 0.0f), false);
+		KitPiece(TEXT("DtCornerBoard") + Qn, TimberLook, BoxMesh.Get(), Here(1526.0f, 1526.0f, VerandaZ + 0.4f),
+			FVector(30.0f, 890.0f, 0.8f), FRotator(0.0f, 45.0f + Turned, 0.0f), false);
+		// A straw mat laid where the bridge lands (as winter gardens lay them on their paths), its two long edges bound.
+		KitPiece(TEXT("DtMat") + Qn, ThatchLook, BoxMesh.Get(), Here(2035.0f, 0.0f, VerandaZ + 0.6f), FVector(320.0f, 400.0f, 1.2f),
+			FRotator(0.0f, Turned, 0.0f), false);
+		KitPiece(TEXT("DtMatEdge0") + Qn, TimberLook, BoxMesh.Get(), Here(2035.0f, -196.0f, VerandaZ + 0.8f), FVector(320.0f, 9.0f, 1.6f),
+			FRotator(0.0f, Turned, 0.0f), false);
+		KitPiece(TEXT("DtMatEdge1") + Qn, TimberLook, BoxMesh.Get(), Here(2035.0f, 196.0f, VerandaZ + 0.8f), FVector(320.0f, 9.0f, 1.6f),
+			FRotator(0.0f, Turned, 0.0f), false);
+		// Snow blown in along the outer wall's foot, between the lanes (x > 2900, |y| < 650): two thin overlapping
+		// patches, a heap against the wall, footprints through the thin snow.
+		Snowy(TEXT("DtDustA") + Qn, CylinderMesh.Get(), Here(3190.0f, -180.0f, VerandaZ), FVector(300.0f, 620.0f, 1.4f), FRotator(0.0f, Turned, 0.0f));
+		Snowy(TEXT("DtDustB") + Qn, CylinderMesh.Get(), Here(3215.0f, 330.0f, VerandaZ), FVector(230.0f, 480.0f, 1.8f), FRotator(0.0f, Turned, 0.0f));
+		SnowLump(TEXT("DtHeapMid"), 3290.0f, 60.0f, VerandaZ, FVector(110.0f, 420.0f, 36.0f), 0.0f);
+		for (int32 Step = 0; Step < 4; ++Step)
+		{
+			const float Foot = (Step % 2 == 0) ? 1.0f : -1.0f;
+			Drum(FString::Printf(TEXT("DtPrint%d"), Step), TimberLook, 3165.0f - Foot * 13.0f, -420.0f + Step * 65.0f, VerandaZ + 1.4f,
+				11.0f, 25.0f, 0.5f, Foot * 8.0f, false);
+		}
+		// Both nooks where the outer wall meets a bevel wall (x > 2900, |y| > 1350: no lane): snow on the floor, a heap
+		// against each wall.
+		for (const float Nook : {-1.0f, 1.0f})
+		{
+			const TCHAR* NookTag = Nook < 0.0f ? TEXT("L") : TEXT("R");
+			Snowy(FString::Printf(TEXT("DtDustNook%s"), NookTag) + Qn, CylinderMesh.Get(), Here(3112.0f, Nook * 1754.0f, VerandaZ),
+				FVector(250.0f, 360.0f, 1.5f), FRotator(0.0f, Nook * 45.0f + Turned, 0.0f));
+			SnowLump(FString::Printf(TEXT("DtHeapNook%s"), NookTag), 3290.0f, Nook * 1560.0f, VerandaZ, FVector(120.0f, 300.0f, 40.0f), 0.0f);
+			SnowLump(FString::Printf(TEXT("DtHeapBevel%s"), NookTag), 3161.0f, Nook * 1831.0f, VerandaZ, FVector(110.0f, 380.0f, 34.0f), Nook * 45.0f);
+		}
+
+		// ============================================================ Small things
+		// A small snowman (34 cm) in the +Y nook, before the heap, looking at the pond.
+		Snowy(TEXT("DtSnowmanBody") + Qn, BallShape, Here(3215.0f, 1475.0f, VerandaZ + 10.0f), FVector(22.0f, 22.0f, 22.0f),
+			FRotator::ZeroRotator)->SetCastShadow(true);
+		Snowy(TEXT("DtSnowmanHead") + Qn, BallShape, Here(3215.0f, 1475.0f, VerandaZ + 26.5f), FVector(15.0f, 15.0f, 15.0f),
+			FRotator::ZeroRotator)->SetCastShadow(true);
+		KitPiece(TEXT("DtSnowmanEye0") + Qn, BlackLook, BallShape, Here(3208.4f, 1472.2f, VerandaZ + 28.0f), FVector(2.6f, 2.6f, 2.6f), FRotator::ZeroRotator, false);
+		KitPiece(TEXT("DtSnowmanEye1") + Qn, BlackLook, BallShape, Here(3208.4f, 1477.8f, VerandaZ + 28.0f), FVector(2.6f, 2.6f, 2.6f), FRotator::ZeroRotator, false);
+		// A wooden pail full of snow and a wooden snow shovel in the -Y nook: the shovel stands in the heap and leans
+		// on the outer wall (its face at x 3300; the wall's footing reaches 70 cm up at x 3294).
+		Drum(TEXT("DtPail"), DeckLook, 3205.0f, -1455.0f, VerandaZ, 30.0f, 30.0f, 26.0f, 0.0f, true);
+		Drum(TEXT("DtPailHoop"), TimberLook, 3205.0f, -1455.0f, VerandaZ + 17.0f, 31.6f, 31.6f, 3.0f, 0.0f, false);
+		SnowLump(TEXT("DtPailSnow"), 3205.0f, -1455.0f, VerandaZ + 26.0f, FVector(26.0f, 26.0f, 10.0f), 0.0f);
+		Rod(TEXT("DtShovelGrip") + Qn, DeckLook, Here(3266.7f, -1585.0f, VerandaZ + 26.6f), Here(3298.0f, -1585.0f, VerandaZ + 122.0f), 3.2f, true);
+		KitPiece(TEXT("DtShovelBlade") + Qn, DeckLook, BoxMesh.Get(), Here(3263.3f, -1585.0f, VerandaZ + 16.2f), FVector(2.2f, 26.0f, 34.0f),
+			FRotator(-18.15f, Turned, 0.0f), true);
+		// A straw rope bound round each stone lantern's shaft (86 across, from 36 to 120 up; lanterns at (2650, +-1350)).
+		Drum(TEXT("DtLanternRopeL"), ThatchLook, 2650.0f, -1350.0f, VerandaZ + 92.0f, 95.0f, 95.0f, 9.0f, 0.0f, false);
+		Drum(TEXT("DtLanternRopeR"), ThatchLook, 2650.0f, 1350.0f, VerandaZ + 92.0f, 95.0f, 95.0f, 9.0f, 0.0f, false);
+		// Snow viewing behind folding screen A (the screen: x 1920..2440, y 1452..1508; this is its sheltered side, no
+		// lane here): two cushions, a brazier between them, a tray with two tea cups, a snow rabbit.
+		Tinted(TEXT("DtCushion0") + Qn, DeepHere, ChamferMesh.Get(), Here(1985.0f, 1582.0f, VerandaZ + 3.5f), FVector(52.0f, 52.0f, 7.0f),
+			FRotator(0.0f, 8.0f + Turned, 0.0f));
+		Tinted(TEXT("DtCushion1") + Qn, DeepHere, ChamferMesh.Get(), Here(2138.0f, 1586.0f, VerandaZ + 3.5f), FVector(52.0f, 52.0f, 7.0f),
+			FRotator(0.0f, -6.0f + Turned, 0.0f));
+		Drum(TEXT("DtHibachi"), NavyLook, 2061.0f, 1596.0f, VerandaZ, 40.0f, 40.0f, 25.0f, 0.0f, true);
+		Drum(TEXT("DtHibachiEmber"), TorchLook, 2061.0f, 1596.0f, VerandaZ + 25.0f, 14.0f, 14.0f, 0.8f, 0.0f, false);
+		KitPiece(TEXT("DtTray") + Qn, BlackLook, BoxMesh.Get(), Here(2061.0f, 1668.0f, VerandaZ + 1.2f), FVector(46.0f, 30.0f, 2.4f),
+			FRotator(0.0f, Turned, 0.0f), false);
+		Drum(TEXT("DtCup0"), WhiteLook, 2051.0f, 1664.0f, VerandaZ + 2.4f, 7.5f, 7.5f, 6.0f, 0.0f, false);
+		Drum(TEXT("DtCup1"), WhiteLook, 2071.0f, 1672.0f, VerandaZ + 2.4f, 7.5f, 7.5f, 6.0f, 0.0f, false);
+		SnowLump(TEXT("DtRabbit"), 1985.0f, 1668.0f, VerandaZ + 6.0f, FVector(28.0f, 18.0f, 16.0f), 0.0f)->SetCastShadow(true);
+		for (int32 Ear = 0; Ear < 2; ++Ear)
+		{
+			const float EarSide = Ear == 0 ? -1.0f : 1.0f;
+			KitPiece(FString::Printf(TEXT("DtRabbitEar%d"), Ear) + Qn, GreenLeafLook, BallShape, Here(1988.0f, 1668.0f + EarSide * 3.2f, VerandaZ + 13.8f),
+				FVector(10.0f, 3.4f, 1.8f), FRotator(0.0f, EarSide * 12.0f + Turned, 0.0f), false);
+			KitPiece(FString::Printf(TEXT("DtRabbitEye%d"), Ear) + Qn, RedLook, BallShape, Here(1996.5f, 1668.0f + EarSide * 4.2f, VerandaZ + 8.6f),
+				FVector(2.6f, 2.6f, 2.6f), FRotator::ZeroRotator, false);
+		}
+
+		// ============================================================ Outside the walls
+		// "Apron": snow ground from the wall's foot out to the old snow field (x 5600), one long strip a quarter (the four
+		// make a ring, pinwheel fashion), and the triangle behind the bevel wall (a little lower, under the strips where
+		// they overlap). Nothing was there before.
+		Snowy(TEXT("DtApron") + Qn, BoxMesh.Get(), Here(4451.0f, 1149.0f, -50.0f),
+			SnowStage::Spread(FVector(2298.0f, 8902.0f, 100.0f)), FRotator(0.0f, Turned, 0.0f));
+		Snowy(TEXT("DtApronCorner") + Qn, BoxMesh.Get(), Here(2923.5f, 2923.5f, -51.5f),
+			FVector(1075.0f, 2146.0f, 100.0f), FRotator(0.0f, 45.0f + Turned, 0.0f));
+		// A reed fence under snow on the +Y side (1030 cm outside the edge, 108 cm high).
+		KitPiece(TEXT("DtFence") + Qn, ThatchLook, BoxMesh.Get(), Here(4330.0f, 1350.0f, 50.0f), FVector(10.0f, 1400.0f, 100.0f),
+			FRotator(0.0f, Turned, 0.0f), true);
+		KitPiece(TEXT("DtFenceRail") + Qn, TimberLook, BoxMesh.Get(), Here(4330.0f, 1350.0f, 72.0f), FVector(16.0f, 1400.0f, 7.0f),
+			FRotator(0.0f, Turned, 0.0f), false);
+		Snowy(TEXT("DtFenceSnow") + Qn, ChamferMesh.Get(), Here(4330.0f, 1350.0f, 104.0f), FVector(24.0f, 1400.0f, 10.0f),
+			FRotator(0.0f, Turned, 0.0f));
+		// A garden pine under snow on the -Y side, inside its yukitsuri: a tall pole beside the trunk, a straw knot at
+		// its top, straw ropes from the top down to the ground all round.
+		Rod(TEXT("DtGardenPineTrunk") + Qn, BarkLook, Here(4820.0f, -1450.0f, -6.0f), Here(4838.0f, -1438.0f, 262.0f), 34.0f, true);
+		KitPiece(TEXT("DtGardenPinePad0") + Qn, PineLeafLook, BallShape, Here(4840.0f, -1436.0f, 300.0f), FVector(320.0f, 300.0f, 120.0f), FRotator(0.0f, Turned, 0.0f), true);
+		KitPiece(TEXT("DtGardenPinePad1") + Qn, PineLeafLook, BallShape, Here(4722.0f, -1492.0f, 208.0f), FVector(240.0f, 220.0f, 88.0f), FRotator(0.0f, Turned, 0.0f), true);
+		KitPiece(TEXT("DtGardenPinePad2") + Qn, PineLeafLook, BallShape, Here(4928.0f, -1372.0f, 196.0f), FVector(230.0f, 240.0f, 84.0f), FRotator(0.0f, Turned, 0.0f), true);
+		SnowLump(TEXT("DtGardenPineSnow0"), 4840.0f, -1436.0f, 338.0f, FVector(245.0f, 225.0f, 66.0f), 0.0f);
+		SnowLump(TEXT("DtGardenPineSnow1"), 4722.0f, -1492.0f, 236.0f, FVector(180.0f, 165.0f, 48.0f), 0.0f);
+		SnowLump(TEXT("DtGardenPineSnow2"), 4928.0f, -1372.0f, 222.0f, FVector(172.0f, 180.0f, 46.0f), 0.0f);
+		Rod(TEXT("DtYukiPole") + Qn, DeckLook, Here(4852.0f, -1452.0f, 0.0f), Here(4852.0f, -1452.0f, 650.0f), 11.0f, true);
+		KitPiece(TEXT("DtYukiKnot") + Qn, ThatchLook, ConeMesh.Get(), Here(4852.0f, -1452.0f, 670.0f), FVector(20.0f, 20.0f, 44.0f), FRotator::ZeroRotator, false);
+		for (int32 Cord = 0; Cord < 6; ++Cord)
+		{
+			const float CordAngle = FMath::DegreesToRadians(30.0f + 60.0f * Cord);
+			Rod(FString::Printf(TEXT("DtYukiCord%d"), Cord) + Qn, ThatchLook, Here(4852.0f, -1452.0f, 640.0f),
+				Here(4852.0f + 290.0f * FMath::Cos(CordAngle), -1452.0f + 290.0f * FMath::Sin(CordAngle), 0.0f), 3.2f, false);
+		}
+		// Real rocks under snow.
+		Stone(TEXT("DtGardenRock0") + Qn, Here(4560.0f, -1150.0f, 0.0f), FVector(230.0f, 190.0f, 95.0f), 30.0f + Turned);
+		Stone(TEXT("DtGardenRock1") + Qn, Here(4430.0f, 470.0f, 0.0f), FVector(190.0f, 160.0f, 80.0f), -50.0f + Turned);
+		// The far castle wall, on the old snow field (its top at -10) near its outer edge: a snowed stone base, white
+		// plaster, a slate roof pitched toward the stage (the roof tiles are drawn on sloped faces only), snow on the ridge.
+		KitPiece(TEXT("DtCastleBase") + Qn, SnowRockLook, BoxMesh.Get(), Here(8560.0f, 0.0f, 140.0f), FVector(240.0f, 9600.0f, 300.0f),
+			FRotator(0.0f, Turned, 0.0f), false);
+		KitPiece(TEXT("DtCastleWall") + Qn, PlasterLook, BoxMesh.Get(), Here(8560.0f, 0.0f, 409.0f), FVector(110.0f, 9600.0f, 238.0f),
+			FRotator(0.0f, Turned, 0.0f), false);
+		KitPiece(TEXT("DtCastleRoof") + Qn, SlateLook, BoxMesh.Get(), Here(8500.0f, 0.0f, 540.0f), FVector(250.0f, 9700.0f, 16.0f),
+			FRotator(22.0f, Turned, 0.0f), false);
+		Snowy(TEXT("DtCastleSnow") + Qn, ChamferMesh.Get(), Here(8612.0f, 0.0f, 594.0f), FVector(70.0f, 9700.0f, 22.0f),
+			FRotator(0.0f, Turned, 0.0f));
 	}
 }

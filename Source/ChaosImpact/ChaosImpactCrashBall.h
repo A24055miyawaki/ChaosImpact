@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "UObject/ObjectKey.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactCrashBall.generated.h"
 
 class AChaosImpactBall;
@@ -74,6 +75,12 @@ UCLASS()
 class AChaosImpactCrashGoal : public AActor
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactCrashGoal();

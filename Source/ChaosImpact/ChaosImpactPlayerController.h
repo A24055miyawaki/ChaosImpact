@@ -397,7 +397,8 @@ public:
 	/** The rules screen's 決定: on to stage select (every VS flow: local, spectate, online room, rule changes). */
 	void OpenStageSelect();
 	/** Stage select: picks the stage and starts, the same as the rules used to. */
-	/** A stage card: 0.. the stages; for a duel or a tournament, ChaosImpactMatch::DuelStageCount is ランダム. */
+	/** A stage card: 0.. the stages, then おまかせ (ChaosImpactMatch::StageCount, or DuelStageCount for a duel or a
+	 *  tournament: a stage drawn by lot; a tournament draws one for each match). */
 	void ChooseStage(int32 StageIndex);
 	/** A duel's stage select: the cards to pick from (the 1v1 stages and ランダム), else the stages. */
 	int32 GetStageCardCount() const;
@@ -405,6 +406,8 @@ public:
 	int32 GetStageCardChosen() const;
 	/** The last local duel's stage was ランダム (the card it came from). */
 	bool bDuelStageRandom = false;
+	/** (2026-12-01) The same for the 8-player stages' おまかせ card. */
+	bool bStageRandom = false;
 	void CancelStageSelect();
 	/** Team select: this player's own team. Other local players change theirs from their own devices. */
 	void ChangeOwnTeam(int32 Direction);
@@ -693,6 +696,8 @@ protected:
 	/** ムービーモード in a boss stage: its steps (the room started, the boss beaten for an after-scene) and since when. */
 	int32 MovieStep = 0;
 	bool bMovieRoomShown = false;
+	/** Back from watching a replay (?CIReplayRoom=1): the VS menu (the replay list) shown once. */
+	bool bReplayRoomShown = false;
 	double MovieStepAt = 0.0;
 	void UpdateMovie();
 	bool bTrainingMode = false;

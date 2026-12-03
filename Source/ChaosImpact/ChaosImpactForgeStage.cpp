@@ -191,6 +191,8 @@ AChaosImpactForgeStage::AChaosImpactForgeStage()
 	Look.VignetteIntensity = 0.35f;
 	Look.bOverride_WhiteTemp = true;
 	Look.WhiteTemp = 6500.0f;
+	ApplyLookUpgrade();
+	BuildDetailPass();
 }
 
 void AChaosImpactForgeStage::BuildFloor()
@@ -1101,5 +1103,427 @@ void AChaosImpactForgeStage::Tick(const float DeltaSeconds)
 			const float Base = Index == 0 ? 380.0f : 235.0f;
 			Ring->SetRelativeScale3D(FVector(Base / 70.0f, Base / 70.0f, (5.0f + 9.0f * Wave) / 13.0f));
 		}
+	}
+}
+
+// ===================================================================================================================
+// The look upgrade and the detail pass (2026-12-02, the user: "既存ステージのクオリティも同じような感じで細部まで上げて
+// ほしい", "追加パーツもそうだけどグラフィック上げてほしい"). Looks only: nothing below moves, resizes or adds a piece
+// that stops a player or a ball.
+
+void AChaosImpactForgeStage::ApplyLookUpgrade()
+{
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> SteelFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Steel.MI_CI_Steel"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> SteelDarkFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_SteelDark.MI_CI_SteelDark"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> SteelPaintFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_SteelPaint.MI_CI_SteelPaint"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> SteelPlainFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_SteelPlain.MI_CI_SteelPlain"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> IronFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Iron.MI_CI_Iron"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> SlabFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Concrete.MI_CI_Concrete"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> CastFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_ConcreteSmooth.MI_CI_ConcreteSmooth"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> TowerFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_ConcreteDark.MI_CI_ConcreteDark"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> SlagFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Slag.MI_CI_Slag"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> RockFinder(
+		TEXT("/Game/WaterMaterials/Meshes/SM_River_Rock.SM_River_Rock"));
+	// (Riveted steel plate for the kerbs, blast walls and baffles. Metallic: see note 5h for the painted alternative.)
+	UMaterialInterface* const SteelLook = SteelFinder.Succeeded() ? SteelFinder.Object.Get() : nullptr;
+	UMaterialInterface* const SteelDarkLook = SteelDarkFinder.Succeeded() ? SteelDarkFinder.Object.Get() : nullptr;
+	UMaterialInterface* const SteelPaintLook = SteelPaintFinder.Succeeded() ? SteelPaintFinder.Object.Get() : nullptr;
+	UMaterialInterface* const SteelPlainLook = SteelPlainFinder.Succeeded() ? SteelPlainFinder.Object.Get() : nullptr;
+	UMaterialInterface* const IronLook = IronFinder.Succeeded() ? IronFinder.Object.Get() : nullptr;
+	UMaterialInterface* const SlabLook = SlabFinder.Succeeded() ? SlabFinder.Object.Get() : nullptr;
+	UMaterialInterface* const CastLook = CastFinder.Succeeded() ? CastFinder.Object.Get() : nullptr;
+	UMaterialInterface* const TowerLook = TowerFinder.Succeeded() ? TowerFinder.Object.Get() : nullptr;
+	UMaterialInterface* const SlagLook = SlagFinder.Succeeded() ? SlagFinder.Object.Get() : nullptr;
+	UStaticMesh* const RockMesh = RockFinder.Succeeded() ? RockFinder.Object.Get() : nullptr;
+
+	TInlineComponentArray<UStaticMeshComponent*> Pieces(this);
+	for (UStaticMeshComponent* Piece : Pieces)
+	{
+		// (Only what wears one of the palette's paints: the vents' danger areas and the like have none.)
+		uint8 Paint = 0;
+		if (!Piece || !ReadPaint(Piece, Paint))
+		{
+			continue;
+		}
+		const FString PieceName = Piece->GetFName().ToString();
+		// The gimmick's own markers stay as they are; the fences are never seen; the detail pass dresses its own pieces.
+		if (PieceName.StartsWith(TEXT("ThermalVent")) || PieceName.StartsWith(TEXT("Fence")) || PieceName.StartsWith(TEXT("Dt")))
+		{
+			continue;
+		}
+
+		UMaterialInterface* NewLook = nullptr;
+		// (The kit material's own colour instead of the palette's: the piece gives up its paint tag.)
+		bool bOwnColour = false;
+		if (PieceName.StartsWith(TEXT("MagmaCrust")) || PieceName.StartsWith(TEXT("BasaltCrust")))
+		{
+			// The cooled crust on the magma sea and the basalt islands: cracked slag.
+			NewLook = SlagLook;
+			bOwnColour = true;
+			if (SlagLook && RockMesh && PieceName.StartsWith(TEXT("BasaltCrust"))
+				&& Piece->GetCollisionEnabled() == ECollisionEnabled::NoCollision)
+			{
+				// The islands (slabs posing as rock, nothing collides with them): a real rock fitted to the slab's own box
+				// (the slab: a 100 cube about its middle), so it stands where the slab stood, as wide, as high.
+				const FBox RockBox = RockMesh->GetBoundingBox();
+				const FVector RockSize = RockBox.GetSize();
+				if (RockSize.GetMin() > 1.0f)
+				{
+					const FVector SlabSize = Piece->GetRelativeScale3D() * 100.0f;
+					const FVector RockScale(SlabSize.X / RockSize.X, SlabSize.Y / RockSize.Y, SlabSize.Z / RockSize.Z);
+					Piece->SetStaticMesh(RockMesh);
+					Piece->SetRelativeScale3D(RockScale);
+					Piece->SetRelativeLocation(Piece->GetRelativeLocation()
+						- Piece->GetRelativeRotation().RotateVector(RockBox.GetCenter() * RockScale));
+				}
+			}
+		}
+		else if (Paint == DarkSteel)
+		{
+			if (PieceName.StartsWith(TEXT("DeckSkirt")) || PieceName.StartsWith(TEXT("DeckLeg")) || PieceName.StartsWith(TEXT("SmelterCol"))
+				|| PieceName.StartsWith(TEXT("LadleArm")))
+			{
+				NewLook = SteelDarkLook;
+			}
+			else if (PieceName.StartsWith(TEXT("CoolingTowerBase")))
+			{
+				NewLook = TowerLook;
+			}
+			else
+			{
+				// (The furnace under the core, the anvils, the ladles' buckets, the guard rail's posts and low bar.)
+				NewLook = IronLook;
+			}
+		}
+		else if (Paint == Baffle)
+		{
+			const bool bMachined = PieceName.StartsWith(TEXT("CrucibleStep")) || PieceName.StartsWith(TEXT("PistonShaft"))
+				|| PieceName.StartsWith(TEXT("LadleCable")) || PieceName.EndsWith(TEXT("Cap"));
+			// (Kerbs, corner blast walls and core baffles: riveted plate.)
+			NewLook = bMachined ? SteelPlainLook : SteelLook;
+		}
+		else if (Paint == Concrete)
+		{
+			// (The core's wide inlay: slabs with seams. The crucible's step and the slag barriers: cast in one.)
+			NewLook = PieceName.StartsWith(TEXT("CoreInlay")) ? SlabLook : CastLook;
+		}
+		else if (Paint >= Bay && Paint < BayGlow)
+		{
+			// Painted steel in the bay's own colour (bright: tanks, smelter crowns, piston heads; muted: bay floors and the
+			// containers' doors). The containers' bodies keep their corrugated sheet.
+			if (!PieceName.StartsWith(TEXT("BayContainer")) || PieceName.Contains(TEXT("Door")))
+			{
+				NewLook = SteelPaintLook;
+			}
+		}
+
+		if (!NewLook)
+		{
+			continue;
+		}
+		Piece->SetMaterial(0, NewLook);
+		if (bOwnColour)
+		{
+			Piece->ComponentTags.RemoveAll([](const FName& PaintTag) { return PaintTag.ToString().StartsWith(TEXT("CIPaint")); });
+		}
+	}
+
+	// The magma itself (it was one flat glowing orange with square plates laid on it): the kit's lava, whose own crust
+	// drifts on the melt and glows in its cracks. The square plates go; the basalt islands (real rock now) stay.
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LavaFinder(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Lava.MI_CI_Lava"));
+	if (LavaFinder.Succeeded())
+	{
+		for (UStaticMeshComponent* Piece : Pieces)
+		{
+			if (!Piece)
+			{
+				continue;
+			}
+			const FString PieceName = Piece->GetFName().ToString();
+			if (PieceName == TEXT("MagmaSeaSurface"))
+			{
+				Piece->SetMaterial(0, LavaFinder.Object);
+				Piece->ComponentTags.RemoveAll([](const FName& PaintTag) { return PaintTag.ToString().StartsWith(TEXT("CIPaint")); });
+			}
+			else if (PieceName.StartsWith(TEXT("MagmaCrust")))
+			{
+				Piece->SetVisibility(false);
+			}
+		}
+	}
+}
+
+void AChaosImpactForgeStage::BuildDetailPass()
+{
+	using namespace ForgeStage;
+
+	// Kit looks for what the palette has no paint for.
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> OilFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LacquerBlack.MI_CI_LacquerBlack"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RedFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Lacquer.MI_CI_Lacquer"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> TimberFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Timber.MI_CI_Timber"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> CyanFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PaintCyan.MI_CI_PaintCyan"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> TreadFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_SteelTread.MI_CI_SteelTread"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DarkPlateFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_SteelDark.MI_CI_SteelDark"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> IngotFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_SteelPlain.MI_CI_SteelPlain"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> PierFinder(
+		TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_ConcreteDark.MI_CI_ConcreteDark"));
+	UMaterialInterface* const OilLook = OilFinder.Succeeded() ? OilFinder.Object.Get() : nullptr;
+	UMaterialInterface* const RedLook = RedFinder.Succeeded() ? RedFinder.Object.Get() : nullptr;
+	UMaterialInterface* const TimberLook = TimberFinder.Succeeded() ? TimberFinder.Object.Get() : nullptr;
+	UMaterialInterface* const CyanLook = CyanFinder.Succeeded() ? CyanFinder.Object.Get() : nullptr;
+	UMaterialInterface* const TreadLook = TreadFinder.Succeeded() ? TreadFinder.Object.Get() : nullptr;
+	UMaterialInterface* const DarkPlateLook = DarkPlateFinder.Succeeded() ? DarkPlateFinder.Object.Get() : nullptr;
+	UMaterialInterface* const IngotLook = IngotFinder.Succeeded() ? IngotFinder.Object.Get() : nullptr;
+	UMaterialInterface* const PierLook = PierFinder.Succeeded() ? PierFinder.Object.Get() : nullptr;
+
+	// A piece in a kit material in that material's own colour (without its paint tag the palette leaves it alone; if the
+	// material is missing it simply keeps the paint it was made with).
+	const auto Dress = [](UStaticMeshComponent* Piece, UMaterialInterface* KitLook)
+	{
+		if (Piece && KitLook)
+		{
+			Piece->SetMaterial(0, KitLook);
+			Piece->ComponentTags.Reset();
+		}
+	};
+	// A piece in a kit material that the palette still tints with the piece's paint (its "Color").
+	const auto Skin = [](UStaticMeshComponent* Piece, UMaterialInterface* KitLook)
+	{
+		if (Piece && KitLook)
+		{
+			Piece->SetMaterial(0, KitLook);
+		}
+	};
+
+	// クラッシュボール takes the corner blast walls of quarters 0 and 2 away (they stand by the goals): what this pass fixes
+	// on them ("DtCw_Q<n>_...") goes with them.
+	CrashRemovedObstaclePrefixes.Add(FString(TEXT("DtCw_Q0_")));
+	CrashRemovedObstaclePrefixes.Add(FString(TEXT("DtCw_Q2_")));
+
+	// Along the quarter's diagonal (toward its corner cooling chamber) and across it (anticlockwise).
+	const FVector DiagOut = FVector(1.0f, 1.0f, 0.0f).GetSafeNormal();
+	const FVector DiagAcross(-DiagOut.Y, DiagOut.X, 0.0f);
+
+	// The ladle-cart track: an octagon round the core, this far out, its rails this far either side of its middle.
+	const float TrackApothem = 1780.0f;
+	const float HalfGauge = 45.0f;
+
+	for (int32 Quarter = 0; Quarter < 4; ++Quarter)
+	{
+		const FString Q = FString::Printf(TEXT("_Q%d"), Quarter);
+		const float Turned = 90.0f * Quarter;
+		const uint8 DarkHere = static_cast<uint8>(BayDark + Quarter);
+
+		// (All positions below are in the quarter's own frame: +X its bay; the helpers turn them.)
+		const auto OnDiag = [&DiagOut, &DiagAcross](const float DiagFar, const float DiagSideways, const float DiagUp)
+		{
+			return DiagOut * DiagFar + DiagAcross * DiagSideways + FVector(0.0f, 0.0f, DiagUp);
+		};
+		const auto Plate = [&](const FString& PieceName, const uint8 PiecePaint, const FVector& PieceAt, const FVector& PieceSize,
+			const float PieceYaw, const bool bPieceChamfer = false)
+		{
+			return AddBox(PieceName, PiecePaint, Turn(PieceAt, Quarter), PieceSize, PieceYaw + Turned, false, bPieceChamfer);
+		};
+		const auto Drum = [&](const FString& PieceName, const uint8 PiecePaint, const FVector& PieceAt, const float PieceDiameter,
+			const float PieceHeight)
+		{
+			return AddCylinder(PieceName, PiecePaint, Turn(PieceAt, Quarter), PieceDiameter, PieceHeight, false);
+		};
+		// A round bar from one point to another (a pipe lying on the floor or along a wall, a stem, a disc facing sideways).
+		const auto Bar = [&](const FString& PieceName, const uint8 PiecePaint, const FVector& PieceFrom, const FVector& PieceTo,
+			const float PieceDiameter)
+		{
+			const FVector BarStart = Turn(PieceFrom, Quarter);
+			const FVector BarAlong = Turn(PieceTo, Quarter) - BarStart;
+			const FRotator BarFacing = BarAlong.Rotation();
+			return AddPart(SceneRoot, PieceName, PiecePaint, CylinderMesh.Get(), BarStart,
+				FVector(PieceDiameter, PieceDiameter, BarAlong.Size()), FRotator(BarFacing.Pitch - 90.0f, BarFacing.Yaw, 0.0f), false);
+		};
+
+		// ================================================= The core =================================================
+		// Hazard ticks round the thermal vent, outside its danger area (that plane ends 375 from the vent's middle).
+		for (int32 Mark = 0; Mark < 8; ++Mark)
+		{
+			const float MarkAngle = 22.5f + 45.0f * Mark;
+			const FVector Spoke = FRotator(0.0f, MarkAngle, 0.0f).Vector();
+			Plate(FString::Printf(TEXT("DtVentTick%d"), Mark) + Q, Stripe, FVector(920.0f, 0.0f, 0.6f) + Spoke * 445.0f,
+				FVector(70.0f, 24.0f, 1.4f), MarkAngle);
+		}
+
+		// A sawn joint in the concrete along the diagonal, from the crucible's step to the baffle's foot, and where the
+		// crucible has spat over the years: two scorched patches on it.
+		Plate(TEXT("DtCoreJoint") + Q, DarkSteel, OnDiag(822.5f, 0.0f, 0.55f), FVector(805.0f, 7.0f, 1.3f), 45.0f);
+		Drum(TEXT("DtScorchA") + Q, DarkSteel, OnDiag(540.0f, 60.0f, 0.5f), 200.0f, 1.2f);
+		Drum(TEXT("DtScorchB") + Q, DarkSteel, OnDiag(655.0f, -25.0f, 0.5f), 130.0f, 1.5f);
+
+		// Left lying before the baffle's inner face (1237 out): a pair of tongs (two bars crossed near the jaws) and a sledge.
+		Plate(TEXT("DtTongsA") + Q, DarkSteel, OnDiag(1154.0f, 130.0f, 2.6f), FVector(150.0f, 5.0f, 4.0f), 141.0f);
+		Plate(TEXT("DtTongsB") + Q, DarkSteel, OnDiag(1146.0f, 130.0f, 2.6f), FVector(150.0f, 5.0f, 4.0f), 129.0f);
+		const float SledgeYaw = 117.0f;
+		const FVector SledgeAt = OnDiag(1165.0f, -120.0f, 0.6f);
+		Dress(Plate(TEXT("DtSledgeHandle") + Q, Scenery, SledgeAt + FVector(0.0f, 0.0f, 3.0f), FVector(96.0f, 6.0f, 6.0f), SledgeYaw), TimberLook);
+		Skin(Plate(TEXT("DtSledgeHead") + Q, Baffle, SledgeAt + FRotator(0.0f, SledgeYaw, 0.0f).Vector() * 48.0f + FVector(0.0f, 0.0f, 7.0f),
+			FVector(14.0f, 36.0f, 14.0f), SledgeYaw), IngotLook);
+
+		// ========================================== The ladle-cart track ==========================================
+		// Two sides of the octagon belong to each quarter: the one across its bay's front and the one across its diagonal.
+		// Dark sleepers on the deck, the rails over them, a tread-plate crossing over each side's middle.
+		for (const float RailSide : {-1.0f, 1.0f})
+		{
+			const int32 RailIndex = RailSide > 0.0f ? 1 : 0;
+			Plate(FString::Printf(TEXT("DtRailX%d"), RailIndex) + Q, Baffle, FVector(TrackApothem + RailSide * HalfGauge, 0.0f, 1.0f),
+				FVector(1320.0f, 8.0f, 2.2f), 90.0f);
+			Plate(FString::Printf(TEXT("DtRailD%d"), RailIndex) + Q, Baffle, OnDiag(TrackApothem + RailSide * HalfGauge, 0.0f, 1.0f),
+				FVector(1320.0f, 8.0f, 2.2f), 135.0f);
+		}
+		for (int32 Sleeper = 0; Sleeper < 4; ++Sleeper)
+		{
+			const float SleeperAt = (Sleeper < 2 ? -1.0f : 1.0f) * (Sleeper == 0 || Sleeper == 3 ? 560.0f : 300.0f);
+			Plate(FString::Printf(TEXT("DtSleeperX%d"), Sleeper) + Q, DarkSteel, FVector(TrackApothem, SleeperAt, 0.3f),
+				FVector(150.0f, 24.0f, 1.2f), 0.0f);
+			Plate(FString::Printf(TEXT("DtSleeperD%d"), Sleeper) + Q, DarkSteel, OnDiag(TrackApothem, SleeperAt, 0.3f),
+				FVector(150.0f, 24.0f, 1.2f), 45.0f);
+		}
+		Skin(Plate(TEXT("DtCrossingX") + Q, Baffle, FVector(TrackApothem, 0.0f, 1.3f), FVector(250.0f, 300.0f, 2.6f), 0.0f, true), TreadLook);
+		Skin(Plate(TEXT("DtCrossingD") + Q, Baffle, OnDiag(TrackApothem, 0.0f, 1.3f), FVector(250.0f, 300.0f, 2.6f), 45.0f, true), TreadLook);
+
+		// A cart turntable at each end of the bay's side (the octagon's corners, 22.5 deg either side of the bay's line): a
+		// dark disc with its own short piece of track, turned halfway between the two sides it joins.
+		for (const float TableSide : {-1.0f, 1.0f})
+		{
+			const int32 TableIndex = TableSide > 0.0f ? 1 : 0;
+			const FVector Radial = FRotator(0.0f, TableSide * 22.5f, 0.0f).Vector();
+			const FVector TableAt = Radial * (TrackApothem / FMath::Cos(FMath::DegreesToRadians(22.5f)));
+			Skin(Drum(FString::Printf(TEXT("DtTurntable%d"), TableIndex) + Q, DarkSteel, TableAt + FVector(0.0f, 0.0f, -0.2f), 190.0f, 2.8f),
+				DarkPlateLook);
+			Plate(FString::Printf(TEXT("DtTurntable%dRailA"), TableIndex) + Q, Baffle, TableAt - Radial * HalfGauge + FVector(0.0f, 0.0f, 3.3f),
+				FVector(165.0f, 8.0f, 1.6f), 90.0f + TableSide * 22.5f);
+			Plate(FString::Printf(TEXT("DtTurntable%dRailB"), TableIndex) + Q, Baffle, TableAt + Radial * HalfGauge + FVector(0.0f, 0.0f, 3.3f),
+				FVector(165.0f, 8.0f, 1.6f), 90.0f + TableSide * 22.5f);
+		}
+
+		// ================================================== The bay ==================================================
+		// Keep-clear hatching on the bay floor (top 0.8) before both of the container's doors (its ends, 270 either way).
+		for (const float DoorSide : {-1.0f, 1.0f})
+		{
+			for (int32 Stroke = 0; Stroke < 2; ++Stroke)
+			{
+				Plate(FString::Printf(TEXT("DtDoorHatch%d"), (DoorSide > 0.0f ? 2 : 0) + Stroke) + Q, Stripe,
+					FVector(2415.0f + 70.0f * Stroke, DoorSide * 400.0f, 0.9f), FVector(150.0f, 14.0f, 1.4f), DoorSide * 45.0f);
+			}
+		}
+
+		// In the bay's back corner: a timber pallet with steel ingots, three abreast and one across them (30 high in all).
+		const FVector PalletAt(2950.0f, 705.0f, 0.8f);
+		const float PalletYaw = 8.0f;
+		const auto OnPallet = [&PalletAt, PalletYaw](const FVector& PalletOffset)
+		{
+			return PalletAt + FRotator(0.0f, PalletYaw, 0.0f).RotateVector(PalletOffset);
+		};
+		Dress(Plate(TEXT("DtPallet") + Q, Scenery, OnPallet(FVector(0.0f, 0.0f, 3.5f)), FVector(84.0f, 66.0f, 7.0f), PalletYaw), TimberLook);
+		for (int32 Ingot = 0; Ingot < 3; ++Ingot)
+		{
+			Skin(Plate(FString::Printf(TEXT("DtIngot%d"), Ingot) + Q, Baffle, OnPallet(FVector(0.0f, (Ingot - 1) * 20.0f, 12.5f)),
+				FVector(56.0f, 17.0f, 11.0f), PalletYaw, true), IngotLook);
+		}
+		Skin(Plate(TEXT("DtIngot3") + Q, Baffle, OnPallet(FVector(0.0f, 0.0f, 23.5f)), FVector(17.0f, 56.0f, 11.0f), PalletYaw, true), IngotLook);
+
+		// In its other back corner: a chain coiled on the floor (a low drum, the bay floor's own colour showing through its
+		// eye) and its loose end.
+		const FVector CoilAt(2960.0f, -720.0f, 0.8f);
+		Drum(TEXT("DtChainCoil") + Q, DarkSteel, CoilAt, 58.0f, 8.0f);
+		Drum(TEXT("DtChainCoilEye") + Q, DarkHere, CoilAt + FVector(0.0f, 0.0f, 8.3f), 24.0f, 0.9f);
+		Plate(TEXT("DtChainTail") + Q, DarkSteel, CoilAt + FVector(-44.0f, 27.0f, 2.5f), FVector(84.0f, 6.0f, 5.0f), 5.0f);
+
+		// The two coolant tanks before the bay (their caps' tops at 103): a red hand wheel on a short stem on each; under the
+		// -Y one, oil on the deck.
+		for (const float TankSide : {-1.0f, 1.0f})
+		{
+			const int32 TankIndex = TankSide > 0.0f ? 1 : 0;
+			Drum(FString::Printf(TEXT("DtTankHub%d"), TankIndex) + Q, DarkSteel, FVector(2050.0f, TankSide * 620.0f, 103.0f), 12.0f, 7.5f);
+			Dress(Drum(FString::Printf(TEXT("DtTankWheel%d"), TankIndex) + Q, Stripe, FVector(2050.0f, TankSide * 620.0f, 110.0f), 46.0f, 3.0f),
+				RedLook);
+		}
+		Dress(Drum(TEXT("DtOilA") + Q, DarkSteel, FVector(1960.0f, -735.0f, -0.3f), 120.0f, 1.0f), OilLook);
+		Dress(Drum(TEXT("DtOilB") + Q, DarkSteel, FVector(2030.0f, -778.0f, -0.3f), 70.0f, 1.2f), OilLook);
+
+		// ====================================== Between the bay and the corners ======================================
+		for (const float EdgeSide : {-1.0f, 1.0f})
+		{
+			const int32 EdgeIndex = EdgeSide > 0.0f ? 1 : 0;
+
+			// Slanted hazard dashes on the deck just inside the kerb (its inner face at 3080), leaving the slag runner's way.
+			for (int32 Dash = 0; Dash < 4; ++Dash)
+			{
+				const float DashAt = Dash == 0 ? 1080.0f : Dash == 1 ? 1270.0f : Dash == 2 ? 1630.0f : 1820.0f;
+				Plate(FString::Printf(TEXT("DtEdgeDash%d"), EdgeIndex * 4 + Dash) + Q, Stripe, FVector(3035.0f, EdgeSide * DashAt, 0.3f),
+					FVector(80.0f, 20.0f, 1.2f), EdgeSide * 45.0f);
+			}
+
+			// The slag runner: a channel in the floor from the slag barrier's outer end (2570) to the kerb, a thin molten line
+			// in it, a tread-plate cover over its middle.
+			Plate(FString::Printf(TEXT("DtSlagRunner%d"), EdgeIndex) + Q, DarkSteel, FVector(2827.5f, EdgeSide * 1450.0f, 0.3f),
+				FVector(505.0f, 56.0f, 1.2f), 0.0f);
+			Plate(FString::Printf(TEXT("DtSlagRunnerGlow%d"), EdgeIndex) + Q, MagmaGlow, FVector(2827.5f, EdgeSide * 1450.0f, 0.7f),
+				FVector(505.0f, 14.0f, 1.4f), 0.0f);
+			Skin(Plate(FString::Printf(TEXT("DtSlagRunnerGrate%d"), EdgeIndex) + Q, Baffle, FVector(2830.0f, EdgeSide * 1450.0f, 1.4f),
+				FVector(110.0f, 84.0f, 1.6f), 0.0f, true), TreadLook);
+
+			// Where it ends, under the deck's edge: a spout out of the skirt (the skirt: 3190 out, z -80 to -170), the slag
+			// falling from it, and the glowing heap where it lands on the magma sea (its surface at -440).
+			Skin(Plate(FString::Printf(TEXT("DtSlagSpout%d"), EdgeIndex) + Q, DarkSteel, FVector(DeckHalf + 85.0f, EdgeSide * 1450.0f, -125.0f),
+				FVector(120.0f, 70.0f, 30.0f), 0.0f), DarkPlateLook);
+			Plate(FString::Printf(TEXT("DtSlagFall%d"), EdgeIndex) + Q, MagmaGlow, FVector(DeckHalf + 138.0f, EdgeSide * 1450.0f, -284.0f),
+				FVector(16.0f, 40.0f, 318.0f), 0.0f);
+			Drum(FString::Printf(TEXT("DtSlagHeap%d"), EdgeIndex) + Q, MagmaGlow, FVector(DeckHalf + 138.0f, EdgeSide * 1450.0f, -440.0f), 240.0f, 16.0f);
+		}
+
+		// ========================================= The corner cooling chamber =========================================
+		// A drain channel with tread-plate covers along the inside of the corner's kerb (its inner face 3678 out), behind
+		// the coolant ring (which reaches 3616).
+		Plate(TEXT("DtChamberDrain") + Q, DarkSteel, OnDiag(3648.0f, 0.0f, 0.3f), FVector(1100.0f, 40.0f, 1.2f), 135.0f);
+		Skin(Plate(TEXT("DtChamberGrate0") + Q, Baffle, OnDiag(3648.0f, -300.0f, 1.2f), FVector(130.0f, 54.0f, 1.4f), 135.0f, true), TreadLook);
+		Skin(Plate(TEXT("DtChamberGrate1") + Q, Baffle, OnDiag(3648.0f, 300.0f, 1.2f), FVector(130.0f, 54.0f, 1.4f), 135.0f, true), TreadLook);
+
+		// The coolant feed: a pipe on the floor from the third tank (by the corner, 75 in radius) to the chamber's ring (250).
+		const FVector FeedFrom(2700.0f, 1950.0f, 7.5f);
+		const FVector FeedDir = (OnDiag(ChamberDistance, 0.0f, 7.5f) - FeedFrom).GetSafeNormal();
+		Dress(Bar(TEXT("DtFeedPipe") + Q, Baffle, FeedFrom + FeedDir * 70.0f, FeedFrom + FeedDir * 290.0f, 14.0f), CyanLook);
+		Bar(TEXT("DtFeedFlange") + Q, DarkSteel, FeedFrom + FeedDir * 150.0f, FeedFrom + FeedDir * 157.0f, 22.0f);
+
+		// Fixed on the blast wall's chamber side (the wall: 60 thick, 760 long, 140 high, its far face 30 beyond its middle):
+		// a coolant pipe run along it held by two flanges, a red valve wheel in its middle, two brass gauges above.
+		// (Named so that クラッシュボール takes them away with the wall: see the prefixes above.)
+		const auto OnWall = [Quarter](const TCHAR* WallPiece) { return FString::Printf(TEXT("DtCw_Q%d_%s"), Quarter, WallPiece); };
+		const float WallFace = CornerWallDistance + 30.0f;
+		Dress(Bar(OnWall(TEXT("Pipe")), Baffle, OnDiag(WallFace + 6.0f, -340.0f, 96.0f), OnDiag(WallFace + 6.0f, 340.0f, 96.0f), 12.0f), CyanLook);
+		Bar(OnWall(TEXT("FlangeA")), DarkSteel, OnDiag(WallFace + 6.0f, -218.5f, 96.0f), OnDiag(WallFace + 6.0f, -211.5f, 96.0f), 22.0f);
+		Bar(OnWall(TEXT("FlangeB")), DarkSteel, OnDiag(WallFace + 6.0f, 211.5f, 96.0f), OnDiag(WallFace + 6.0f, 218.5f, 96.0f), 22.0f);
+		Bar(OnWall(TEXT("ValveStem")), DarkSteel, OnDiag(WallFace + 6.0f, 0.0f, 96.0f), OnDiag(WallFace + 24.0f, 0.0f, 96.0f), 6.0f);
+		Dress(Bar(OnWall(TEXT("ValveWheel")), Stripe, OnDiag(WallFace + 23.0f, 0.0f, 96.0f), OnDiag(WallFace + 26.5f, 0.0f, 96.0f), 40.0f), RedLook);
+		Bar(OnWall(TEXT("GaugeA")), Gold, OnDiag(WallFace - 1.0f, -120.0f, 120.0f), OnDiag(WallFace + 4.0f, -120.0f, 120.0f), 24.0f);
+		Bar(OnWall(TEXT("GaugeB")), Gold, OnDiag(WallFace - 1.0f, 120.0f, 120.0f), OnDiag(WallFace + 4.0f, 120.0f, 120.0f), 24.0f);
+
+		// ============================================== Outside (far) ==============================================
+		// The mast the swinging ladle crane's arm turns on (LadleRoot: (5800, -3400), the arm's underside at 1280), standing
+		// on its own concrete pier in the magma sea (-450).
+		Skin(Plate(TEXT("DtLadlePier") + Q, Scenery, FVector(5800.0f, -3400.0f, -395.0f), FVector(620.0f, 620.0f, 110.0f), 0.0f, true), PierLook);
+		Skin(Plate(TEXT("DtLadleMast") + Q, DarkSteel, FVector(5800.0f, -3400.0f, 470.0f), FVector(190.0f, 190.0f, 1620.0f), 0.0f), DarkPlateLook);
 	}
 }

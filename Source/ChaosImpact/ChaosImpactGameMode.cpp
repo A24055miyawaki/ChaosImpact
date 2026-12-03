@@ -2,6 +2,7 @@
 
 #include "ChaosImpactGameMode.h"
 #include "ChaosImpactReplays.h"
+#include "ChaosImpactReplayController.h"
 #include "ChaosImpactCharacterSelect.h"
 #include "ChaosImpactPartyTag.h"
 #include "ChaosImpactParty.h"
@@ -32,6 +33,7 @@
 #include "ChaosImpactCyberStage.h"
 #include "ChaosImpactSnowStage.h"
 #include "ChaosImpactForgeStage.h"
+#include "ChaosImpactKitStages.h"
 #include "ChaosImpactDuelStage.h"
 #include "ChaosImpactRoyaleField.h"
 #include "ChaosImpactPlayerController.h"
@@ -57,6 +59,8 @@
 AChaosImpactGameMode::AChaosImpactGameMode()
 {
 	GameStateClass = AChaosImpactGameState::StaticClass();
+	// (リプレイ: the replay's own viewer, ChaosImpactReplayController.)
+	ReplaySpectatorPlayerControllerClass = AChaosImpactReplayController::StaticClass();
 	PlayerStateClass = AChaosImpactPlayerState::StaticClass();
 	VersusStageClass = AChaosImpactVersusStage::StaticClass();
 	SplashStageClass = AChaosImpactSplashStage::StaticClass();
@@ -64,6 +68,9 @@ AChaosImpactGameMode::AChaosImpactGameMode()
 	CyberStageClass = AChaosImpactCyberStage::StaticClass();
 	SnowStageClass = AChaosImpactSnowStage::StaticClass();
 	ForgeStageClass = AChaosImpactForgeStage::StaticClass();
+	SakuraStageClass = AChaosImpactSakuraStage::StaticClass();
+	LagoonStageClass = AChaosImpactLagoonStage::StaticClass();
+	HallStageClass = AChaosImpactHallVersusStage::StaticClass();
 	DuelStageClass = AChaosImpactDuelStage::StaticClass();
 }
 
@@ -1450,6 +1457,9 @@ void AChaosImpactGameMode::EnsureVersusStage(const int32 StageIndex, const bool 
 		: Stage == 3 ? (CyberStageClass ? CyberStageClass.Get() : AChaosImpactCyberStage::StaticClass())
 		: Stage == 4 ? (SnowStageClass ? SnowStageClass.Get() : AChaosImpactSnowStage::StaticClass())
 		: Stage == 5 ? (ForgeStageClass ? ForgeStageClass.Get() : AChaosImpactForgeStage::StaticClass())
+		: Stage == 6 ? (SakuraStageClass ? SakuraStageClass.Get() : AChaosImpactSakuraStage::StaticClass())
+		: Stage == 7 ? (LagoonStageClass ? LagoonStageClass.Get() : AChaosImpactLagoonStage::StaticClass())
+		: Stage == 8 ? (HallStageClass ? HallStageClass.Get() : AChaosImpactHallVersusStage::StaticClass())
 		: (VersusStageClass ? VersusStageClass.Get() : AChaosImpactVersusStage::StaticClass());
 	// The stages are told apart by their C++ family, so a Blueprint of one (or one placed in the level, as in
 	// each stage's own level) still counts as that stage.
@@ -1459,6 +1469,9 @@ void AChaosImpactGameMode::EnsureVersusStage(const int32 StageIndex, const bool 
 		: Stage == 3 ? AChaosImpactCyberStage::StaticClass()
 		: Stage == 4 ? AChaosImpactSnowStage::StaticClass()
 		: Stage == 5 ? AChaosImpactForgeStage::StaticClass()
+		: Stage == 6 ? AChaosImpactSakuraStage::StaticClass()
+		: Stage == 7 ? AChaosImpactLagoonStage::StaticClass()
+		: Stage == 8 ? AChaosImpactHallVersusStage::StaticClass()
 		: AChaosImpactVersusStage::StaticClass();
 	if (IsValid(VersusStage) && VersusStage->IsA(Family))
 	{
@@ -1656,6 +1669,13 @@ void AChaosImpactGameMode::ConfigureVersusMatch(const FChaosImpactMatchRules& In
 	for (TActorIterator<AChaosImpactCPUController> It(GetWorld()); It; ++It)
 	{
 		It->SetDifficulty(Rules.CPULevel);
+#if !UE_BUILD_SHIPPING
+		// Dev: -CIAllStrongest makes every CPU さいきょう whatever the rules say (each mode's tests, run with the new play).
+		if (FParse::Param(FCommandLine::Get(), TEXT("CIAllStrongest")))
+		{
+			It->SetDifficulty(ChaosImpactMatch::CPULevelStrongest);
+		}
+#endif
 	}
 
 	// Humans start spread across the teams in join order; CPUs are placed once the teams are confirmed.
@@ -1727,6 +1747,29 @@ void AChaosImpactGameMode::ConfigureVersusMatch(const FChaosImpactMatchRules& In
 		// the hook and the anchor not together (see ChaosImpactBallSwitch::DrawDuelBalls).
 		Match->Duel.BallPicks = ChaosImpactBallSwitch::DrawDuelBalls(Rules, ChaosImpactMatch::DuelBallPicks,
 			[](const int32 Min, const int32 Max) { return FMath::RandRange(Min, Max); });
+#if !UE_BUILD_SHIPPING
+		// Dev: -CIDuelPicks=Snow+Mine+Hook fixes the draw (the CPU strength tests: one kind of ball at a time).
+		if (FString DevPicks; FParse::Value(FCommandLine::Get(), TEXT("CIDuelPicks="), DevPicks, false))
+		{
+			TArray<FString> Names;
+			DevPicks.ParseIntoArray(Names, TEXT("+"));
+			TArray<uint8> Fixed;
+			for (const FString& Name : Names)
+			{
+				for (int32 Type = 1; Type < ChaosImpactBallTypes::Count; ++Type)
+				{
+					if (Name.Equals(ChaosImpactBallTypes::GetInternalName(static_cast<EChaosImpactBallType>(Type)), ESearchCase::IgnoreCase))
+					{
+						Fixed.Add(static_cast<uint8>(Type));
+					}
+				}
+			}
+			if (!Fixed.IsEmpty())
+			{
+				Match->Duel.BallPicks = Fixed;
+			}
+		}
+#endif
 		UE_LOG(LogChaosImpact, Log, TEXT("Duel balls drawn: %s, %s, %s"),
 			Match->Duel.BallPicks.IsValidIndex(0) ? ChaosImpactBallTypes::GetInternalName(static_cast<EChaosImpactBallType>(Match->Duel.BallPicks[0])) : TEXT("-"),
 			Match->Duel.BallPicks.IsValidIndex(1) ? ChaosImpactBallTypes::GetInternalName(static_cast<EChaosImpactBallType>(Match->Duel.BallPicks[1])) : TEXT("-"),
@@ -3402,6 +3445,25 @@ void AChaosImpactGameMode::EndDuelRound(const int32 WinnerSide, const EChaosImpa
 		*StaticEnum<EChaosImpactDuelEnd>()->GetNameStringByValue(static_cast<int64>(How)), Duel.Wins[0], Duel.Wins[1]);
 }
 
+namespace
+{
+	/** Dev (never in a shipping build): -CIDuelRoundsToWin=N plays a duel on to N rounds, for the CPU strength tests. */
+	int32 GetDevDuelRoundsToWin()
+	{
+#if !UE_BUILD_SHIPPING
+		static const int32 Override = []
+		{
+			int32 Rounds = 0;
+			FParse::Value(FCommandLine::Get(), TEXT("CIDuelRoundsToWin="), Rounds);
+			return Rounds;
+		}();
+		return Override;
+#else
+		return 0;
+#endif
+	}
+}
+
 void AChaosImpactGameMode::AfterDuelRound()
 {
 	AChaosImpactGameState* Match = GetGameState<AChaosImpactGameState>();
@@ -3410,8 +3472,10 @@ void AChaosImpactGameMode::AfterDuelRound()
 		return;
 	}
 	FChaosImpactDuelState& Duel = Match->Duel;
-	const bool bDecided = Duel.Wins[0] >= ChaosImpactMatch::DuelRoundsToWin || Duel.Wins[1] >= ChaosImpactMatch::DuelRoundsToWin
-		|| Duel.Round >= ChaosImpactMatch::DuelMaxRounds;
+	const int32 DevRounds = GetDevDuelRoundsToWin();
+	const int32 RoundsToWin = DevRounds > 0 ? DevRounds : ChaosImpactMatch::DuelRoundsToWin;
+	const bool bDecided = Duel.Wins[0] >= RoundsToWin || Duel.Wins[1] >= RoundsToWin
+		|| Duel.Round >= (DevRounds > 0 ? DevRounds * 2 - 1 : ChaosImpactMatch::DuelMaxRounds);
 	if (!bDecided)
 	{
 		StartDuelRound(Duel.Round + 1);

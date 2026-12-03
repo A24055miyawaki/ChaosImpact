@@ -1,4 +1,5 @@
 #include "ChaosImpactStageBase.h"
+#include "Components/PostProcessComponent.h"
 #include "EngineUtils.h"
 #include "Engine/StaticMeshActor.h"
 #include "ChaosImpactWarpPad.h"
@@ -20,6 +21,53 @@ void AChaosImpactStageBase::BeginPlay()
 		if (Child->ComponentHasTag(TEXT("CI.CrashGoalPreview"))) { Child->DestroyChildActor(); Child->DestroyComponent(); }
 	}
 	ConfigureCrashBallMode(bCrashBallModeActive);
+	// The stage's grade (looks only: each machine that draws).
+	const FStageGrade StageLook = GetStageGrade();
+	if (StageLook.IsSet() && GetNetMode() != NM_DedicatedServer && !StageGradeComponent)
+	{
+		StageGradeComponent = NewObject<UPostProcessComponent>(this, TEXT("StageGrade"));
+		StageGradeComponent->SetupAttachment(GetRootComponent());
+		StageGradeComponent->bUnbound = true;
+		StageGradeComponent->Priority = 2.0f;
+		FPostProcessSettings& Post = StageGradeComponent->Settings;
+		if (StageLook.Occlusion > 0.0f)
+		{
+			Post.bOverride_AmbientOcclusionIntensity = true;
+			Post.AmbientOcclusionIntensity = StageLook.Occlusion;
+			Post.bOverride_AmbientOcclusionRadius = true;
+			Post.AmbientOcclusionRadius = StageLook.OcclusionRadius;
+			Post.bOverride_AmbientOcclusionQuality = true;
+			Post.AmbientOcclusionQuality = 60.0f;
+			Post.bOverride_AmbientOcclusionPower = true;
+			Post.AmbientOcclusionPower = 2.4f;
+		}
+		if (StageLook.Bloom >= 0.0f)
+		{
+			Post.bOverride_BloomIntensity = true;
+			Post.BloomIntensity = StageLook.Bloom;
+		}
+		if (StageLook.Saturation != 1.0f)
+		{
+			Post.bOverride_ColorSaturation = true;
+			Post.ColorSaturation = FVector4(StageLook.Saturation, StageLook.Saturation, StageLook.Saturation, 1.0f);
+		}
+		if (StageLook.Contrast != 1.0f)
+		{
+			Post.bOverride_ColorContrast = true;
+			Post.ColorContrast = FVector4(StageLook.Contrast, StageLook.Contrast, StageLook.Contrast, 1.0f);
+		}
+		if (StageLook.Vignette >= 0.0f)
+		{
+			Post.bOverride_VignetteIntensity = true;
+			Post.VignetteIntensity = StageLook.Vignette;
+		}
+		if (StageLook.Temperature > 0.0f)
+		{
+			Post.bOverride_WhiteTemp = true;
+			Post.WhiteTemp = StageLook.Temperature;
+		}
+		StageGradeComponent->RegisterComponent();
+	}
 }
 
 void AChaosImpactStageBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const

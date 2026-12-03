@@ -1,7 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 // マイキャラ in play (2026-11-20): the player's character as マイキャラ (its look sent with the loadout), filmed close from the
 // front and the side, and its look checked to have reached the player's state. Saved/MyCharaQA/InGame_*.png.
-// Run on /Game/ThirdPerson/Lvl_ThirdPerson?CITraining=1?CITargets=0?CICPUCount=1 with -CIDevCharacter=15
+// Run on /Game/ThirdPerson/Lvl_ThirdPerson?CITraining=1?CITargets=0?CICPUCount=1 with -CIDevCharacter=16 (マイキャラ)
 #include "Misc/AutomationTest.h"
 #include "ChaosImpactCharacter.h"
 #include "ChaosImpactCharacterRoster.h"

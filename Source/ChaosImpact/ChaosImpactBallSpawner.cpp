@@ -1,4 +1,5 @@
 #include "ChaosImpactBallSpawner.h"
+#include "Net/UnrealNetwork.h"
 #include "ChaosImpactSoloLives.h"
 #include "ChaosImpactGameState.h"
 #include "ChaosImpactBallSwitch.h"
@@ -203,8 +204,7 @@ void AChaosImpactBallSpawner::TrySpawnBall()
 	if (AActor* OneUp = AChaosImpactSoloOneUp::TryPlaceAt(this))
 	{
 		ActiveOneUp = OneUp;
-		SpawnLight->SetLightColor(FLinearColor(0.2f, 1.0f, 0.35f));
-		SpawnLight->SetIntensity(4200.0f);
+		SetPadGlow(FLinearColor(0.2f, 1.0f, 0.35f), 4200.0f);
 		return;
 	}
 
@@ -221,9 +221,31 @@ void AChaosImpactBallSpawner::TrySpawnBall()
 	Ball->MakePickup();
 	ActiveBall = Ball;
 	// The pad glows in the ball's color, so a special ball is noticeable from a distance.
-	SpawnLight->SetLightColor(Type == EChaosImpactBallType::Normal
-		? FLinearColor(0.0f, 0.55f, 1.0f) : ChaosImpactBallTypes::GetColor(Type));
-	SpawnLight->SetIntensity(Type == EChaosImpactBallType::Normal ? 1800.0f : 4200.0f);
+	SetPadGlow(Type == EChaosImpactBallType::Normal ? FLinearColor(0.0f, 0.55f, 1.0f) : ChaosImpactBallTypes::GetColor(Type),
+		Type == EChaosImpactBallType::Normal ? 1800.0f : 4200.0f);
+}
+
+void AChaosImpactBallSpawner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(AChaosImpactBallSpawner, PadGlowColor);
+	DOREPLIFETIME(AChaosImpactBallSpawner, PadGlowIntensity);
+}
+
+void AChaosImpactBallSpawner::SetPadGlow(const FLinearColor& Color, const float Intensity)
+{
+	PadGlowColor = Color;
+	PadGlowIntensity = Intensity;
+	OnRep_PadGlow();
+}
+
+void AChaosImpactBallSpawner::OnRep_PadGlow()
+{
+	if (SpawnLight)
+	{
+		SpawnLight->SetLightColor(PadGlowColor);
+		SpawnLight->SetIntensity(PadGlowIntensity);
+	}
 }
 
 bool AChaosImpactBallSpawner::PutOutNovaPart(const EChaosImpactNovaPart Part)
@@ -244,7 +266,6 @@ bool AChaosImpactBallSpawner::PutOutNovaPart(const EChaosImpactNovaPart Part)
 	{
 		return false;
 	}
-	SpawnLight->SetLightColor(ChaosImpactBallTypes::GetColor(EChaosImpactBallType::Nova));
-	SpawnLight->SetIntensity(5200.0f);
+	SetPadGlow(ChaosImpactBallTypes::GetColor(EChaosImpactBallType::Nova), 5200.0f);
 	return true;
 }

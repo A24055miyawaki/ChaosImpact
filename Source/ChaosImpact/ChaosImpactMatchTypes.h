@@ -109,7 +109,7 @@ namespace ChaosImpactMatch
 	inline constexpr float RoyaleZoneHurtSeconds = 2.f;
 
 	/** Stages offered on the stage select screen, in StageIndex order. */
-	inline constexpr int32 StageCount = 6;
+	inline constexpr int32 StageCount = 9;
 
 	inline int32 SanitizeStage(const int32 StageIndex)
 	{
@@ -134,7 +134,10 @@ namespace ChaosImpactMatch
 			TEXT("/Game/ChaosImpact/Versus/Levels/Lvl_VS_Stage3"),
 			TEXT("/Game/ChaosImpact/Versus/Levels/Lvl_VS_Stage4"),
 			TEXT("/Game/ChaosImpact/Versus/Levels/Lvl_VS_Stage5"),
-			TEXT("/Game/ChaosImpact/Versus/Levels/Lvl_VS_Stage6")};
+			TEXT("/Game/ChaosImpact/Versus/Levels/Lvl_VS_Stage6"),
+			TEXT("/Game/ChaosImpact/Versus/Levels/Lvl_VS_Stage7"),
+			TEXT("/Game/ChaosImpact/Versus/Levels/Lvl_VS_Stage8"),
+			TEXT("/Game/ChaosImpact/Versus/Levels/Lvl_VS_Stage9")};
 		return Levels[SanitizeStage(StageIndex)];
 	}
 
@@ -199,12 +202,69 @@ namespace ChaosImpactMatch
 	/** The round's end held on screen before the next one (or the results). */
 	inline constexpr float DuelRoundOverSeconds = 3.4f;
 	/** The 1v1 stages (a duel's or a tournament's StageIndex): the same size, each its own layout and look. */
-	inline constexpr int32 DuelStageCount = 4;
+	inline constexpr int32 DuelStageCount = 8;
 	inline int32 SanitizeDuelStage(const int32 Index) { return FMath::Clamp(Index, 0, DuelStageCount - 1); }
 	inline const TCHAR* GetDuelStageName(const int32 Index = 0)
 	{
-		static const TCHAR* Names[DuelStageCount] = {TEXT("カオスアリーナ"), TEXT("天空神殿"), TEXT("夕焼けコート"), TEXT("夜の屋上")};
+		static const TCHAR* Names[DuelStageCount] = {TEXT("カオスアリーナ"), TEXT("天空神殿"), TEXT("夕焼けコート"), TEXT("夜の屋上"),
+			TEXT("紅葉の湯"), TEXT("クリスタル洞窟"), TEXT("地下鉄ホーム"), TEXT("ホワイトボールハウス")};
 		return Names[SanitizeDuelStage(Index)];
+	}
+	/** Stage select (2026-12-01): each 8-player stage's own name under its number, and a line on what it is like; the
+	 *  same line for each 1v1 stage. */
+	inline const TCHAR* GetStageName(const int32 Index)
+	{
+		switch (Index)
+		{
+		case 0: return TEXT("スタンダードアリーナ");
+		case 1: return TEXT("ハーバーピア");
+		case 2: return TEXT("天空の神殿");
+		case 3: return TEXT("ネオン・ハイウェイ");
+		case 4: return TEXT("雪見庭園");
+		case 5: return TEXT("溶鉱炉コア");
+		case 6: return TEXT("夜桜城");
+		case 7: return TEXT("南国ラグーン");
+		case 8: return TEXT("ホワイトボールハウス");
+		default: return TEXT("");
+		}
+	}
+	inline const TCHAR* GetStageNote(const int32 Index)
+	{
+		switch (Index)
+		{
+		case 0: return TEXT("遮蔽物がそろった、基本の四角いアリーナ");
+		case 1: return TEXT("高いテラスから中央広場へ。高低差のある港");
+		case 2: return TEXT("雲海に浮かぶ遺跡。足場の外は雲の下");
+		case 3: return TEXT("夜の交差点。パルス・バリアゲートが開閉する");
+		case 4: return TEXT("凍った池と太鼓橋。ブリザードがボールを曲げる");
+		case 5: return TEXT("マグマの上の鉄の床。サーマル・ベントが噴き上がる");
+		case 6: return TEXT("夜桜の城。天守台と堀、朱塗りの太鼓橋");
+		case 7: return TEXT("真昼のビーチ。ラグーンを歩いて渡るか、桟橋を行くか");
+		case 8: return TEXT("大統領の謁見の間。壇と赤絨毯、玉座の広間");
+		default: return TEXT("");
+		}
+	}
+	inline const TCHAR* GetDuelStageNote(const int32 Index)
+	{
+		switch (Index)
+		{
+		case 0: return TEXT("低い壁と柱の、基本の1対1アリーナ");
+		case 1: return TEXT("雲海に浮かぶ遺跡。祭壇をかこむ円柱");
+		case 2: return TEXT("夕暮れのスケートスポット。段差と落書きの壁");
+		case 3: return TEXT("夜の屋上。ジグザグのダクトで3つの道");
+		case 4: return TEXT("紅葉の温泉宿。湯と岩、月見台の障子");
+		case 5: return TEXT("凍った湖の洞窟。凍った段と結晶の林");
+		case 6: return TEXT("線路をはさんだホーム。電車が通過する");
+		case 7: return TEXT("大統領の謁見の間。玉座の前の一騎打ち");
+		default: return TEXT("");
+		}
+	}
+	/** A stage's number in the records (FChaosImpactResultsData::StageId, UChaosImpactRecords::StagePlays). Kept as saved:
+	 *  0-5 the first six 8-player stages, 6-9 the first four 1v1 stages; the stages added later go on after them (10-19
+	 *  the 1v1 stages after the fourth, 20.. the 8-player stages after the sixth). */
+	inline int32 GetStageRecordId(const bool bDuelStage, const int32 Index)
+	{
+		return bDuelStage ? (Index < 4 ? 6 + Index : 10 + (Index - 4)) : (Index < 6 ? Index : 20 + (Index - 6));
 	}
 	/** A 対戦履歴 entry's stage for a 1v1 stage (the 8-player stages are 0..; the old 1v1 entries are -1, カオスアリーナ). */
 	inline constexpr int32 DuelStageHistoryBase = 40;
@@ -506,7 +566,8 @@ namespace ChaosImpactMatch
 		OutRules.TeamCount = FCString::Atoi(URL.GetOption(TEXT("CITeams="), TEXT("0")));
 		OutRules.CPUCount = FCString::Atoi(URL.GetOption(TEXT("CIMatchCPU="), TEXT("1")));
 		OutRules.bSpectate = FCString::Atoi(URL.GetOption(TEXT("CISpectate="), TEXT("0"))) != 0;
-		OutRules.StageIndex = SanitizeStage(FCString::Atoi(URL.GetOption(TEXT("CIStage="), TEXT("0"))));
+		// (Either list's number: an 8-player stage or a 1v1 stage. Sanitize, with the rules read, holds it to its own list.)
+		OutRules.StageIndex = FMath::Clamp(FCString::Atoi(URL.GetOption(TEXT("CIStage="), TEXT("0"))), 0, FMath::Max(StageCount, DuelStageCount) - 1);
 		OutRules.CPULevel = SanitizeCPULevel(FCString::Atoi(URL.GetOption(TEXT("CICPULevel="), TEXT("2"))));
 		OutRules.bCrashBall = FCString::Atoi(URL.GetOption(TEXT("CICrashBall="), TEXT("0"))) != 0;
 		OutRules.bDuel = FCString::Atoi(URL.GetOption(TEXT("CIDuel="), TEXT("0"))) != 0;

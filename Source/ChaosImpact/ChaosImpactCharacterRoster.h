@@ -91,6 +91,11 @@ namespace ChaosImpactRoster
 		// (Three arms a side; the select screen plays its own pose clip, A_President_Select.)
 		{TEXT("元ドッチ・ボール大統領"), TEXT("/Game/ChaosImpact/President"), TEXT("President"), EChaosImpactModelKind::Skinned, false,
 			TEXT("大統領を辞任したことで身綺麗になった男。"), TEXT("今現在は避球（カオスインパクト）を"), TEXT("広めるための旅をしている。")},
+		// (2026-12-01) どんぐりす: built in Maya from code (_characters/risu/build_risu.py), skinned to the same skeleton as
+		// アントキッズ; its own fixed texture. Put before マイキャラ, which stays the last (the records count the characters
+		// before it); saved picks and records of マイキャラ's old place are moved on (ChaosImpactLoadoutSubsystem, Records).
+		{TEXT("どんぐりす"), TEXT("/Game/ChaosImpact/Risu"), TEXT("Risu"), EChaosImpactModelKind::Skinned, false,
+			TEXT("どんぐりの帽子をかぶったリス。"), TEXT("ほっぺの中には、いつも冬じゅうぶんのどんぐり。")},
 		// (2026-11-20) The player's own, made in キャラクリエイト: the look comes with the player (ChaosImpactMyChara).
 		{TEXT("マイキャラ"), TEXT("/Game/ChaosImpact/MyChara"), TEXT("MyChara"), EChaosImpactModelKind::Skinned, false,
 			TEXT("キャラクリエイトで作った、"), TEXT("あなただけのキャラクター。")},
@@ -106,7 +111,10 @@ namespace ChaosImpactRoster
 	inline constexpr int32 CatIndex = 12;
 	inline constexpr int32 BirdIndex = 13;
 	inline constexpr int32 PresidentIndex = 14;
-	inline constexpr int32 MyCharaIndex = 15;
+	inline constexpr int32 RisuIndex = 15;
+	inline constexpr int32 MyCharaIndex = 16;
+	/** マイキャラ's place before どんぐりす came (saved picks and records there are moved on). */
+	inline constexpr int32 OldMyCharaIndex = 15;
 
 	/** The player's own マイキャラ: never given to a CPU. */
 	inline bool IsMyChara(const int32 Index)

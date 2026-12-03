@@ -96,6 +96,8 @@ AChaosImpactTornado::AChaosImpactTornado()
 	PrimaryActorTick.bCanEverTick = true;
 	bReplicates = true;
 	bAlwaysRelevant = true;
+	// (Ahead of the rest as it appears: a replay's recording too.)
+	NetPriority = 3.0f;
 	SetReplicatingMovement(false);
 	SetNetUpdateFrequency(10.0f);
 	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));

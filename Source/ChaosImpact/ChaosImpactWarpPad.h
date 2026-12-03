@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Engine/NetSerialization.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactWarpPad.generated.h"
 
 class ACharacter;
@@ -51,6 +52,12 @@ UCLASS(Blueprintable, meta=(DisplayName="Chaos Impact Warp Pad"))
 class AChaosImpactWarpPad : public AActor
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactWarpPad();

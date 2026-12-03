@@ -152,6 +152,33 @@ public:
 	 * nothing (a bug, a glitch through a wall). The match knocks it out so it respawns on the stage.
 	 */
 	virtual bool IsOutside(const FVector& Location) const;
+	/** How dangerous the stage's own gimmick makes a point just now (0: not at all; 1 and over: a CPU leaves it), for
+	 *  the CPUs (AChaosImpactCPUController::GetHazardAt). */
+	virtual float GetGimmickDanger(const FVector& Point) const { return 0.0f; }
+
+	/**
+	 * The stage's picture (2026-12-02, the user: "追加パーツもそうだけどグラフィック上げてほしい"): shade in the creases
+	 * and under things (so props sit on the floor instead of floating over it), and the stage's own grade. Each machine's
+	 * own, made when the stage begins play; a stage that leaves all of it alone gets none.
+	 */
+	struct FStageGrade
+	{
+		/** Ambient occlusion's strength (0: left alone) and its reach (cm). */
+		float Occlusion = 0.0f;
+		float OcclusionRadius = 110.0f;
+		/** < 0: left alone. */
+		float Bloom = -1.0f;
+		float Saturation = 1.0f;
+		float Contrast = 1.0f;
+		float Vignette = -1.0f;
+		/** White balance (K); 0: left alone. */
+		float Temperature = 0.0f;
+		bool IsSet() const
+		{
+			return Occlusion > 0.0f || Bloom >= 0.0f || Saturation != 1.0f || Contrast != 1.0f || Vignette >= 0.0f || Temperature > 0.0f;
+		}
+	};
+	virtual FStageGrade GetStageGrade() const { return FStageGrade(); }
 
 protected:
 	virtual void BeginPlay() override;
@@ -189,6 +216,9 @@ protected:
 		float Thickness = 8.0f, float Intensity = 8.0f);
 	UNiagaraComponent* PlayStageEffect(const TCHAR* Path, const FVector& WorldAt, const FVector& Scale, float Seconds,
 		const FLinearColor* Color = nullptr, const FRotator& Rotation = FRotator::ZeroRotator);
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UPostProcessComponent> StageGradeComponent;
 
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> WallFadeMaterial;

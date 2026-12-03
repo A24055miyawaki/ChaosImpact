@@ -37,6 +37,8 @@ public:
 	/** Steps to the next (+1) or previous (-1) competitor's camera; from free flight it starts at the first. */
 	void CycleFollow(int32 Direction);
 	void StopFollowing();
+	/** Follows this competitor's camera straight away (a replay keeps its player after a seek). */
+	void FollowCharacter(AChaosImpactCharacter* Target);
 	void SetHudHidden(bool bHide);
 	/** Offline only: freezes the match (see AChaosImpactPlayerController::SetSpectateTimeStopped). */
 	void SetTimeStopped(bool bStop);

@@ -4,6 +4,7 @@
 #include "ChaosImpactCharacter.h"
 #include "ChaosImpactCharacterRoster.h"
 #include "ChaosImpactCharacterSelect.h"
+#include "ChaosImpactRecords.h"
 #include "ChaosImpactCPUController.h"
 #include "ChaosImpactGameState.h"
 #include "ChaosImpactLoadoutSubsystem.h"
@@ -341,6 +342,39 @@ bool FAntGameplayTest::RunTest(const FString&) { ADD_LATENT_AUTOMATION_COMMAND(F
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAntMenuTest,"ChaosImpact.Characters.Ant.Menu",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FAntMenuTest::RunTest(const FString&) { ADD_LATENT_AUTOMATION_COMMAND(FFairyWoodMenuCommand(this,4,3,TEXT("AntQA"))); return true; }
+
+// (2026-12-01) どんぐりす: the Maya-built squirrel, put in before マイキャラ (RisuIndex 15).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRisuAssetsTest,"ChaosImpact.Characters.Risu.Assets",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FRisuAssetsTest::RunTest(const FString&)
+{
+    TestEqual(TEXT("どんぐりす is in the roster"),FString(ChaosImpactRoster::Get(ChaosImpactRoster::RisuIndex).AssetPrefix),FString(TEXT("Risu")));
+    TestTrue(TEXT("マイキャラ stays the last"),ChaosImpactRoster::IsMyChara(ChaosImpactRoster::Num()-1));
+    TestEqual(TEXT("The records count どんぐりす among the characters"),ChaosImpactRecords::CharacterCount(),ChaosImpactRoster::MyCharaIndex);
+    TestFalse(TEXT("どんぐりす keeps its own texture"),ChaosImpactRoster::Get(ChaosImpactRoster::RisuIndex).bColourVariants);
+    TestTrue(TEXT("The どんぐりす tile is selectable"),UChaosImpactCharacterSelect::IsTileUnlocked(ChaosImpactRoster::RisuIndex));
+    auto* Mesh=LoadObject<USkeletalMesh>(nullptr,TEXT("/Game/ChaosImpact/Risu/SK_Risu"));
+    auto* Texture=LoadObject<UTexture2D>(nullptr,TEXT("/Game/ChaosImpact/Risu/T_Risu"));
+    auto* Material=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/ChaosImpact/Risu/M_CI_Risu"));
+    if (!TestNotNull(TEXT("Risu skeletal mesh"),Mesh) || !TestNotNull(TEXT("Risu texture"),Texture) || !TestNotNull(TEXT("Risu material"),Material)) return false;
+    const double Height=Mesh->GetBounds().BoxExtent.Z*2;
+    TestTrue(FString::Printf(TEXT("Risu fits the playable-character height (%.0f)"),Height),Height>120 && Height<160);
+    for (const TCHAR* Joint:{TEXT("Character1_Hips"),TEXT("Character1_Head"),TEXT("Character1_LeftHand"),TEXT("Character1_RightHand"),TEXT("Character1_LeftFoot"),TEXT("Character1_RightFoot")})
+        TestTrue(FString::Printf(TEXT("Risu has %s"),Joint),Mesh->GetRefSkeleton().FindBoneIndex(Joint)!=INDEX_NONE);
+    for (const auto& Slot:Mesh->GetMaterials()) TestTrue(TEXT("All Risu parts use its texture"),Slot.MaterialInterface==Material);
+    FLinearColor Unused; TestFalse(TEXT("Team colour cannot tint Risu"),Material->GetVectorParameterValue(FMaterialParameterInfo(TEXT("BodyColor")),Unused));
+#if WITH_EDITOR
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    if (GShaderCompilingManager) GShaderCompilingManager->FinishAllCompilation();
+#endif
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRisuGameplayTest,"ChaosImpact.Characters.Risu.Gameplay",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FRisuGameplayTest::RunTest(const FString&) { ADD_LATENT_AUTOMATION_COMMAND(FFairyWoodGameplayCommand(this,ChaosImpactRoster::RisuIndex,1,TEXT("RisuQA"))); return true; }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRisuMenuTest,"ChaosImpact.Characters.Risu.Menu",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FRisuMenuTest::RunTest(const FString&) { ADD_LATENT_AUTOMATION_COMMAND(FFairyWoodMenuCommand(this,ChaosImpactRoster::RisuIndex,4,TEXT("RisuQA"))); return true; }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFishMenuTest,"ChaosImpact.Characters.Maguro.Menu",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

@@ -158,6 +158,16 @@ namespace ChaosImpactRecords
 				Loaded = Cast<UChaosImpactRecordSave>(UGameplayStatics::CreateSaveGameObject(UChaosImpactRecordSave::StaticClass()));
 			}
 			GRecords.Reset(Loaded);
+			// (2026-12-01) どんぐりす came in at マイキャラ's place: a record kept before (as many as the roster then, 16) has
+			// マイキャラ's at 15; it moves on to 16, and どんぐりす starts fresh.
+			if (GRecords->RosterVersion < 2)
+			{
+				if (GRecords->Characters.Num() > ChaosImpactRoster::OldMyCharaIndex)
+				{
+					GRecords->Characters.Insert(FChaosImpactCharacterRecord(), ChaosImpactRoster::RisuIndex);
+				}
+				GRecords->RosterVersion = 2;
+			}
 			GRecords->Characters.SetNum(FMath::Max(GRecords->Characters.Num(), ChaosImpactRoster::Num()));
 			GRecords->Balls.SetNum(FMath::Max(GRecords->Balls.Num(), ChaosImpactBallTypes::Count));
 		}

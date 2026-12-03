@@ -82,7 +82,7 @@ namespace
 				Test->TestTrue(TEXT("The rules are a duel"), PC->GetPendingMatchRules().bDuel);
 				PC->OpenStageSelect();
 				Test->TestTrue(TEXT("A duel's rules open the stage select"), PC->GetCurrentScreen() == EChaosImpactScreen::StageSelect);
-				Test->TestEqual(TEXT("Four 1v1 stages, ランダム and the back button"), Menu->GetEntryCount(), ChaosImpactMatch::DuelStageCount + 2);
+				Test->TestEqual(TEXT("The 1v1 stages, おまかせ, the back button and このステージで決定"), Menu->GetEntryCount(), ChaosImpactMatch::DuelStageCount + 3);
 				Step = 1;
 				NextAt = Now + 1.4;
 				return false;

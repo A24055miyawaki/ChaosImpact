@@ -50,6 +50,9 @@ namespace ChaosImpactProfileCard
 	 */
 	inline constexpr int32 DrawnBackgrounds = 6;
 	inline constexpr int32 VersusBackgrounds = 10;
+	/** (The stages that have a background: the first six 8-player stages and the first four 1v1 stages. The list's order
+	 *  is saved with each card, so stages added later do not move it.) */
+	inline constexpr int32 VersusStageBackgrounds = 6;
 	inline constexpr int32 AdventureBackgrounds = 30;
 	inline constexpr int32 WorldBackgrounds = 6;
 	/** (2026-11-25) 特別: given by a 実績 each (the reward); ショップ: bought with coins. */

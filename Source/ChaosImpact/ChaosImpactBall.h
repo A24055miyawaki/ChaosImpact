@@ -8,6 +8,7 @@
 #include "ChaosImpactDriveBall.h"
 #include "ChaosImpactFusion.h"
 #include "ChaosImpactFusionEffects.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactBall.generated.h"
 
 class AChaosImpactHazardZone;
@@ -57,6 +58,12 @@ UCLASS(Blueprintable)
 class AChaosImpactBall : public AActor
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactBall();

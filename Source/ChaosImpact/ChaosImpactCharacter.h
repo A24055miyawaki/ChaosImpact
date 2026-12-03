@@ -13,6 +13,7 @@
 #include "ChaosImpactFusion.h"
 #include "ChaosImpactFusionEffects.h"
 #include "InputCoreTypes.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactCharacter.generated.h"
 
 class USpringArmComponent;
@@ -57,6 +58,12 @@ UCLASS(abstract)
 class AChaosImpactCharacter : public ACharacter
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 	friend class UChaosImpactBallFormComponent;
 	friend class UChaosImpactTackleComponent;
 	friend class AChaosImpactBuddyBall;

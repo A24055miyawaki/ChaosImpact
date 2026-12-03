@@ -263,4 +263,12 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> PaintMaterial;
+
+public:
+	virtual FStageGrade GetStageGrade() const override;
+
+protected:
+	/** (2026-12-02) Every older stage raised to the new ones' level: the existing pieces' looks, and the added detail. */
+	void ApplyLookUpgrade();
+	void BuildDetailPass();
 };

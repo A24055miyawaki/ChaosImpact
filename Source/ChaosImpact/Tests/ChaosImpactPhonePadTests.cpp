@@ -98,7 +98,30 @@ namespace
 			switch (Step)
 			{
 			case 0:
-				PC->ShowMenuScreen(EChaosImpactScreen::ModeSelect);
+				// (2026-12-01, the user: on モード選択 the tiles' words showed through the panel.) The panel over モード選択
+				// first: opened, pictured (phone_mode_panel.png), closed again.
+				if (ModePanel == 0)
+				{
+					PC->ShowMenuScreen(EChaosImpactScreen::ModeSelect);
+					ModePanel = 1;
+					NextAt = Now + 1.0;
+					return false;
+				}
+				if (ModePanel == 1)
+				{
+					Menu->SetPhonePanelForTests(true);
+					ModePanel = 2;
+					NextAt = Now + 1.0;
+					return false;
+				}
+				if (ModePanel == 2)
+				{
+					Shot(TEXT("phone_mode_panel.png"));
+					ModePanel = 3;
+					NextAt = Now + 0.5;
+					return false;
+				}
+				Menu->SetPhonePanelForTests(false);
 				NextAt = Now + 1.0;
 				break;
 			case 1:
@@ -191,6 +214,7 @@ namespace
 		double StartedAt = FPlatformTime::Seconds();
 		double NextAt = 0.0;
 		int32 Step = 0;
+		int32 ModePanel = 0;
 		double PingAt = 0.0;
 		TSharedPtr<IWebSocket> Socket;
 		TSharedPtr<TArray<FString>> Heard;

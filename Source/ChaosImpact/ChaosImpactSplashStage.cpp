@@ -221,6 +221,8 @@ AChaosImpactSplashStage::AChaosImpactSplashStage()
 	Look.VignetteIntensity = 0.3f;
 	Look.bOverride_WhiteTemp = true;
 	Look.WhiteTemp = 6200.0f;
+	ApplyLookUpgrade();
+	BuildDetailPass();
 }
 
 UStaticMeshComponent* AChaosImpactSplashStage::AddPartAt(USceneComponent* Parent, const FString& Name, const uint8 Paint,
@@ -798,4 +800,360 @@ bool AChaosImpactSplashStage::IsOutside(const FVector& Location) const
 	// Past a corner wall (X + Y = BevelLine, spread like the rest, the wall 60 thick) by the same margin.
 	const FVector Local = GetActorTransform().InverseTransformPositionNoScale(Location);
 	return FMath::Abs(Local.X) + FMath::Abs(Local.Y) > BevelLine * LayoutScale + (60.0f + OutsideMargin) * UE_SQRT_2;
+}
+
+// ===================================================================================================================
+// The look upgrade and the detail pass (2026-12-02, the user: "既存ステージのクオリティも同じような感じで細部まで上げて
+// ほしい", "追加パーツもそうだけどグラフィック上げてほしい"). Looks only: nothing below moves, resizes or adds a piece
+// that stops a player or a ball.
+
+void AChaosImpactSplashStage::ApplyLookUpgrade()
+{
+	// Only pieces painted by the palette (they carry a CIPaint tag) and still wearing the plain material AddPart gave
+	// them: the tag stays, so ApplyPalette writes the very same colour into the new material's "Color".
+	TInlineComponentArray<UStaticMeshComponent*> StageBlocks(this);
+	for (UStaticMeshComponent* Block : StageBlocks)
+	{
+		uint8 Painted = 0;
+		if (!Block || !ReadPaint(Block, Painted))
+		{
+			continue;
+		}
+		const FString PieceName = Block->GetFName().ToString();
+		const auto Named = [&PieceName](const TCHAR* Prefix) { return PieceName.StartsWith(Prefix); };
+		const UMaterialInterface* Worn = Block->GetMaterial(0);
+		UMaterialInterface* Better = nullptr;
+		if (Painted >= Ink && Painted < InkGlow && Worn == PaintMaterial.Get())
+		{
+			// The quarters' accent colours (and their dark shade), until now a mirror-flat gloss.
+			if (Named(TEXT("TerraceRamp")))
+			{
+				Better = ConcreteMaterial.Get();
+			}
+			else if (Named(TEXT("WarehouseRoof")))
+			{
+				Better = CorrugatedMaterial.Get();
+			}
+			else if (Named(TEXT("TerraceFace")) || Named(TEXT("TerraceSide")) || Named(TEXT("BalconyFace")) || Named(TEXT("CraneLeg"))
+				|| Named(TEXT("CraneBeam")) || Named(TEXT("CraneArm")) || (Named(TEXT("Container")) && PieceName.Contains(TEXT("Door"))))
+			{
+				Better = PanelMaterial.Get();
+			}
+		}
+		else if (Painted == Steel && Worn == FlatMaterial.Get())
+		{
+			// The crane's dark steelwork (small fittings stay plain).
+			if (Named(TEXT("CraneFoot")) || Named(TEXT("CraneBrace")) || Named(TEXT("CraneTie")) || Named(TEXT("CraneCarriage"))
+				|| Named(TEXT("CraneSpreader")))
+			{
+				Better = PanelMaterial.Get();
+			}
+		}
+		else if (Painted == Trim && Worn == ConcreteMaterial.Get())
+		{
+			// Steel things that were wearing concrete.
+			if (Named(TEXT("CraneCab")) || Named(TEXT("WarehouseVent")) || Named(TEXT("BoatCabin")))
+			{
+				Better = PanelMaterial.Get();
+			}
+		}
+		if (Better)
+		{
+			Block->SetMaterial(0, Better);
+		}
+	}
+}
+
+void AChaosImpactSplashStage::BuildDetailPass()
+{
+	// ---- What it is drawn with -------------------------------------------------------------------------------------------
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFound(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> ConeFound(TEXT("/Engine/BasicShapes/Cone.Cone"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> RockFound(TEXT("/Game/WaterMaterials/Meshes/SM_River_Rock.SM_River_Rock"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> WhiteFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PaintWhite.MI_CI_PaintWhite"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> BlackFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_LacquerBlack.MI_CI_LacquerBlack"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> CoralFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PaintCoral.MI_CI_PaintCoral"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> YellowFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PaintYellow.MI_CI_PaintYellow"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> CyanFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_PaintCyan.MI_CI_PaintCyan"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RedFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Lacquer.MI_CI_Lacquer"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RopeFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Thatch.MI_CI_Thatch"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> BoardFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_DeckPale.MI_CI_DeckPale"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> TimberFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_Timber.MI_CI_Timber"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RockGreyFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockGrey.MI_CI_RockGrey"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RockDarkFound(TEXT("/Game/ChaosImpact/Versus/Kit/MI_CI_RockDark.MI_CI_RockDark"));
+	UStaticMesh* const SphereShape = SphereFound.Succeeded() ? SphereFound.Object.Get() : nullptr;
+	UStaticMesh* const ConeShape = ConeFound.Succeeded() ? ConeFound.Object.Get() : nullptr;
+	UStaticMesh* const RockShape = RockFound.Succeeded() ? RockFound.Object.Get() : nullptr;
+	// (Kit looks keep their own colours: a piece wearing one loses its palette tag. A missing one leaves the paint.)
+	UMaterialInterface* const WhitePaint = WhiteFound.Succeeded() ? WhiteFound.Object.Get() : nullptr;
+	UMaterialInterface* const BlackGloss = BlackFound.Succeeded() ? BlackFound.Object.Get() : nullptr;
+	UMaterialInterface* const CoralPaint = CoralFound.Succeeded() ? CoralFound.Object.Get() : nullptr;
+	UMaterialInterface* const YellowPaint = YellowFound.Succeeded() ? YellowFound.Object.Get() : nullptr;
+	UMaterialInterface* const CyanPaint = CyanFound.Succeeded() ? CyanFound.Object.Get() : nullptr;
+	UMaterialInterface* const RedLacquer = RedFound.Succeeded() ? RedFound.Object.Get() : nullptr;
+	UMaterialInterface* const RopeLook = RopeFound.Succeeded() ? RopeFound.Object.Get() : nullptr;
+	UMaterialInterface* const NewBoards = BoardFound.Succeeded() ? BoardFound.Object.Get() : nullptr;
+	UMaterialInterface* const DarkTimber = TimberFound.Succeeded() ? TimberFound.Object.Get() : nullptr;
+	UMaterialInterface* const RockGrey = RockGreyFound.Succeeded() ? RockGreyFound.Object.Get() : nullptr;
+	UMaterialInterface* const RockDark = RockDarkFound.Succeeded() ? RockDarkFound.Object.Get() : nullptr;
+
+	// ---- The stage's measures (the same numbers as at the top of ChaosImpactSplashStage.cpp) -----------------------------
+	constexpr float DeckBalcony = 110.0f;
+	constexpr float DeckTerrace = 260.0f;
+	constexpr float DeckPlaza = 150.0f;
+	/** The corner walls run along X + Y = BevelAt; their inner face is this far out along the diagonal. */
+	constexpr float BevelAt = 4900.0f;
+	constexpr float BevelOut = BevelAt * UE_INV_SQRT_2;
+	/** The sea bed (the sea's surface is at -85). */
+	constexpr float SeaFloor = -700.0f;
+
+	// The quarter turn and the spread across the ground, as the stage's own Turn / Spread.
+	const auto Quartered = [](const FVector& Offset, const int32 Turns) { return FRotator(0.0f, 90.0f * Turns, 0.0f).RotateVector(Offset); };
+	const auto Spreading = [](const FVector& Layout) { return FVector(Layout.X * LayoutScale, Layout.Y * LayoutScale, Layout.Z); };
+	// A point given along the quarter's diagonal (towards its warehouse corner) and sideways along the corner wall
+	// (positive: towards the next quarter), in layout units.
+	const auto Slant = [](const float Outward, const float Sideways, const float Up)
+	{
+		return FVector((Outward - Sideways) * UE_INV_SQRT_2, (Outward + Sideways) * UE_INV_SQRT_2, Up);
+	};
+	// A kit look instead of the palette's paint.
+	const auto Wear = [](UStaticMeshComponent* Worn, UMaterialInterface* Own)
+	{
+		if (Worn && Own)
+		{
+			Worn->SetMaterial(0, Own);
+			Worn->ComponentTags.Reset();
+		}
+	};
+
+	for (int32 Quarter = 0; Quarter < 4; ++Quarter)
+	{
+		const FString Q = FString::Printf(TEXT("_Q%d"), Quarter);
+		const float Turned = 90.0f * Quarter;
+		// A box in the quarter's layout units (like BuildQuarter's Box): Location its middle, Size its full size. No collision.
+		const auto Mark = [&](const FString& Label, const uint8 Paint, UMaterialInterface* Own, const FVector& Location, const FVector& Size,
+			const float Yaw) -> UStaticMeshComponent*
+		{
+			UStaticMeshComponent* Made = AddBox(Label + Q, Paint, Quartered(Location, Quarter), Size, Yaw + Turned, false);
+			Wear(Made, Own);
+			return Made;
+		};
+		// An upright cylinder: Location the middle of its base.
+		const auto Disc = [&](const FString& Label, const uint8 Paint, UMaterialInterface* Own, const FVector& Location, const float Diameter,
+			const float Tall) -> UStaticMeshComponent*
+		{
+			UStaticMeshComponent* Made = AddCylinder(Label + Q, Paint, Quartered(Location, Quarter), Diameter, Tall, false);
+			Wear(Made, Own);
+			return Made;
+		};
+
+		// ================================================================================================= the wooden deck
+		// The container's slot, painted round it (the container is x 1380..1620, y -280..280).
+		Mark(TEXT("DtSlotLongA"), Trim, WhitePaint, FVector(1335.0f, 0.0f, 0.4f), FVector(10.0f, 680.0f, 0.8f), 0.0f);
+		Mark(TEXT("DtSlotLongB"), Trim, WhitePaint, FVector(1665.0f, 0.0f, 0.4f), FVector(10.0f, 680.0f, 0.8f), 0.0f);
+		Mark(TEXT("DtSlotEndN"), Trim, WhitePaint, FVector(1500.0f, 335.0f, 0.4f), FVector(320.0f, 10.0f, 0.8f), 0.0f);
+		Mark(TEXT("DtSlotEndS"), Trim, WhitePaint, FVector(1500.0f, -335.0f, 0.4f), FVector(320.0f, 10.0f, 0.8f), 0.0f);
+		// The aisle between the container and the balcony's drop: a dashed centre line.
+		int32 Dash = 0;
+		for (const float Y : {-510.0f, -170.0f, 170.0f, 510.0f})
+		{
+			Mark(FString::Printf(TEXT("DtAisleDash%d"), Dash++), Trim, WhitePaint, FVector(1765.0f, Y, 0.4f), FVector(10.0f, 150.0f, 0.8f), 0.0f);
+		}
+
+		// The loading bay in the pocket north of the terrace (terrace side at y 650, side wall's line at x 3314).
+		Mark(TEXT("DtDockHazard"), Stripe, nullptr, FVector(2990.0f, 1160.0f, 0.4f), FVector(540.0f, 60.0f, 0.8f), 0.0f);
+		for (int32 Slash = 0; Slash < 4; ++Slash)
+		{
+			Mark(FString::Printf(TEXT("DtDockSlash%d"), Slash), Steel, nullptr, FVector(2795.0f + 130.0f * Slash, 1160.0f, 1.1f),
+				FVector(64.0f, 16.0f, 0.6f), 45.0f);
+		}
+		Mark(TEXT("DtDockSideA"), Trim, WhitePaint, FVector(2725.0f, 915.0f, 0.4f), FVector(10.0f, 430.0f, 0.8f), 0.0f);
+		Mark(TEXT("DtDockSideB"), Trim, WhitePaint, FVector(3255.0f, 915.0f, 0.4f), FVector(10.0f, 430.0f, 0.8f), 0.0f);
+		// Its number, without a letter: two pips.
+		Mark(TEXT("DtDockPipA"), Trim, WhitePaint, FVector(2790.0f, 745.0f, 0.4f), FVector(32.0f, 32.0f, 0.8f), 0.0f);
+		Mark(TEXT("DtDockPipB"), Trim, WhitePaint, FVector(2840.0f, 745.0f, 0.4f), FVector(32.0f, 32.0f, 0.8f), 0.0f);
+		// A traffic cone at the bay's outer corner (30 cm: a foot goes through it).
+		Mark(TEXT("DtConeFoot"), Steel, BlackGloss, FVector(2700.0f, 1215.0f, 1.2f), FVector(30.0f, 30.0f, 2.4f), 15.0f);
+		if (ConeShape)
+		{
+			// (The engine's cone is 100 across and 100 high about its middle.)
+			UStaticMeshComponent* ConePiece = AddPart(TEXT("DtCone") + Q, Ink + 3, ConeShape, false);
+			ConePiece->SetRelativeLocation(Spreading(Quartered(FVector(2700.0f, 1215.0f, 2.4f + 15.0f), Quarter)));
+			ConePiece->SetRelativeScale3D(FVector(0.25f, 0.25f, 0.3f));
+			ConePiece->SetCastShadow(true);
+			Wear(ConePiece, CoralPaint);
+		}
+		// Two fish boxes left against the terrace's side (its panel's face is at y 656), one on the other: 33 cm in all.
+		Mark(TEXT("DtFishBoxA"), Trim, CyanPaint, FVector(3120.0f, 678.0f, 10.0f), FVector(52.0f, 36.0f, 20.0f), 0.0f)->SetCastShadow(true);
+		Mark(TEXT("DtFishBoxB"), Trim, WhitePaint, FVector(3116.0f, 682.0f, 26.5f), FVector(46.0f, 32.0f, 13.0f), 22.0f)->SetCastShadow(true);
+
+		// A chevron at the foot of each balcony ramp (the feet are at y +-1400, x 2050..2400), pointing up the slope.
+		for (const float Side : {-1.0f, 1.0f})
+		{
+			const FString Which = Side < 0.0f ? TEXT("S") : TEXT("N");
+			Mark(TEXT("DtRampChevronA") + Which, Stripe, nullptr, FVector(2182.5f, Side * 1492.5f, 0.4f), FVector(120.0f, 16.0f, 0.8f), -45.0f * Side);
+			Mark(TEXT("DtRampChevronB") + Which, Stripe, nullptr, FVector(2267.5f, Side * 1492.5f, 0.4f), FVector(120.0f, 16.0f, 0.8f), 45.0f * Side);
+		}
+
+		// New boards where old ones were replaced (the same board drawing as the deck, paler).
+		Mark(TEXT("DtNewBoardsA"), Floor, NewBoards, FVector(1750.0f, 1250.0f, 0.3f), FVector(110.0f, 360.0f, 0.6f), 0.0f);
+		Mark(TEXT("DtNewBoardsB"), Floor, NewBoards, FVector(2520.0f, -1200.0f, 0.3f), FVector(120.0f, 340.0f, 0.6f), 0.0f);
+		Mark(TEXT("DtNewBoardsC"), Floor, NewBoards, FVector(420.0f, -1180.0f, 0.3f), FVector(320.0f, 100.0f, 0.6f), 0.0f);
+
+		// The forklift's corner, south of the terrace: an oil stain and a pair of tyre scuffs.
+		Disc(TEXT("DtOilA"), Steel, BlackGloss, FVector(2930.0f, -1080.0f, 0.0f), 120.0f, 0.5f);
+		Disc(TEXT("DtOilB"), Steel, BlackGloss, FVector(3004.0f, -1034.0f, 0.0f), 66.0f, 0.5f);
+		Mark(TEXT("DtScuffA"), Steel, nullptr, FVector(2826.8f, -1250.2f, 0.25f), FVector(300.0f, 9.0f, 0.5f), 25.0f);
+		Mark(TEXT("DtScuffB"), Steel, nullptr, FVector(2873.2f, -1349.8f, 0.25f), FVector(300.0f, 9.0f, 0.5f), 25.0f);
+
+		// A pull handle on each steel hatch (their tops are at 1.2).
+		Mark(TEXT("DtHatchPullA"), Trim, nullptr, FVector(900.0f, 845.0f, 1.5f), FVector(60.0f, 9.0f, 0.6f), 0.0f);
+		Mark(TEXT("DtHatchPullB"), Trim, nullptr, FVector(1105.0f, -1450.0f, 1.5f), FVector(9.0f, 60.0f, 0.6f), 0.0f);
+
+		// ============================================================================================== the concrete decks
+		// Expansion joints across the balcony (x 1900..2600, its glowing edge 8 wide) and the terrace (x 2600..3400).
+		for (const float Side : {-1.0f, 1.0f})
+		{
+			const FString Which = Side < 0.0f ? TEXT("S") : TEXT("N");
+			Mark(TEXT("DtBalconyJoint") + Which, Steel, nullptr, FVector(2254.0f, Side * 420.0f, DeckBalcony + 0.3f), FVector(692.0f, 5.0f, 0.6f), 0.0f);
+			Mark(TEXT("DtTerraceJoint") + Which, Steel, nullptr, FVector(3004.0f, Side * 330.0f, DeckTerrace + 0.3f), FVector(792.0f, 5.0f, 0.6f), 0.0f);
+		}
+		// A slot drain at the head of the plaza's slope (the fountain splashes): between the ring (330) and the edge (500).
+		Mark(TEXT("DtPlazaDrain"), Steel, nullptr, Slant(415.0f, 0.0f, DeckPlaza + 0.3f), FVector(44.0f, 170.0f, 0.6f), 45.0f);
+		Mark(TEXT("DtPlazaDrainBarA"), Trim, nullptr, Slant(407.0f, 0.0f, DeckPlaza + 0.85f), FVector(5.0f, 160.0f, 0.5f), 45.0f);
+		Mark(TEXT("DtPlazaDrainBarB"), Trim, nullptr, Slant(423.0f, 0.0f, DeckPlaza + 0.85f), FVector(5.0f, 160.0f, 0.5f), 45.0f);
+
+		// ======================================================================================= fixed onto existing solids
+		// The warehouse (its front face BevelOut - 500 out, 900 along the corner wall, 420 high; its window strips stand 5
+		// proud of it): a roller shutter in the middle of the front, between the two dumpsters, and a lamp over it.
+		const float Front = BevelOut - 500.0f;
+		if (UStaticMeshComponent* Shutter = Mark(TEXT("DtShutter"), Trim, nullptr, Slant(Front - 5.0f, 0.0f, 125.0f), FVector(14.0f, 220.0f, 250.0f), 45.0f))
+		{
+			if (CorrugatedMaterial)
+			{
+				// (Keeps its paint tag: the palette colours the corrugated steel pale.)
+				Shutter->SetMaterial(0, CorrugatedMaterial.Get());
+			}
+		}
+		Mark(TEXT("DtShutterJambA"), Stripe, nullptr, Slant(Front - 7.0f, -118.0f, 128.0f), FVector(18.0f, 16.0f, 256.0f), 45.0f);
+		Mark(TEXT("DtShutterJambB"), Stripe, nullptr, Slant(Front - 7.0f, 118.0f, 128.0f), FVector(18.0f, 16.0f, 256.0f), 45.0f);
+		Mark(TEXT("DtShutterLintel"), Steel, nullptr, Slant(Front - 8.0f, 0.0f, 263.0f), FVector(20.0f, 252.0f, 14.0f), 45.0f);
+		Mark(TEXT("DtShutterLamp"), Glow, nullptr, Slant(Front - 5.0f, 0.0f, 292.0f), FVector(12.0f, 56.0f, 12.0f), 45.0f);
+		Mark(TEXT("DtShutterHood"), Steel, nullptr, Slant(Front - 12.0f, 0.0f, 301.0f), FVector(28.0f, 70.0f, 5.0f), 45.0f);
+
+		// The low walls (360 x 70, 95 high, turned +-35): two safety bands painted across the top of each.
+		for (const float Side : {-1.0f, 1.0f})
+		{
+			const float WallYaw = 35.0f * Side;
+			const FVector WallWay = FRotator(0.0f, WallYaw, 0.0f).RotateVector(FVector::ForwardVector);
+			int32 Band = 0;
+			for (const float Step : {-95.0f, 95.0f})
+			{
+				Mark(FString::Printf(TEXT("DtBarrierBand%s%d"), Side < 0.0f ? TEXT("S") : TEXT("N"), Band++), Stripe, nullptr,
+					FVector(1250.0f, 850.0f * Side, 95.4f) + WallWay * Step, FVector(50.0f, 56.0f, 0.8f), WallYaw);
+			}
+		}
+
+		// The warehouse's end wall beside the corner lane (450 along the corner wall from its middle): net floats on a rail.
+		Mark(TEXT("DtFloatRail"), Steel, DarkTimber, Slant(BevelOut - 345.0f, -453.5f, 181.0f), FVector(120.0f, 7.0f, 9.0f), 45.0f);
+		if (SphereShape)
+		{
+			const FVector FloatAt[] = {Slant(BevelOut - 376.0f, -464.0f, 158.0f), Slant(BevelOut - 343.0f, -464.0f, 152.0f), Slant(BevelOut - 313.0f, -463.0f, 159.0f)};
+			const float FloatSize[] = {34.0f, 34.0f, 30.0f};
+			for (int32 Index = 0; Index < UE_ARRAY_COUNT(FloatAt); ++Index)
+			{
+				UStaticMeshComponent* NetFloat = AddPart(FString::Printf(TEXT("DtFloat%d"), Index) + Q, Index == 1 ? Stripe : Ink + 3, SphereShape, false);
+				NetFloat->SetRelativeLocation(Spreading(Quartered(FloatAt[Index], Quarter)));
+				NetFloat->SetRelativeScale3D(FVector(FloatSize[Index] / 100.0f));
+				NetFloat->SetCastShadow(true);
+				Wear(NetFloat, Index == 1 ? YellowPaint : CoralPaint);
+			}
+		}
+
+		// A life ring on its board on the inside of the side wall (its face at x 3400), in the pocket south of the terrace.
+		// Named "SideWall...": the walls' see-through look takes them too, so they fade with the wall on the camera's side.
+		const uint8 RingPaint = Ink + 3;
+		AddBox(TEXT("SideWallDtRingBoard") + Q, Trim, Quartered(FVector(3397.0f, -1075.0f, 165.0f), Quarter), FVector(6.0f, 84.0f, 96.0f), Turned, false);
+		UStaticMeshComponent* LifeRing = AddRing(TEXT("SideWallDtRing") + Q, RingPaint, Quartered(FVector(3389.0f, -1075.0f, 165.0f), Quarter), 30.0f, 12.0f);
+		LifeRing->SetRelativeRotation(FRotator(90.0f, Turned, 0.0f));
+
+		// Coiled ropes: under the life ring (between the wall's safety line and the wall) and under the floats.
+		Disc(TEXT("DtRopeA"), Trim, RopeLook, FVector(3368.0f, -1190.0f, 0.0f), 54.0f, 9.0f)->SetCastShadow(true);
+		Disc(TEXT("DtRopeAEye"), Steel, nullptr, FVector(3368.0f, -1190.0f, 9.0f), 17.0f, 0.5f);
+		Disc(TEXT("DtRopeB"), Trim, RopeLook, Slant(BevelOut - 285.0f, -500.0f, 0.0f), 50.0f, 9.0f)->SetCastShadow(true);
+		Disc(TEXT("DtRopeBEye"), Steel, nullptr, Slant(BevelOut - 285.0f, -500.0f, 9.0f), 16.0f, 0.5f);
+
+		// ============================================================================================== outside the walls
+		// The quay's ledge under and outside the walls (they stood out over the sea): from the pier's edge 210 out, its top
+		// just under deck level, down into the water. The corner wall's a centimetre lower, so the two never share a face.
+		Mark(TEXT("DtQuaySide"), Trim, nullptr, FVector(LayoutHalfExtent + 105.0f, 0.0f, -58.0f), FVector(210.0f, 3180.0f, 110.0f), 0.0f)->SetCastShadow(true);
+		Mark(TEXT("DtQuayBevel"), Trim, nullptr, Slant(BevelOut + 105.0f, 0.0f, -59.0f), FVector(210.0f, 2860.0f, 110.0f), 45.0f)->SetCastShadow(true);
+		// Mooring bollards on the side ledge (yellow caps), and tyres hung on its face as fenders.
+		int32 Bollard = 0;
+		for (const float Y : {-520.0f, 520.0f})
+		{
+			Disc(FString::Printf(TEXT("DtBollard%d"), Bollard), Steel, nullptr, FVector(LayoutHalfExtent + 145.0f, Y, -3.0f), 30.0f, 34.0f)->SetCastShadow(true);
+			Disc(FString::Printf(TEXT("DtBollardCap%d"), Bollard), Stripe, nullptr, FVector(LayoutHalfExtent + 145.0f, Y, 31.0f), 42.0f, 9.0f);
+			UStaticMeshComponent* Tyre = AddRing(FString::Printf(TEXT("DtQuayTyre%d"), Bollard) + Q, Steel,
+				Quartered(FVector(LayoutHalfExtent + 220.5f, Y * 2.0f, -40.0f), Quarter), 30.0f, 24.0f);
+			Tyre->SetRelativeRotation(FRotator(90.0f, Turned, 0.0f));
+			++Bollard;
+		}
+
+		// A footing under each crane foot (the feet are 280 square, from -115 to -25, the sea at -85): from the sea bed to
+		// just over the water. In the crane's own frame, so it turns with it.
+		if (CraneRoots.IsValidIndex(Quarter) && CraneRoots[Quarter])
+		{
+			const float LegGap = 1000.0f * LayoutScale;
+			AddPartAt(CraneRoots[Quarter].Get(), TEXT("DtCraneFootingS") + Q, Trim, BoxMesh.Get(), FVector(0.0f, -LegGap, -385.0f), FVector(380.0f, 380.0f, 630.0f));
+			AddPartAt(CraneRoots[Quarter].Get(), TEXT("DtCraneFootingN") + Q, Trim, BoxMesh.Get(), FVector(0.0f, LegGap, -385.0f), FVector(380.0f, 380.0f, 630.0f));
+		}
+
+		// A skiff moored outside the side ledge (stage units from here on; it rides with the tide like the boat), between
+		// two timber piles driven into the sea bed.
+		const FVector SkiffAt = Quartered(FVector(4290.0f, -1640.0f, 0.0f), Quarter);
+		const FRotator SkiffFacing(0.0f, Turned + 96.0f, 0.0f);
+		const uint8 SkiffPaint = Ink + (Quarter + 1) % 4;
+		AddPartAt(TideRoot, TEXT("DtSkiffHull") + Q, SkiffPaint, ChamferMesh.Get(), SkiffAt + FVector(0.0f, 0.0f, -78.0f), FVector(250.0f, 104.0f, 44.0f), SkiffFacing);
+		Wear(AddPartAt(TideRoot, TEXT("DtSkiffBoards") + Q, Steel, BoxMesh.Get(), SkiffAt + FVector(0.0f, 0.0f, -55.5f), FVector(204.0f, 70.0f, 3.0f), SkiffFacing),
+			DarkTimber);
+		Wear(AddPartAt(TideRoot, TEXT("DtSkiffThwart") + Q, Trim, BoxMesh.Get(), SkiffAt + SkiffFacing.RotateVector(FVector(14.0f, 0.0f, -52.0f)),
+			FVector(14.0f, 98.0f, 5.0f), SkiffFacing), WhitePaint);
+		Wear(AddPartAt(nullptr, TEXT("DtPileA") + Q, Steel, CylinderMesh.Get(), Quartered(FVector(4420.0f, -1790.0f, SeaFloor), Quarter), FVector(30.0f, 30.0f, 748.0f)),
+			DarkTimber);
+		Wear(AddPartAt(nullptr, TEXT("DtPileB") + Q, Steel, CylinderMesh.Get(), Quartered(FVector(4400.0f, -1485.0f, SeaFloor), Quarter), FVector(26.0f, 26.0f, 722.0f)),
+			DarkTimber);
+
+		// One more channel buoy on the water between the pier and the town: a coral cone buoy (it rides with the tide).
+		const FVector MarkerAt = Quartered(FVector(5400.0f, 1150.0f, 0.0f), Quarter);
+		Wear(AddPartAt(TideRoot, TEXT("DtMarker") + Q, Ink + 3, CylinderMesh.Get(), MarkerAt + FVector(0.0f, 0.0f, -128.0f), FVector(76.0f, 76.0f, 72.0f)), CoralPaint);
+		if (ConeShape)
+		{
+			Wear(AddPartAt(TideRoot, TEXT("DtMarkerTop") + Q, Ink + 3, ConeShape, MarkerAt + FVector(0.0f, 0.0f, -14.0f), FVector(68.0f, 68.0f, 84.0f)), CoralPaint);
+		}
+
+		// A breakwater of real rocks in the open water on the diagonal, beyond the opening camera's widest circle (5600):
+		// six rocks from the sea bed to a little over the water, a beacon on the third.
+		if (RockShape)
+		{
+			static const float RockOut[] = {6340.0f, 6240.0f, 6320.0f, 6270.0f, 6370.0f, 6280.0f};
+			static const float RockWide[] = {4.2f, 3.6f, 4.6f, 3.9f, 4.4f, 3.5f};
+			static const float RockTall[] = {880.0f, 820.0f, 930.0f, 850.0f, 900.0f, 800.0f};
+			for (int32 Index = 0; Index < UE_ARRAY_COUNT(RockOut); ++Index)
+			{
+				const float Bearing = FMath::DegreesToRadians(45.0f + (Index - 2.5f) * 3.3f);
+				// (The rock is about 140 across and 77 high at size 1, its base at 0: sunk a little so it never hovers.)
+				const FVector Foot = Quartered(FVector(FMath::Cos(Bearing) * RockOut[Index], FMath::Sin(Bearing) * RockOut[Index],
+					SeaFloor - RockTall[Index] * 0.14f), Quarter);
+				Wear(AddPartAt(nullptr, FString::Printf(TEXT("DtBreakwater%d"), Index) + Q, Trim, RockShape, Foot,
+					FVector(RockWide[Index] * 100.0f, RockWide[Index] * 92.0f, RockTall[Index] / 77.0f * 100.0f), FRotator(0.0f, Turned + 67.0f * Index, 0.0f)),
+					Index % 2 == 0 ? RockGrey : RockDark);
+			}
+			// (The third rock's top is about 100 over the deck's level: the post starts well inside it.)
+			const float BeaconBearing = FMath::DegreesToRadians(45.0f - 0.5f * 3.3f);
+			const FVector BeaconAt = Quartered(FVector(FMath::Cos(BeaconBearing) * RockOut[2], FMath::Sin(BeaconBearing) * RockOut[2], 30.0f), Quarter);
+			Wear(AddPartAt(nullptr, TEXT("DtBeaconPost") + Q, Ink + 3, CylinderMesh.Get(), BeaconAt, FVector(34.0f, 34.0f, 300.0f)), RedLacquer);
+			AddPartAt(nullptr, TEXT("DtBeaconLamp") + Q, Glow, CylinderMesh.Get(), BeaconAt + FVector(0.0f, 0.0f, 300.0f), FVector(26.0f, 26.0f, 22.0f));
+		}
+	}
 }

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "ChaosImpactStageBase.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactTempleStage.generated.h"
 
 class AChaosImpactBall;
@@ -60,6 +61,12 @@ UCLASS(Blueprintable, meta=(DisplayName="Chaos Impact Temple Stage"))
 class AChaosImpactTempleStage : public AChaosImpactStageBase
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactTempleStage();
@@ -216,4 +223,12 @@ private:
 	float WarnFxStartedAt = -1.0f;
 	bool bWarnFxLate = false;
 	float StrikeFlash = 0.0f;
+
+public:
+	virtual FStageGrade GetStageGrade() const override;
+
+protected:
+	/** (2026-12-02) Every older stage raised to the new ones' level: the existing pieces' looks, and the added detail. */
+	void ApplyLookUpgrade();
+	void BuildDetailPass();
 };

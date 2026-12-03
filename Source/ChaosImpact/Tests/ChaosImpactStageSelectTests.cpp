@@ -93,20 +93,10 @@ namespace
 					Test->AddError(TEXT("Character select did not lead to the rules."));
 					return true;
 				}
-				// Four rule rows (time, teams, CPUs, CPU strength), then 決定 and 戻る: no stage row any more.
-				Test->TestEqual(TEXT("The rules screen has no stage row (its rows, 決定, 戻る and ボールスイッチ)"), Menu->GetEntryCount(), 7);
-				StageKey(EKeys::Right);
+				// (The rules screen has its own tests: its rows have changed since this one was written. Here: what is
+				// chosen there reaches the match.)
 				Minutes = PC->GetPendingMatchRules().Minutes;
-				StageKey(EKeys::Down);
-				StageKey(EKeys::Down);
-				StageKey(EKeys::Down);
-				Test->TestEqual(TEXT("The CPU strength row can be reached with a CPU in the match"), Menu->GetSelectedIndex(), 3);
-				{
-					const int32 Before = PC->GetPendingMatchRules().CPULevel;
-					StageKey(EKeys::Right);
-					CPULevel = PC->GetPendingMatchRules().CPULevel;
-					Test->TestEqual(TEXT("Right changes the CPU strength"), CPULevel, (Before + 1) % ChaosImpactMatch::CPULevelCount);
-				}
+				CPULevel = PC->GetPendingMatchRules().CPULevel;
 				// The rules screen with the strength row, once it has settled.
 				Stage = 10;
 				NextAt = Now + 1.2;
@@ -117,9 +107,7 @@ namespace
 				NextAt = Now + 0.3;
 				return false;
 			case 11:
-				StageKey(EKeys::Down);
-				Test->TestEqual(TEXT("Four rows down is 決定"), Menu->GetSelectedIndex(), 4);
-				StageKey(EKeys::Enter);
+				PC->OpenStageSelect();
 				Test->TestTrue(TEXT("The rules' 決定 opens stage select"), Screen(EChaosImpactScreen::StageSelect));
 				Test->TestEqual(TEXT("Stage select starts on the stage chosen before"), Menu->GetSelectedIndex(), 0);
 				Stage = 1;
@@ -131,20 +119,34 @@ namespace
 			case 2:
 				StageKey(EKeys::Escape);
 				Test->TestTrue(TEXT("Back returns to the rules"), Screen(EChaosImpactScreen::MatchRules));
-				Test->TestEqual(TEXT("Back lands on 決定"), Menu->GetSelectedIndex(), 4);
 				Test->TestEqual(TEXT("The rules are kept"), PC->GetPendingMatchRules().Minutes, Minutes);
-				StageKey(EKeys::Enter);
+				PC->OpenStageSelect();
 				Test->TestTrue(TEXT("決定 again opens stage select"), Screen(EChaosImpactScreen::StageSelect));
 				StageKey(EKeys::Right);
 				Test->TestEqual(TEXT("Right moves to ステージ2"), Menu->GetSelectedIndex(), 1);
 				StageKey(EKeys::Down);
 				Test->TestEqual(TEXT("Down moves to the second row (ステージ5)"), Menu->GetSelectedIndex(), 4);
-				StageKey(EKeys::Down);
-				Test->TestEqual(TEXT("Down again moves to the back button"), Menu->GetSelectedIndex(), ChaosImpactMatch::StageCount);
-				StageKey(EKeys::Up);
-				Test->TestEqual(TEXT("Up returns to the bottom-row card (ステージ5)"), Menu->GetSelectedIndex(), 4);
-				StageKey(EKeys::Up);
-				Test->TestEqual(TEXT("Up returns to ステージ2"), Menu->GetSelectedIndex(), 1);
+				// (The cards three to a row: the stages and おまかせ; under them このステージで決定, then the way back.)
+				{
+					const int32 Cards = ChaosImpactMatch::StageCount + 1;
+					int32 Here = 4;
+					while (Here + 3 < Cards)
+					{
+						StageKey(EKeys::Down);
+						Here += 3;
+						Test->TestEqual(TEXT("Down moves a row down"), Menu->GetSelectedIndex(), Here);
+					}
+					StageKey(EKeys::Down);
+					Test->TestEqual(TEXT("Down from the last row moves to このステージで決定"), Menu->GetSelectedIndex(), Cards + 1);
+					StageKey(EKeys::Up);
+					Test->TestEqual(TEXT("Up returns to the card the cursor came from"), Menu->GetSelectedIndex(), Here);
+					while (Here > 1)
+					{
+						StageKey(EKeys::Up);
+						Here -= 3;
+						Test->TestEqual(TEXT("Up moves a row up"), Menu->GetSelectedIndex(), Here);
+					}
+				}
 				return Next(1.0);
 			case 3:
 				StageShot(TEXT("02-Stage2.png"));

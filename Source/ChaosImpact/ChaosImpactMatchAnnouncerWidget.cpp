@@ -1135,7 +1135,8 @@ void UChaosImpactMatchAnnouncerWidget::PaintDuelScoreboard(const FGeometry& TopC
 	{
 		const int32 Side = PlateIndex == 0 ? LeftSide : 1 - LeftSide;
 		const AChaosImpactPlayerState* Line = Cast<AChaosImpactPlayerState>(Duel.Sides[Side].Get());
-		if (!Line || !Match.bOnlineRoom || Line->IsABot())
+		// (A replay has no line to show.)
+		if (!Line || !Match.bOnlineRoom || Line->IsABot() || (GetWorld() && GetWorld()->IsPlayingReplay()))
 		{
 			continue;
 		}

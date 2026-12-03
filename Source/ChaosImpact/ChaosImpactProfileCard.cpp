@@ -539,16 +539,16 @@ namespace ChaosImpactProfileCard
 			return Extra[FMath::Clamp(Background - FirstSpecialBackground, 0, SpecialBackgrounds + ShopBackgrounds - 1)];
 		}
 		int32 Index = Background - DrawnBackgrounds;
-		if (Index < ChaosImpactMatch::StageCount)
+		if (Index < VersusStageBackgrounds)
 		{
 			return FString::Printf(TEXT("VS %s"), *ChaosImpactMatch::GetStageLabel(Index));
 		}
-		Index -= ChaosImpactMatch::StageCount;
-		if (Index < VersusBackgrounds - ChaosImpactMatch::StageCount)
+		Index -= VersusStageBackgrounds;
+		if (Index < VersusBackgrounds - VersusStageBackgrounds)
 		{
 			return FString::Printf(TEXT("1v1 %s"), ChaosImpactMatch::GetDuelStageName(Index));
 		}
-		Index -= VersusBackgrounds - ChaosImpactMatch::StageCount;
+		Index -= VersusBackgrounds - VersusStageBackgrounds;
 		if (Index < AdventureBackgrounds)
 		{
 			const int32 Number = Index + 1;
@@ -575,15 +575,15 @@ namespace ChaosImpactProfileCard
 		}
 		int32 Index = Background - DrawnBackgrounds;
 		FString File;
-		if (Index < ChaosImpactMatch::StageCount)
+		if (Index < VersusStageBackgrounds)
 		{
 			File = FString::Printf(TEXT("VS_%d.jpg"), Index + 1);
 		}
-		else if ((Index -= ChaosImpactMatch::StageCount) < VersusBackgrounds - ChaosImpactMatch::StageCount)
+		else if ((Index -= VersusStageBackgrounds) < VersusBackgrounds - VersusStageBackgrounds)
 		{
 			File = FString::Printf(TEXT("Duel_%d.jpg"), Index + 1);
 		}
-		else if ((Index -= VersusBackgrounds - ChaosImpactMatch::StageCount) < AdventureBackgrounds)
+		else if ((Index -= VersusBackgrounds - VersusStageBackgrounds) < AdventureBackgrounds)
 		{
 			File = FString::Printf(TEXT("Adv_%02d.jpg"), Index + 1);
 		}

@@ -214,8 +214,8 @@ FChaosImpactResultsData FChaosImpactResultsData::Capture(const AChaosImpactGameS
 	Data.TagWinner = Match->IsZombieDodge() ? Match->PartyTagWinner : 0;
 	Data.bOnline = Match->bOnlineRoom;
 	Data.bMatchmade = Match->Matchmade != EChaosImpactMatchmade::None;
-	Data.StageId = Match->Rules.bDuel ? ChaosImpactMatch::StageCount + ChaosImpactMatch::SanitizeDuelStage(Match->Rules.StageIndex)
-		: ChaosImpactMatch::SanitizeStage(Match->Rules.StageIndex);
+	Data.StageId = ChaosImpactMatch::GetStageRecordId(Match->Rules.bDuel,
+		Match->Rules.bDuel ? ChaosImpactMatch::SanitizeDuelStage(Match->Rules.StageIndex) : ChaosImpactMatch::SanitizeStage(Match->Rules.StageIndex));
 	Data.bCrashKnockout = Match->Crash.bKnockout;
 	TArray<const APlayerState*, TInlineAllocator<4>> LocalStates;
 	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
@@ -1390,8 +1390,10 @@ void UChaosImpactResultsView::Tick(APlayerController* Owner, const float DeltaSe
 			}
 		}
 	}
-	// Prepared right after FINISH is called (built a little each frame behind it), shown when it ends.
-	if (bResultsNow && Match->PhaseStartedAt != ResultsKey && Match->GetPhaseElapsedSeconds() >= 0.15f)
+	// Prepared right after FINISH is called (built a little each frame behind it), shown when it ends. (2026-12-01, the
+	// user: not in a replay, whose recording runs on a moment past FINISH: it ends on the battle's finish and stops there.)
+	const bool bReplay = Owner && Owner->GetWorld() && Owner->GetWorld()->IsPlayingReplay();
+	if (bResultsNow && !bReplay && Match->PhaseStartedAt != ResultsKey && Match->GetPhaseElapsedSeconds() >= 0.15f)
 	{
 		Start(Match, Owner);
 	}

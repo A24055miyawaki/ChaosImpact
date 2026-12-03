@@ -26,6 +26,7 @@ class AChaosImpactBallSpawner : public AActor
 public:
 	AChaosImpactBallSpawner();
 	virtual void OnConstruction(const FTransform& Transform) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	AChaosImpactBall* GetActiveBall() const { return ActiveBall.Get(); }
 	/** Set before FinishSpawning: VS stage pads spawn balls outside the training arena too. */
 	void SetAlwaysActive(const bool bActive) { bAlwaysActive = bActive; }
@@ -140,6 +141,18 @@ protected:
 	/** What the weights come to, in percent (follows them as they change). */
 	UPROPERTY(VisibleAnywhere, Transient, Category="Chaos Impact|Ball Chances", meta=(DisplayName="確率の内訳 (%)", MultiLine="true"))
 	FString ChanceSummary;
+
+	/**
+	 * (2026-12-01) The pad's glow (the colour of what lies on it, brighter for a special ball), sent to every screen: guests
+	 * and replays saw it blue whatever lay there.
+	 */
+	UPROPERTY(ReplicatedUsing=OnRep_PadGlow)
+	FLinearColor PadGlowColor = FLinearColor(0.0f, 0.55f, 1.0f);
+	UPROPERTY(ReplicatedUsing=OnRep_PadGlow)
+	float PadGlowIntensity = 1800.0f;
+	UFUNCTION()
+	void OnRep_PadGlow();
+	void SetPadGlow(const FLinearColor& Color, float Intensity);
 
 	TWeakObjectPtr<AChaosImpactBall> ActiveBall;
 	/** ソロの残機: a 1UPボール put out here instead of a ball (the pad holds it until it is taken). */

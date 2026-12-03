@@ -2,6 +2,7 @@
 
 
 #include "ChaosImpactPlayerController.h"
+#include "ChaosImpactReplays.h"
 #include "ChaosImpactMusic.h"
 #include "ChaosImpactPresidentBoss.h"
 #include "ChaosImpactSimaeBoss.h"
@@ -3811,6 +3812,13 @@ void AChaosImpactPlayerController::UpdateMovie()
 		bMovieRoomShown = true;
 		ShowMenuScreen(EChaosImpactScreen::MovieRoom);
 	}
+	if (!bReplayRoomShown && !bAwaitingStartupLoad && MenuWidget && CurrentScreen == EChaosImpactScreen::Title && GetWorld()
+		&& GetWorld()->URL.HasOption(TEXT("CIReplayRoom")))
+	{
+		// Back from a replay: on the replay list (on the one just watched).
+		bReplayRoomShown = true;
+		ShowMenuScreen(EChaosImpactScreen::ReplayList);
+	}
 	const int32 Movie = ChaosImpactMovies::GetWorldMovie(GetWorld());
 	if (Movie < 0 || Movie == static_cast<int32>(EMovie::Opening) || bTravelPending || !IsLocalController())
 	{
@@ -4724,14 +4732,24 @@ void AChaosImpactPlayerController::ChooseStage(const int32 StageIndex)
 	}
 	else
 	{
-		PendingMatchRules.StageIndex = ChaosImpactMatch::SanitizeStage(StageIndex);
+		// おまかせ: one of the stages, drawn now (not the one played last, where there was one).
+		bStageRandom = StageIndex >= ChaosImpactMatch::StageCount;
+		if (bStageRandom)
+		{
+			const int32 Was = ChaosImpactMatch::SanitizeStage(PendingMatchRules.StageIndex);
+			PendingMatchRules.StageIndex = (Was + FMath::RandRange(1, ChaosImpactMatch::StageCount - 1)) % ChaosImpactMatch::StageCount;
+		}
+		else
+		{
+			PendingMatchRules.StageIndex = ChaosImpactMatch::SanitizeStage(StageIndex);
+		}
 	}
 	ConfirmMatchRules();
 }
 
 int32 AChaosImpactPlayerController::GetStageCardCount() const
 {
-	return PendingMatchRules.bDuel || PendingMatchRules.bTournament ? ChaosImpactMatch::DuelStageCount + 1 : ChaosImpactMatch::StageCount;
+	return (PendingMatchRules.bDuel || PendingMatchRules.bTournament ? ChaosImpactMatch::DuelStageCount : ChaosImpactMatch::StageCount) + 1;
 }
 
 int32 AChaosImpactPlayerController::GetStageCardChosen() const
@@ -4744,7 +4762,7 @@ int32 AChaosImpactPlayerController::GetStageCardChosen() const
 	{
 		return bDuelStageRandom ? ChaosImpactMatch::DuelStageCount : ChaosImpactMatch::SanitizeDuelStage(PendingMatchRules.StageIndex);
 	}
-	return ChaosImpactMatch::SanitizeStage(PendingMatchRules.StageIndex);
+	return bStageRandom ? ChaosImpactMatch::StageCount : ChaosImpactMatch::SanitizeStage(PendingMatchRules.StageIndex);
 }
 
 void AChaosImpactPlayerController::CancelStageSelect()
@@ -5607,6 +5625,14 @@ void AChaosImpactPlayerController::PlayerTick(const float DeltaTime)
 	Super::PlayerTick(DeltaTime);
 	UpdateMovie();
 	SyncCursorToLastDevice();
+	// (2026-12-01) リプレイ: an online guest records its own battles too (the host's game mode records the host's).
+	if (GetNetMode() == NM_Client && IsLocalController() && IsPrimaryLocalPlayerController())
+	{
+		if (UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this))
+		{
+			Replays->TickGuest(GetWorld());
+		}
+	}
 	// ペイント someone here is shown with but this machine does not have: fetched from the host, one set at a time.
 	if (FetchingPaint == 0 && !HasAuthority() && IsLocalController() && IsPrimaryLocalPlayerController())
 	{

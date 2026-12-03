@@ -2,6 +2,9 @@
 #include "ChaosImpactDuelStages.h"
 #include "ChaosImpactGameState.h"
 #include "ChaosImpactMatchTypes.h"
+#include "ChaosImpactMeshKit.h"
+#include "ProceduralMeshComponent.h"
+#include "ChaosImpactStageDecor.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -50,6 +53,10 @@ UClass* AChaosImpactDuelStage::GetDuelStageClass(const int32 Index)
 	case 1: return AChaosImpactDuelTempleStage::StaticClass();
 	case 2: return AChaosImpactDuelCourtStage::StaticClass();
 	case 3: return AChaosImpactDuelRooftopStage::StaticClass();
+	case 4: return AChaosImpactDuelOnsenStage::StaticClass();
+	case 5: return AChaosImpactDuelCrystalStage::StaticClass();
+	case 6: return AChaosImpactDuelSubwayStage::StaticClass();
+	case 7: return AChaosImpactDuelHallStage::StaticClass();
 	default: return AChaosImpactDuelStage::StaticClass();
 	}
 }
@@ -86,6 +93,7 @@ AChaosImpactDuelStage::AChaosImpactDuelStage(const EBuild Build)
 	FloorMaterial = MetalFloor.Succeeded() ? MetalFloor.Object : Flat.Object;
 	WallMaterial = Panel.Succeeded() ? Panel.Object : Flat.Object;
 	PaintMaterial = Gloss.Succeeded() ? Gloss.Object : Flat.Object;
+	LoadArenaLooks();
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Cone(TEXT("/Engine/BasicShapes/Cone.Cone"));
@@ -180,6 +188,8 @@ void AChaosImpactDuelStage::BuildChaosArena()
 		Light->SetCastShadows(false);
 		SideLights.Add(Light);
 	}
+	BuildArenaDetail();
+	AddSkyDome(4300.0f);
 }
 
 UStaticMeshComponent* AChaosImpactDuelStage::AddPiece(USceneComponent* Parent, const FString& Name, UStaticMesh* Mesh,
@@ -256,6 +266,27 @@ void AChaosImpactDuelStage::AddInvisibleWall(const FString& Name, const FVector&
 		FVector(Span.Size2D() / 100.0f, 0.4f, Height / 100.0f), FRotator(0.0f, Span.Rotation().Yaw, 0.0f), true, false);
 	Wall->SetVisibility(false);
 	Wall->SetHiddenInGame(true);
+}
+
+UProceduralMeshComponent* AChaosImpactDuelStage::AddRuntimeMesh(const FString& Name, const ChaosImpactMeshKit::FHallBatch& Batch, UMaterialInterface* Material,
+	const bool bShadow)
+{
+	if (Batch.V.IsEmpty())
+	{
+		return nullptr;
+	}
+	UProceduralMeshComponent* Part = NewObject<UProceduralMeshComponent>(this, FName(*Name));
+	Part->SetupAttachment(SceneRoot);
+	Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Part->bUseAsyncCooking = false;
+	Part->RegisterComponent();
+	Part->CreateMeshSection_LinearColor(0, Batch.V, Batch.T, Batch.N, Batch.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+	if (Material)
+	{
+		Part->SetMaterial(0, Material);
+	}
+	Part->SetCastShadow(bShadow);
+	return Part;
 }
 
 void AChaosImpactDuelStage::Tint(UStaticMeshComponent* Piece, const FLinearColor& Colour, const float Glow)
@@ -366,8 +397,7 @@ UStaticMeshComponent* AChaosImpactDuelStage::AddBlock(const FString& Name, const
 	}
 	Block->SetGenerateOverlapEvents(false);
 	Block->bEditableWhenInherited = true;
-	UMaterialInterface* Surface = IsGlow(Paint) ? GlowMaterial.Get() : Paint == Floor ? FloorMaterial.Get()
-		: Paint == Wall ? WallMaterial.Get() : PaintMaterial.Get();
+	UMaterialInterface* Surface = GetArenaSurface(Paint);
 	Block->SetMaterial(0, Surface ? Surface : FlatMaterial.Get());
 	Block->ComponentTags.Add(FName(*FString::Printf(TEXT("%s%d"), *DuelPaintTag.ToString(), static_cast<int32>(Paint))));
 	Blocks.Add(Block);
@@ -385,6 +415,22 @@ UStaticMeshComponent* AChaosImpactDuelStage::AddRing(const FString& Name, const 
 	UStaticMeshComponent* Ring = AddBlock(Name, Paint, Location, FVector::OneVector * 100.0f, 0.0f, false, RingMesh);
 	Ring->SetRelativeScale3D(FVector(Radius / 70.0f, Radius / 70.0f, Thickness / 13.0f));
 	return Ring;
+}
+
+UMaterialInterface* AChaosImpactDuelStage::GetArenaSurface(const uint8 Paint) const
+{
+	if (IsGlow(static_cast<EPaint>(Paint)))
+	{
+		return GlowMaterial.Get();
+	}
+	switch (Paint)
+	{
+	case Floor: return ArenaFloorLook ? ArenaFloorLook.Get() : FloorMaterial.Get();
+	case HalfRed:
+	case HalfBlue: return ArenaFloorLook ? ArenaFloorLook.Get() : PaintMaterial.Get();
+	case Wall: return WallMaterial.Get();
+	default: return ArenaArmorLook ? ArenaArmorLook.Get() : PaintMaterial.Get();
+	}
 }
 
 void AChaosImpactDuelStage::AddMirrored(const FString& Name, const EPaint RedPaint, const EPaint BluePaint, const FVector& BlueLocation,
@@ -408,7 +454,29 @@ void AChaosImpactDuelStage::BeginPlay()
 	MakeWallsSeeThrough({TEXT("Wall")}, GlowMaterial);
 	ApplyStageColors();
 	ApplyPieceLooks();
+	if (!bRuntimeBuilt && GetNetMode() != NM_DedicatedServer)
+	{
+		bRuntimeBuilt = true;
+		BuildRuntimePieces();
+	}
 	if (GetNetMode() == NM_DedicatedServer) { SetActorTickEnabled(false); }
+	else if (DriftCount > 0 && !Drift)
+	{
+		AChaosImpactDriftingFlakes* Flakes = GetWorld()->SpawnActorDeferred<AChaosImpactDriftingFlakes>(AChaosImpactDriftingFlakes::StaticClass(),
+			FTransform(GetActorLocation() + FVector(0.0f, 0.0f, 330.0f)), this, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		if (Flakes)
+		{
+			Flakes->Area = FVector(DuelHalfExtent + 500.0f, DuelHalfExtent + 500.0f, 320.0f);
+			Flakes->Count = DriftCount;
+			Flakes->Size = DriftSize;
+			Flakes->FallSpeed = DriftFall;
+			Flakes->Sway = DriftSway;
+			Flakes->Wind = DriftWind;
+			Flakes->Material = DriftMaterial;
+			Flakes->FinishSpawning(FTransform(GetActorLocation() + FVector(0.0f, 0.0f, 330.0f)));
+			Drift = Flakes;
+		}
+	}
 }
 
 void AChaosImpactDuelStage::Tick(const float DeltaSeconds)
@@ -450,6 +518,11 @@ void AChaosImpactDuelStage::Tick(const float DeltaSeconds)
 void AChaosImpactDuelStage::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	UpdateArenaLighting(false);
+	if (Drift)
+	{
+		Drift->Destroy();
+		Drift = nullptr;
+	}
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -558,13 +631,32 @@ void AChaosImpactDuelStage::UpdateArenaLighting(const bool bActive)
 	}
 }
 
+AChaosImpactDuelStage::FDuelLook AChaosImpactDuelStage::GetArenaLook() const
+{
+	// (カオスアリーナ: the level's own light, its haze kept off the arena and its sky.)
+	FDuelLook Look;
+	Look.FogStart = 9000.0f;
+	return Look;
+}
+
+AChaosImpactDuelStage::FDuelSky AChaosImpactDuelStage::GetSky() const
+{
+	// (カオスアリーナ: the deep blue it always stood in, now with a horizon.)
+	FDuelSky Sky;
+	Sky.Zenith = FLinearColor(0.012f, 0.022f, 0.065f);
+	Sky.Horizon = FLinearColor(0.075f, 0.115f, 0.24f);
+	Sky.Ground = FLinearColor(0.008f, 0.012f, 0.032f);
+	Sky.Haze = 0.3f;
+	return Sky;
+}
+
 FLinearColor AChaosImpactDuelStage::GetPaintColor(const EPaint Paint)
 {
 	switch (Paint)
 	{
 	case Floor: return FLinearColor(0.025f, 0.03f, 0.045f);
-	case HalfRed: return FLinearColor(0.045f, 0.012f, 0.018f);
-	case HalfBlue: return FLinearColor(0.01f, 0.022f, 0.055f);
+	case HalfRed: return FLinearColor(0.075f, 0.009f, 0.017f);
+	case HalfBlue: return FLinearColor(0.007f, 0.028f, 0.095f);
 	case Wall: return FLinearColor(0.035f, 0.045f, 0.07f);
 	case Cover: return FLinearColor(0.1f, 0.11f, 0.14f);
 	case Pillar: return FLinearColor(0.32f, 0.34f, 0.4f);
@@ -591,6 +683,19 @@ void AChaosImpactDuelStage::ApplyStageColors()
 			continue;
 		}
 		const EPaint Paint = static_cast<EPaint>(PaintValue);
+		if (!IsGlow(Paint) && Paint != Wall)
+		{
+			// (A stage saved in a level or a Blueprint before the look upgrade still carries the old flat surface: it gets
+			// the class's. A surface someone chose in the editor is neither of the old two, and stays.)
+			const UMaterialInterface* Current = Block->GetMaterial(0);
+			const UMaterialInstanceDynamic* Instance = Cast<UMaterialInstanceDynamic>(Current);
+			const UMaterialInterface* Source = Instance ? Instance->Parent.Get() : Current;
+			UMaterialInterface* Want = GetArenaSurface(PaintValue);
+			if (Want && Source != Want && (Source == FloorMaterial || Source == PaintMaterial))
+			{
+				Block->SetMaterial(0, Want);
+			}
+		}
 		UMaterialInstanceDynamic* Material = Cast<UMaterialInstanceDynamic>(Block->GetMaterial(0));
 		if (!Material)
 		{

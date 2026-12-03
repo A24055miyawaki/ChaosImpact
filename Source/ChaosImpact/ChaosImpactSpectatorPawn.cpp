@@ -213,6 +213,17 @@ void AChaosImpactSpectatorPawn::CycleFollow(const int32 Direction)
 	Viewer->SetViewTargetWithBlend(Targets[Next], IsTimeStopped() ? 0.0f : 0.35f, VTBlend_EaseInOut, 2.0f);
 }
 
+void AChaosImpactSpectatorPawn::FollowCharacter(AChaosImpactCharacter* Target)
+{
+	APlayerController* Viewer = Cast<APlayerController>(GetController());
+	if (!Viewer || !IsValid(Target))
+	{
+		return;
+	}
+	Followed = Target;
+	Viewer->SetViewTarget(Target);
+}
+
 void AChaosImpactSpectatorPawn::StopFollowing()
 {
 	APlayerController* Viewer = Cast<APlayerController>(GetController());
@@ -541,7 +552,7 @@ void AChaosImpactSpectatorPawn::Tick(const float DeltaSeconds)
 	{
 		SetHudHidden(!bHudHidden);
 	}
-	if (!Viewer->IsOnlineRoom()
+	if (!Viewer->IsOnlineRoom() && !GetWorld()->IsPlayingReplay()
 		&& (Viewer->WasInputKeyJustPressed(EKeys::T) || Viewer->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Bottom)))
 	{
 		SetTimeStopped(!IsTimeStopped());

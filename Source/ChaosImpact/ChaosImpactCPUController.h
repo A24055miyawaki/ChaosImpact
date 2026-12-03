@@ -56,6 +56,14 @@ public:
 	/** The duel's boss (さいきょう in a duel), whether it plays as one. Tests: set either way (unset: as in play). */
 	bool IsDuelBoss() const { return bDuelBoss; }
 	void SetDuelBossForTests(const TOptional<bool> bBoss) { DuelBossForTests = bBoss; }
+	/**
+	 * Tests: さいきょう as it played before its 2026-12-02 upgrade (the user: "今の最強を余裕で圧倒するくらいの強さ"): the
+	 * opponent the new play is measured against. Never set in a match.
+	 */
+	void SetLegacyTacticsForTests(const bool bLegacy) { bLegacyTactics = bLegacy; }
+	bool UsesMasterTactics() const { return bPerfect && !bLegacyTactics; }
+	/** Tests: the kind of ball it let go last (what a hit that follows was). */
+	uint8 GetLastThrownTypeForTests() const { return LastThrownType; }
 	/** Tests: whether this CPU sees a wall it jumps ahead (Origin: a character's middle), and how far it can walk. */
 	bool HasLowObstacleAheadForTests(const FVector& Origin, const FVector& Direction) const { return HasLowObstacleAhead(Origin, Direction); }
 	float GetFreeTravelForTests(const FVector& Origin, const FVector& Direction, float MaxDistance) const { return GetFreeTravel(Origin, Direction, MaxDistance); }
@@ -267,6 +275,8 @@ private:
 
 	// ---- さいきょう
 	bool bPerfect = false;
+	bool bLegacyTactics = false;
+	uint8 LastThrownType = 0;
 	/**
 	 * さいきょう in a duel (one opponent, nobody else to watch): its duel play (see the duel parts of the .cpp). No
 	 * advantage of any kind but the way it plays.
@@ -353,6 +363,9 @@ private:
 		TArray<FVector2D> Tornadoes;
 		/** x, y and reach. */
 		TArray<FVector> NovaLandings;
+		/** A closing area (バトルロイヤル's, a sudden death's) and how far it reaches now. */
+		TWeakObjectPtr<const class AChaosImpactSuddenDeathZone> Area;
+		float AreaRadius = 0.0f;
 	};
 	mutable FHazardSnapshot HazardSnapshot;
 	void RefreshHazardSnapshot(const AChaosImpactCharacter* Self) const;
@@ -404,6 +417,87 @@ private:
 	bool HasClearShotFrom(const FVector& Point, const AChaosImpactCharacter* Self, const AChaosImpactCharacter* Target) const;
 	FVector VantagePoint = FVector::ZeroVector;
 	float VantageUntil = 0.0f;
+
+	// ---- さいきょう since 2026-12-02 (ChaosImpactCPUMaster.cpp; the user: "今の最強を余裕で圧倒するくらいの強さ", "常に最適解で
+	// 行動して圧倒してほしい"). What the old play did not know: each kind of ball used as it is best used (a snowball rolled
+	// up as fast as the rules allow and run into them, mines and barriers set where they count, birds let go at once, a
+	// drive ball only while nobody can punish it), throws only when they cost a dash at least, the moments an opponent
+	// cannot move at all (stunned, stumbling after a missed tackle), hooks seen coming, and tackles stepped out of.
+	/** True when it dealt with the ball in hand its own way (the certain-shot play does the rest). */
+	bool UpdateMasterOffense(AChaosImpactCharacter* Self, AChaosImpactCharacter* Target, float Now);
+	bool UpdateMasterSnow(AChaosImpactCharacter* Self, AChaosImpactCharacter* Target, float Now);
+	bool UpdateMasterGadget(AChaosImpactCharacter* Self, AChaosImpactCharacter* Target, float Now);
+	bool UpdateMasterSimae(AChaosImpactCharacter* Self, AChaosImpactCharacter* Target, float Now);
+	bool UpdateMasterDrive(AChaosImpactCharacter* Self, AChaosImpactCharacter* Target, float Now);
+	/** Which of two balls goes first: what costs them a dash for nothing, then the plain one; the surest while their dash is down. */
+	void UpdateMasterBallOrder(AChaosImpactCharacter* Self, const AChaosImpactCharacter* Target, float Now);
+	/** An opponent's tackle coming its way: out of the rush's lane (a dash; it then stumbles past). True while it does. */
+	bool UpdateMasterGuard(AChaosImpactCharacter* Self, float Now);
+	/** Lets the ball in hand go (noting what it was and how the target answers). */
+	void MasterRelease(AChaosImpactCharacter* Self, const AChaosImpactCharacter* Target, const FVector& Direction, float Now, const TCHAR* Why);
+	/** How long Target can neither walk nor dash from now (stunned by a tackle, rushing, stumbling after a miss). */
+	float GetHelplessSeconds(const AChaosImpactCharacter* Target) const;
+	/**
+	 * Several about (2026-12-02, the user: 「複数人戦、チーム戦でも最強の頭脳にして常に最適解を、チームなら連携もしっかり」).
+	 * Seconds until something not this CPU's own reaches Target (a ball flying at them, a throw let go at them and still
+	 * in the hand); below 0: nothing. A throw of its own that lands just after is the second of a volley: the first took
+	 * their dash, or their eyes.
+	 */
+	float GetUnderFireSeconds(const AChaosImpactCharacter* Self, const AChaosImpactCharacter* Target) const;
+	/** チーム戦: with two balls and a teammate beside it with none, one is put down for them. */
+	void UpdateMasterTeamShare(AChaosImpactCharacter* Self, float Now);
+	float NextTeamShareAt = 0.0f;
+	/** Hooks flying out at this CPU, as balls are (the old play never saw them). */
+	void CollectHookThreats(const AChaosImpactCharacter* Self, TArray<FBallThreat>& OutThreats) const;
+	/** The blast of a ball as this match's rules have it (a duel's black hole and smoke are smaller). */
+	float GetMasterBurstRadius(EChaosImpactBallType Type, float Fallback) const;
+	float NextBallOrderAt = 0.0f;
+	/** A snowball being rolled up (waggling as fast as counts, zigzagging on its way), or rolled at the target. */
+	bool bMasterSnowGrow = false;
+	bool bMasterSnowRush = false;
+	FVector MasterSnowHeading = FVector::ZeroVector;
+	float MasterSnowRushSince = -1.0f;
+	float MasterSnowThrowUntil = 0.0f;
+	float MasterSnowDashAt = -10.0f;
+	/** Turning round and round with the snowball rolled in front: it sweeps all about its carrier (the user: 「転がしながらずっと
+	 *  回転してた方が効果ある」). */
+	bool bMasterSnowSpin = false;
+	/** When it began rolling this snowball up, and how big it was then (how fast it grows is logged). */
+	float MasterSnowGrowSince = -1.0f;
+	float MasterSnowGrowFrom = 0.0f;
+	/** Where the gadget in hand is to land, and until when that stands. */
+	FVector MasterGadgetSpot = FVector::ZeroVector;
+	float MasterGadgetSpotUntil = 0.0f;
+	float MasterGadgetSince = -1.0f;
+	float MasterGuardUntil = 0.0f;
+	/** A ball in hand it cannot use just now (a drive ball while they are armed, a barrier with nothing to stop): another is fetched. */
+	bool bMasterIdleBall = false;
+	/** バトルロイヤル: hurt, a heal ball in hand, and someone could throw at it: room is made first (out of their sight or reach). */
+	bool bMasterWantsSpace = false;
+	/**
+	 * バトルロイヤル with two or more opponents still standing: who is left at the bell wins (alive first, then HP), so it
+	 * keeps out of exchanges (nobody's crossfire), goes in only for someone who cannot answer, and heals. With one
+	 * opponent left it is a duel again.
+	 */
+	bool bMasterCareful = false;
+	/**
+	 * バトルロイヤル with teams (2026-12-02, the user: 「味方が体力すくない時とかにヒールボール近くに投げてあげるとかそういう協力
+	 * プレイもしてほしい」): a teammate worse off than itself gets its heal ball, lobbed to land at their feet (any spot
+	 * heals anyone who stands on it). The lob begun for that, and for whom.
+	 */
+	bool bGivingHeal = false;
+	TWeakObjectPtr<const AChaosImpactCharacter> HealFor;
+	/** A teammate of this CPU who is hurt (and how hurt the worst one is), for fetching a heal ball on their account. */
+	const AChaosImpactCharacter* FindHurtTeammate(const AChaosImpactCharacter* Self, float MaxDistance) const;
+	/**
+	 * (2026-12-02, the user: CPUs near the area's edge left a ball lying and shuffled to and fro on the spot.) The ball it
+	 * is walking to this look, so keeping inside the area does not pull it back from a ball that lies inside it. And the
+	 * closing area there is (バトルロイヤル's, or a sudden death's: the CPUs knew nothing of the latter).
+	 */
+	bool bPickupGoal = false;
+	FVector PickupGoal = FVector::ZeroVector;
+	/** (The one this CPU is in: a tournament plays several duels in one world, each with its own.) */
+	const class AChaosImpactSuddenDeathZone* FindArea(const FVector& Near) const;
 
 	bool bMatchCPU = false;
 

@@ -1,6 +1,7 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ChaosImpactChargeWidget.h"
+#include "ChaosImpactReplayController.h"
 #include "ChaosImpactProfileCard.h"
 #include "ChaosImpactRecords.h"
 #include "ChaosImpactCollectionPaint.h"
@@ -2844,6 +2845,12 @@ int32 UChaosImpactChargeWidget::GetGameplayPointerHit() const
 
 float UChaosImpactChargeWidget::GetTouchCornerY(const float Height, const bool bRightSide) const
 {
+	// リプレイ: the HP and the balls stand on the replay's bar along the bottom.
+	if (GetWorld() && GetWorld()->IsPlayingReplay())
+	{
+		const FVector2D Screen = GetCachedGeometry().GetLocalSize();
+		return Height - AChaosImpactReplayController::BarReserve(FVector2D(Screen.X > 1.0 ? Screen.X : Height * 16.0 / 9.0, Height));
+	}
 	// スマホ版: the HP and the ball holder sit higher, out from under the thumbs (the lower corners are where they rest);
 	// with ボタン方式 above the stick and above the buttons.
 	if (GTouchPreview.bOn)
@@ -4720,11 +4727,22 @@ void UChaosImpactChargeWidget::PaintVitals(const FGeometry& AllottedGeometry,
 	}
 }
 
+const AChaosImpactSpectatorPawn* UChaosImpactChargeWidget::GetSpectatorCamera() const
+{
+	// (Its pawn while 観戦; a replay's viewer holds it as its spectator instead.)
+	if (const AChaosImpactSpectatorPawn* Camera = Cast<AChaosImpactSpectatorPawn>(GetOwningPlayerPawn()))
+	{
+		return Camera;
+	}
+	const APlayerController* Owner = GetOwningPlayer();
+	return Owner ? Cast<AChaosImpactSpectatorPawn>(Owner->GetSpectatorPawn()) : nullptr;
+}
+
 const AChaosImpactCharacter* UChaosImpactChargeWidget::GetHudCharacter() const
 {
 	if (bSpectatorView)
 	{
-		const AChaosImpactSpectatorPawn* Camera = Cast<AChaosImpactSpectatorPawn>(GetOwningPlayerPawn());
+		const AChaosImpactSpectatorPawn* Camera = GetSpectatorCamera();
 		const AChaosImpactCharacter* Watched = Camera ? Camera->GetFollowedCharacter() : nullptr;
 		return IsValid(Watched) && !Watched->IsEliminated() ? Watched : nullptr;
 	}
@@ -4750,10 +4768,10 @@ void UChaosImpactChargeWidget::PaintSpectatorBar(const FGeometry& AllottedGeomet
 	using namespace ChaosImpactPaint;
 
 	const FVector2f Size = AllottedGeometry.GetLocalSize();
-	const AChaosImpactSpectatorPawn* Camera = Cast<AChaosImpactSpectatorPawn>(GetOwningPlayerPawn());
+	const AChaosImpactSpectatorPawn* Camera = GetSpectatorCamera();
 	const AChaosImpactGameState* Match = GetWorld() ? GetWorld()->GetGameState<AChaosImpactGameState>() : nullptr;
-	// The results take the screen to themselves.
-	if (!Camera || Size.X < 1.0f || Size.Y < 1.0f
+	// The results take the screen to themselves. (A replay has its own bar: ChaosImpactReplayController.)
+	if (!Camera || Size.X < 1.0f || Size.Y < 1.0f || GetWorld()->IsPlayingReplay()
 		|| (Match && Match->bVersusMatch && Match->Phase == EChaosImpactOnlinePhase::Results))
 	{
 		return;
@@ -5572,7 +5590,7 @@ void UChaosImpactChargeWidget::PaintVersusMatch(const FGeometry& AllottedGeometr
 	if (bSpectatorView)
 	{
 		// Seen from the player being watched; nobody's in free flight.
-		const AChaosImpactSpectatorPawn* Camera = Cast<AChaosImpactSpectatorPawn>(GetOwningPlayerPawn());
+		const AChaosImpactSpectatorPawn* Camera = GetSpectatorCamera();
 		const AChaosImpactCharacter* Watched = Camera ? Camera->GetFollowedCharacter() : nullptr;
 		Own = Watched ? Watched->GetPlayerState<AChaosImpactPlayerState>() : nullptr;
 	}
@@ -5833,8 +5851,8 @@ void UChaosImpactChargeWidget::PaintVersusMatch(const FGeometry& AllottedGeometr
 					ChaosImpactParty::PaintRuby(HudAbove(Words, 1), IconAt, 9.5f, IconTime);
 				}
 			}
-			// Online: their connection, small, just past the strip (the host's own machine has none).
-			if (Player && Match->bOnlineRoom && !Player->IsABot())
+			// Online: their connection, small, just past the strip (the host's own machine has none; a replay, no line at all).
+			if (Player && Match->bOnlineRoom && !Player->IsABot() && !(GetWorld() && GetWorld()->IsPlayingReplay()))
 			{
 				const float PingMs = Player->GetPingInMilliseconds();
 				const FString PingText = Player->bHostMachine ? FString(TEXT("HOST")) : PingMs > 0.0f ? FString::Printf(TEXT("%dms"), FMath::RoundToInt(PingMs))

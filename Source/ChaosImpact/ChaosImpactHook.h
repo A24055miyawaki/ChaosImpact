@@ -5,6 +5,7 @@
 #include "ChaosImpactBallTypes.h"
 #include "ChaosImpactFusionEffects.h"
 #include "ChaosImpactFusion.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactHook.generated.h"
 
 class AChaosImpactBall;
@@ -44,6 +45,12 @@ class AChaosImpactHook : public AActor
 	GENERATED_BODY()
 
 public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
+
+public:
 	AChaosImpactHook();
 
 	/**
@@ -67,6 +74,9 @@ public:
 	APawn* GetSourcePawn() const { return SourcePawn; }
 	TSharedPtr<FChaosImpactDuelThrowDamage> GetDuelThrowDamage() const { return DuelThrowDamage; }
 	EChaosImpactHookPhase GetPhase() const { return Phase; }
+	/** Where its head set out from and which way (flat): with GetHeadLocation, its way on from here. */
+	FVector GetOutOrigin() const { return FVector(Origin); }
+	FVector GetOutHeading() const { return FVector(Heading); }
 	bool IsAnchor() const { return bAnchor; }
 	/** An anchor stuck where it can carry its thrower, and the time has come (every machine works it out the same). */
 	bool ShouldZipNow() const;

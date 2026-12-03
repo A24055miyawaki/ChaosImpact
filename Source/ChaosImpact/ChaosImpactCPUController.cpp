@@ -1,4 +1,5 @@
 ﻿#include "ChaosImpactCPUController.h"
+#include "ChaosImpactStageBase.h"
 #include "ChaosImpactSuddenDeathZone.h"
 #include "ChaosImpactRoyaleField.h"
 #include "ChaosImpactPartyTag.h"
@@ -20,6 +21,7 @@
 #include "ChaosImpactSimaeBird.h"
 #include "ChaosImpactTornado.h"
 #include "ChaosImpactTackleComponent.h"
+#include "ChaosImpactHook.h"
 #include "CollisionShape.h"
 #include "CollisionQueryParams.h"
 #include "Components/CapsuleComponent.h"
@@ -352,6 +354,15 @@ void AChaosImpactCPUController::Tick(const float DeltaSeconds)
 		}
 		DesiredMoveDirection = FVector::ZeroVector;
 		DesiredMoveScale = 0.0f;
+		if (UsesMasterTactics() && Now >= NextDecisionAt)
+		{
+			// Rooted, not blind: a ball or a tackle coming is still got out of (a dash lets the drive ball go).
+			NextDecisionAt = Now + PerfectDecisionSeconds;
+			if (!UpdateMasterGuard(Self, Now))
+			{
+				UpdateEvasion(Self, Now);
+			}
+		}
 		return;
 	}
 	if (Self->IsCarriedByWind())
@@ -421,7 +432,7 @@ void AChaosImpactCPUController::Tick(const float DeltaSeconds)
 			CurrentTarget = Target;
 			TryCollectNearbyBall(Self, Now);
 			Section(2);
-			const bool bEvading = UpdateTornadoEvasion(Self, Now) || UpdateEvasion(Self, Now);
+			const bool bEvading = (UsesMasterTactics() && UpdateMasterGuard(Self, Now)) || UpdateTornadoEvasion(Self, Now) || UpdateEvasion(Self, Now);
 			Section(3);
 			if (!UpdateCrashObjective(Self, Target, Now, bEvading))
 			{
@@ -478,8 +489,28 @@ void AChaosImpactCPUController::Tick(const float DeltaSeconds)
 	// Decisions are throttled, but movement input must be supplied every frame.
 	// Otherwise CharacterMovement consumes it and the CPU visibly stutters.
 	const bool bEvading = Now < EvadeUntil && !EvadeDirection.IsNearlyZero();
+	if (bMasterSnowSpin && UsesMasterTactics() && !Self->IsDashing() && !Self->IsChargingThrow() && Self->GetCarriedBallCount() > 0
+		&& Self->GetCarriedBallType(0) == EChaosImpactBallType::Snow)
+	{
+		// Round and round with the snowball rolled in front (a character faces where it aims): it sweeps the whole
+		// circle about its carrier three times a second, whichever way they come or go.
+		Self->SetAIAimDirection(FRotator(0.0f, FMath::Fmod(Now * 1100.0f, 360.0f), 0.0f).Vector());
+	}
 	if (bSnowMashing && !bEvading && Now >= EscapeUntil && !Self->IsDashing() && !SnowMashAxis.IsNearlyZero())
 	{
+		if (UsesMasterTactics())
+		{
+			// A reversal the moment the last one has counted (ChaosImpactBallTypes::SnowMashCooldownSeconds: no faster
+			// counts), as a zigzag about the way on: each leg far enough round from the last to count, and both carry
+			// it forward.
+			if (Now >= NextSnowMashFlipAt)
+			{
+				SnowMashSign = -SnowMashSign;
+				NextSnowMashFlipAt = Now + ChaosImpactBallTypes::SnowMashCooldownSeconds - 0.001f;
+			}
+			Self->AddMovementInput(MasterSnowHeading.RotateAngleAxis(51.0f * SnowMashSign, FVector::UpVector), 1.0f);
+			return;
+		}
 		// Waggling: the way flips faster than the snowball's own limit on how often a flip counts.
 		if (Now >= NextSnowMashFlipAt)
 		{
@@ -541,12 +572,27 @@ bool AChaosImpactCPUController::UpdateCrashObjective(AChaosImpactCharacter* Self
 	}
 	DesiredMoveScale = 0.f;
 	Self->SetAIAimDirection(ToBall.GetSafeNormal2D());
+	float CrashChargeSeconds = .7f;
+	if (UsesMasterTactics())
+	{
+		// The new play (2026-12-02, each mode by its own rules): a throw pushes as hard as it was charged, and balls are
+		// what runs short, so the full charge; unless a teammate's hit has just opened a combo (each hit in it pushes a
+		// fifth harder): then at once, from half a charge. Frozen, nothing moves it: kept until it thaws.
+		const double SinceTeamHit = Match->GetServerWorldTimeSeconds() - Ball->GetLastTeamHitServerTime(Member->TeamIndex);
+		const bool bCombo = SinceTeamHit >= 0.0 && SinceTeamHit < Ball->ComboWindowSeconds - 0.4;
+		CrashChargeSeconds = Ball->IsFrozen() ? 1000.f : bCombo ? .5f : Self->GetMaxChargeSeconds() + .03f;
+		// An ice ball stops it dead for two seconds: thrown the moment it is rolling toward this team's own goal.
+		if (Self->GetCarriedBallType(0) == EChaosImpactBallType::Ice && !Ball->IsFrozen())
+		{
+			CrashChargeSeconds = FVector::DotProduct(Ball->GetBallVelocity(), Push) < -250.f ? .12f : 1000.f;
+		}
+	}
 	if (!Self->IsChargingThrow() && !Self->IsThrowReleasePending() && Now >= NextThrowAt)
 	{
 		Self->BeginThrowInput();
 		ChargeStartedAt = Now;
 	}
-	else if (Self->IsChargingThrow() && Now - ChargeStartedAt >= .7f && ToBall.Size2D() < 1000.f)
+	else if (Self->IsChargingThrow() && Now - ChargeStartedAt >= CrashChargeSeconds && ToBall.Size2D() < 1000.f)
 	{
 		Self->EndThrowInput();
 		NextThrowAt = Now + .45f;
@@ -554,23 +600,37 @@ bool AChaosImpactCPUController::UpdateCrashObjective(AChaosImpactCharacter* Self
 	return true;
 }
 
+const AChaosImpactSuddenDeathZone* AChaosImpactCPUController::FindArea(const FVector& Near) const
+{
+	const AChaosImpactSuddenDeathZone* Best = nullptr;
+	float BestDistance = TNumericLimits<float>::Max();
+	for (TActorIterator<AChaosImpactSuddenDeathZone> It(GetWorld()); It; ++It)
+	{
+		// (A sudden death's circle belongs to its own arena: one far off is another duel's.)
+		const float Distance = static_cast<float>(FVector::Dist2D(It->GetActorLocation(), Near));
+		if (Distance < BestDistance && (It->IsRoyale() || Distance < 4500.0f))
+		{
+			BestDistance = Distance;
+			Best = *It;
+		}
+	}
+	return Best;
+}
+
 void AChaosImpactCPUController::UpdateRoyaleZone(AChaosImpactCharacter* Self, const float Now, const bool bEvading)
 {
 	const AChaosImpactGameState* Match = GetWorld()->GetGameState<AChaosImpactGameState>();
-	if (!Match || !Match->IsBattleRoyale() || Match->Phase != EChaosImpactOnlinePhase::Match)
+	if (!Match || Match->Phase != EChaosImpactOnlinePhase::Match)
 	{
 		return;
 	}
-	const AChaosImpactSuddenDeathZone* Zone = nullptr;
-	for (TActorIterator<AChaosImpactSuddenDeathZone> It(GetWorld()); It && !Zone; ++It)
-	{
-		Zone = It->IsRoyale() ? *It : nullptr;
-	}
+	// バトルロイヤル's area, or a sudden death's closing circle (2026-12-02: the CPUs knew nothing of the latter).
+	const FVector At = Self->GetActorLocation();
+	const AChaosImpactSuddenDeathZone* Zone = FindArea(At);
 	if (!Zone)
 	{
 		return;
 	}
-	const FVector At = Self->GetActorLocation();
 	const float Radius = Zone->GetRadius();
 	FVector Middle = Zone->GetCenterFor(Radius);
 	// About to close (or closing): already make for the next circle (round its own centre). (2026-11-25, the user: staying
@@ -578,15 +638,31 @@ void AChaosImpactCPUController::UpdateRoyaleZone(AChaosImpactCharacter* Self, co
 	float Safe = Radius, Next = 0.0f, Seconds = 0.0f;
 	bool bClosing = false;
 	const float LookAhead = bPerfect ? 24.0f : FMath::Lerp(12.0f, 20.0f, Skill);
-	if (Zone->GetRoyaleStep(Next, Seconds, bClosing) && (bClosing || Seconds < LookAhead) && Next < Safe)
+	if (Zone->IsRoyale() && Zone->GetRoyaleStep(Next, Seconds, bClosing) && (bClosing || Seconds < LookAhead) && Next < Safe)
 	{
 		Safe = Next;
 		Middle = Zone->GetCenterFor(Next);
 	}
+	else if (!Zone->IsRoyale())
+	{
+		// A sudden death's circle closes steadily to nothing: where it will be in a couple of seconds.
+		Safe = FMath::Max(Radius - 260.0f, Radius * 0.5f);
+	}
 	const float Distance = static_cast<float>(FVector::Dist2D(At, Middle));
-	const float Margin = FMath::Min(Safe * FMath::Lerp(0.15f, 0.22f, Skill), FMath::Lerp(600.0f, 850.0f, Skill));
+	const float Margin = Zone->IsRoyale() ? FMath::Min(Safe * FMath::Lerp(0.15f, 0.22f, Skill), FMath::Lerp(600.0f, 850.0f, Skill))
+		: FMath::Min(Safe * 0.2f, 220.0f);
 	// (Dodging still comes first while it is inside the area now.)
 	if (Distance <= Safe - Margin || (bEvading && Distance < Radius - 100.0f))
+	{
+		return;
+	}
+	// A ball it is walking to that lies inside the area now (and inside the next circle, once that is closing): fetched
+	// first, as long as it is inside itself. Without this the pull back in and the walk to the ball took turns, and it
+	// shuffled to and fro on the spot with the ball lying there.
+	const float NowDistance = static_cast<float>(FVector::Dist2D(At, Zone->GetCenterFor(Radius)));
+	if (bPickupGoal && NowDistance < Radius - 90.0f
+		&& FVector::Dist2D(PickupGoal, Zone->GetCenterFor(Radius)) < Radius - 70.0f
+		&& (!bClosing || FVector::Dist2D(PickupGoal, Middle) < Safe - 40.0f))
 	{
 		return;
 	}
@@ -619,16 +695,50 @@ bool AChaosImpactCPUController::HoldsHealBall(const AChaosImpactCharacter* Self)
 
 bool AChaosImpactCPUController::WantsHealBall(const AChaosImpactCharacter* Self) const
 {
+	if (UsesMasterTactics())
+	{
+		// バトルロイヤル, the new play (2026-12-02, the user: 「ヒールボールも増えるからそれも考えて強くして」): one life, so a
+		// heal ball is worth carrying before it is needed (and is one fewer for the others): wanted hurt, or whenever
+		// there is already a ball to throw in the other hand.
+		const bool bHurt = Self->GetHealth() < Self->GetMaxHealth() - KINDA_SMALL_NUMBER;
+		return UsesHealBalls() && !HoldsHealBall(Self)
+			&& ((bHurt && !OwnHealSpot.IsValid()) || CountThrowableBalls(Self) >= 1 || FindHurtTeammate(Self, 3000.0f) != nullptr);
+	}
 	return UsesHealBalls() && Self->GetHealth() < Self->GetMaxHealth() - KINDA_SMALL_NUMBER && !HoldsHealBall(Self)
 		&& !OwnHealSpot.IsValid();
+}
+
+const AChaosImpactCharacter* AChaosImpactCPUController::FindHurtTeammate(const AChaosImpactCharacter* Self, const float MaxDistance) const
+{
+	const AChaosImpactGameState* Match = GetWorld()->GetGameState<AChaosImpactGameState>();
+	const AChaosImpactCharacter* Worst = nullptr;
+	float WorstHealth = TNumericLimits<float>::Max();
+	for (TActorIterator<AChaosImpactCharacter> It(GetWorld()); It; ++It)
+	{
+		const AChaosImpactCharacter* Mate = *It;
+		if (Mate == Self || Mate->IsEliminated() || (Match && Match->IsRoyaleEliminated(Mate->GetPlayerState()))
+			|| !AChaosImpactGameState::AreTeammates(GetWorld(), Mate, Self) || Mate->GetHealth() >= Mate->GetMaxHealth() - KINDA_SMALL_NUMBER
+			|| FVector::Dist2D(Mate->GetActorLocation(), Self->GetActorLocation()) > MaxDistance)
+		{
+			continue;
+		}
+		if (Mate->GetHealth() < WorstHealth)
+		{
+			WorstHealth = Mate->GetHealth();
+			Worst = Mate;
+		}
+	}
+	return Worst;
 }
 
 bool AChaosImpactCPUController::UpdateRoyaleHealing(AChaosImpactCharacter* Self, const float Now, const bool bEvading)
 {
 	const AChaosImpactGameState* Match = GetWorld()->GetGameState<AChaosImpactGameState>();
+	bMasterWantsSpace = false;
 	if (!UsesHealBalls() || Match->Phase != EChaosImpactOnlinePhase::Match || Self->IsEliminated())
 	{
 		bPlacingHeal = false;
+		bGivingHeal = false;
 		return false;
 	}
 	const FVector At = Self->GetActorLocation();
@@ -678,7 +788,26 @@ bool AChaosImpactCPUController::UpdateRoyaleHealing(AChaosImpactCharacter* Self,
 		}
 	}
 	OwnHealSpot = const_cast<AChaosImpactGadget*>(Spot);
-	if (bHurt && Spot && !bEvading)
+	bool bSpotWatched = false;
+	if (UsesMasterTactics() && Spot && Self->GetHealth() > 1.0f + KINDA_SMALL_NUMBER)
+	{
+		// The new play: standing on it is standing still. Not while someone armed is right there, or winding a throw up
+		// from where they see it (it comes back when they have gone or thrown).
+		for (TActorIterator<AChaosImpactCharacter> It(GetWorld()); It && !bSpotWatched; ++It)
+		{
+			const AChaosImpactCharacter* Other = *It;
+			if (Other == Self || Other->IsEliminated() || Other->GetCarriedBallCount() <= 0 || AChaosImpactGameState::AreTeammates(GetWorld(), Other, Self))
+			{
+				continue;
+			}
+			const float Distance = static_cast<float>(FVector::Dist2D(Other->GetActorLocation(), Spot->GetActorLocation()));
+			// (Only someone right on top of it: measured 2026-12-02, leaving whenever a throw was being wound up anywhere in
+			// sight meant it hardly healed at all in a team fight, and the team that healed more won. A ball coming is
+			// still got out of the way of on the spot.)
+			bSpotWatched = Distance < 380.0f;
+		}
+	}
+	if (bHurt && Spot && !bEvading && !bSpotWatched)
 	{
 		if (SpotDistance > AChaosImpactGadget::HealRadius * 0.45f)
 		{
@@ -704,6 +833,84 @@ bool AChaosImpactCPUController::UpdateRoyaleHealing(AChaosImpactCharacter* Self,
 		return false;
 	}
 	const bool bBusy = Self->IsChargingThrow() || Self->IsThrowReleasePending() || Self->IsDashing();
+	if (UsesMasterTactics())
+	{
+		// The new play, with a team: a teammate worse off than itself gets the heal ball, lobbed to land at their feet
+		// (walking nearer first when they are out of a lob's reach). Its own need comes first only when it is no better
+		// off than they are.
+		const AChaosImpactCharacter* Needy = FindHurtTeammate(Self, 2600.0f);
+		bool bSpotByThem = false;
+		for (TActorIterator<AChaosImpactGadget> It(GetWorld()); Needy && It && !bSpotByThem; ++It)
+		{
+			bSpotByThem = It->IsHeal() && !It->HasEnded() && FVector::Dist2D(It->GetActorLocation(), Needy->GetActorLocation()) < 320.0f;
+		}
+		if (Needy && !bSpotByThem && !bEvading && Needy->GetHealth() < Self->GetHealth() - 0.5f && InArea(Needy->GetActorLocation())
+			&& Now - HealPlacedAt > 1.0f)
+		{
+			if (HealSlot == 1)
+			{
+				if (!bBusy)
+				{
+					Self->RequestBallSwap();
+				}
+				return false;
+			}
+			FVector NeedyVelocity = GetObservedVelocity(Needy);
+			NeedyVelocity.Z = 0.0f;
+			FVector ToThem = Needy->GetActorLocation() + NeedyVelocity * 0.5f - At;
+			ToThem.Z = 0.0f;
+			const float Reach = static_cast<float>(ToThem.Size2D());
+			if (Reach > 980.0f && !Self->IsChargingThrow())
+			{
+				DesiredMoveDirection = SteerAroundObstacles(At, RouteToward(Self, Needy->GetActorLocation(), Now), Now);
+				DesiredMoveScale = 1.0f;
+				TryTraverseObstacle(Self, DesiredMoveDirection, Now);
+				bGivingHeal = false;
+				return true;
+			}
+			const FVector Aim = Reach > 1.0f ? ToThem / Reach : Self->GetActorForwardVector();
+			Self->SetAIAimDirection(Aim);
+			if (!Self->IsChargingThrow())
+			{
+				if (!Self->IsThrowReleasePending() && !Self->IsDashing())
+				{
+					bGivingHeal = true;
+					HealFor = Needy;
+					Self->BeginThrowInput();
+					ChargeStartedAt = Now;
+				}
+			}
+			else if (bGivingHeal)
+			{
+				// Let go the moment the lob reaches them (the longer charged, the further it lands).
+				FVector Landing;
+				float LandingRadius = 0.0f;
+				const float Alpha = Self->GetThrowChargeAlpha();
+				const bool bKnown = Self->PredictThrowLanding(Alpha, Landing, LandingRadius);
+				if ((bKnown && FVector::Dist2D(Landing, At) >= Reach - 30.0f) || Alpha >= 0.999f || Now - ChargeStartedAt > 2.2f)
+				{
+					Self->EndThrowInput();
+					HealPlacedAt = Now;
+					NextThrowAt = FMath::Max(NextThrowAt, Now + 0.35f);
+					bGivingHeal = false;
+					UE_LOG(LogTemp, Log, TEXT("CPUHEAL %s gives its heal ball to its teammate %s (their HP %.0f, its own %.0f; %.0f away)"), *Self->GetName(),
+						*Needy->GetName(), Needy->GetHealth(), Self->GetHealth(), Reach);
+				}
+			}
+			DesiredMoveDirection = FVector::ZeroVector;
+			DesiredMoveScale = 0.0f;
+			return true;
+		}
+		if (bGivingHeal)
+		{
+			// (Nobody to give it to after all: the lob begun is called off.)
+			bGivingHeal = false;
+			if (Self->IsChargingThrow() && Self->GetCarriedBallType(0) == EChaosImpactBallType::Heal)
+			{
+				Self->CancelChargingThrow();
+			}
+		}
+	}
 	// Pressed: an armed opponent close by (one hit from going down, it heals all the same).
 	bool bPressed = false;
 	for (TActorIterator<AChaosImpactCharacter> It(GetWorld()); It && !bPressed; ++It)
@@ -712,6 +919,25 @@ bool AChaosImpactCPUController::UpdateRoyaleHealing(AChaosImpactCharacter* Self,
 		bPressed = Other != Self && !Other->IsEliminated() && Other->GetCarriedBallCount() > 0
 			&& !AChaosImpactGameState::AreTeammates(GetWorld(), Other, Self)
 			&& FVector::Dist2D(Other->GetActorLocation(), At) < FMath::Lerp(500.0f, 750.0f, Skill);
+	}
+	if (UsesMasterTactics())
+	{
+		// The new play: pressed by whoever could throw at it now (armed and near with a clear line, or right on top of
+		// it); behind a wall or far off it heals. Pressed, it makes room first (see UpdatePositioning).
+		bPressed = false;
+		for (TActorIterator<AChaosImpactCharacter> It(GetWorld()); It && !bPressed; ++It)
+		{
+			const AChaosImpactCharacter* Other = *It;
+			if (Other == Self || Other->IsEliminated() || Other->GetCarriedBallCount() <= 0 || AChaosImpactGameState::AreTeammates(GetWorld(), Other, Self))
+			{
+				continue;
+			}
+			const float Distance = static_cast<float>(FVector::Dist2D(Other->GetActorLocation(), At));
+			// (Near enough that a throw could not be walked out of, or winding one up from further with a clear line.
+			// A ball coming is still got out of the way of on the spot.)
+			bPressed = Distance < 560.0f;
+		}
+		bMasterWantsSpace = bHurt && bPressed && !Spot;
 	}
 	const bool bWantHeal = bHurt && !bEvading && !Spot && InArea(At) && Now - HealPlacedAt > 1.2f
 		&& (!bPressed || Self->GetHealth() <= 1.0f + KINDA_SMALL_NUMBER);
@@ -1158,7 +1384,7 @@ bool AChaosImpactCPUController::UpdateTeamBallForm(AChaosImpactCharacter* Self, 
 bool AChaosImpactCPUController::TryTackle(AChaosImpactCharacter* Self, const float Now)
 {
 	auto* Tackle = Self->GetTackle();
-	if (!HasAuthority() || Now < NextTackleAt || !Tackle->CanStart()
+	if (!HasAuthority() || Now < NextTackleAt || !Tackle->CanStart() || (UsesMasterTactics() && bMasterCareful)
 		|| Self->IsChargingNova() || Self->GetStamina() < Tackle->StaminaCost + 0.65f)
 	{
 		TackleTarget.Reset();
@@ -1177,6 +1403,16 @@ bool AChaosImpactCPUController::TryTackle(AChaosImpactCharacter* Self, const flo
 		const FVector Offset = Enemy->GetActorLocation() - Here;
 		const float Distance = Offset.Size2D();
 		if (Distance > Reach || FMath::Abs(Offset.Z) > 65.f) { continue; }
+		// (The new play: a tackle costs a dash's worth and leaves it open for a moment, so only to knock a ball out of
+		// a hand; never with a big snowball to run them over with instead.)
+		// (And only from where the rush is sure to get there: near, or with them coming this way. A miss leaves it
+		// stumbling.)
+		if (UsesMasterTactics() && Distance > 205.f
+			&& (!bDuelBoss || FVector::DotProduct(GetObservedVelocity(Enemy), -Offset.GetSafeNormal2D()) < 150.f)) { continue; }
+		// (Several about: a dash is worth more than a tackle. Only with two to spare.)
+		if (UsesMasterTactics() && !bDuelBoss && Self->GetStamina() < Tackle->StaminaCost + 2.65f) { continue; }
+		if (UsesMasterTactics() && ((Enemy->GetCarriedBallCount() <= 0 && !Enemy->IsDriving())
+			|| (Self->GetCarriedBallCount() > 0 && Self->GetCarriedBallType(0) == EChaosImpactBallType::Snow && bMasterSnowRush))) { continue; }
 		FHitResult Wall;
 		FCollisionQueryParams Query(SCENE_QUERY_STAT(CPUTackle), false, Self);
 		if (GetWorld()->LineTraceSingleByObjectType(Wall, Here, Enemy->GetActorLocation(),
@@ -1189,7 +1425,7 @@ bool AChaosImpactCPUController::TryTackle(AChaosImpactCharacter* Self, const flo
 	if (Best != TackleTarget.Get())
 	{
 		TackleTarget = Best;
-		TackleOpportunityAt = Now + (bPerfect ? 0.08f : FMath::Lerp(0.45f, 0.16f, Skill));
+		TackleOpportunityAt = Now + (UsesMasterTactics() ? 0.0f : bPerfect ? 0.08f : FMath::Lerp(0.45f, 0.16f, Skill));
 		return false;
 	}
 	if (Now < TackleOpportunityAt) { return false; }
@@ -1206,7 +1442,12 @@ bool AChaosImpactCPUController::TryTackle(AChaosImpactCharacter* Self, const flo
 		FCollisionObjectQueryParams(ECC_WorldStatic), Query) || Floor.ImpactNormal.Z < .6f) { return false; }
 	Self->SetAIAimDirection(Direction);
 	if (!Tackle->Request()) { return false; }
-	NextTackleAt = Now + (bPerfect ? 1.65f : FMath::Lerp(5.f, 2.4f, Skill));
+	if (UsesMasterTactics())
+	{
+		UE_LOG(LogTemp, Log, TEXT("MASTERCPU %s tackles %s (their balls %d, dist=%.0f)"), *GetName(), *Best->GetName(), Best->GetCarriedBallCount(),
+			FVector::Dist2D(Here, Best->GetActorLocation()));
+	}
+	NextTackleAt = Now + (UsesMasterTactics() ? 1.15f : bPerfect ? 1.65f : FMath::Lerp(5.f, 2.4f, Skill));
 	NextThrowAt = FMath::Max(NextThrowAt, Now + Tackle->ActiveSeconds + Tackle->RecoverySeconds + .12f);
 	DesiredMoveDirection = FVector::ZeroVector;
 	DesiredMoveScale = 0;
@@ -1869,6 +2110,84 @@ AChaosImpactCharacter* AChaosImpactCPUController::SelectTarget(const AChaosImpac
 			// Whoever cannot dash away right now (or cannot move at all) is the one to hit.
 			Score += Candidate->GetDashReadyInSeconds() > 0.5f ? 0.9f : 0.0f;
 			Score += Candidate->IsIceFrozen() || Candidate->IsChargingNova() ? 1.5f : 0.0f;
+			if (UsesMasterTactics())
+			{
+				// (The new play: stunned or stumbling after a tackle, or rooted steering a drive ball.)
+				Score += GetHelplessSeconds(Candidate) > 0.2f || Candidate->IsDriving() ? 1.5f : 0.0f;
+				// One hit from going down: the hit is a knockout too (its bonus point in a points match, one fewer left
+				// standing in a survival one).
+				Score += Candidate->GetHealth() <= 1.0f + KINDA_SMALL_NUMBER ? 0.8f : 0.0f;
+				if (!bDuelBoss)
+				{
+					// Several about (複数人戦 / チーム戦): someone already under fire (their dash or their eyes are on that
+					// ball: a throw landing just after is the one that gets through), and with a ball that covers ground
+					// in hand, someone with others standing close.
+					Score += GetUnderFireSeconds(Self, Candidate) >= 0.0f ? 1.1f : 0.0f;
+					const EChaosImpactBallType Held = Self->GetCarriedBallCount() > 0 ? Self->GetCarriedBallType(0) : EChaosImpactBallType::Normal;
+					if (Held == EChaosImpactBallType::Fire || Held == EChaosImpactBallType::Ice || Held == EChaosImpactBallType::Black
+						|| Held == EChaosImpactBallType::Nova || Held == EChaosImpactBallType::Smoke || Held == EChaosImpactBallType::Snow)
+					{
+						int32 Beside = 0;
+						for (TActorIterator<AChaosImpactCharacter> NearIt(GetWorld()); NearIt; ++NearIt)
+						{
+							Beside += *NearIt != Candidate && *NearIt != Self && !NearIt->IsEliminated()
+								&& !AChaosImpactGameState::AreTeammates(GetWorld(), *NearIt, Self)
+								&& FVector::Dist2D(NearIt->GetActorLocation(), Candidate->GetActorLocation()) < 380.0f ? 1 : 0;
+						}
+						Score += FMath::Min(Beside, 2) * 0.45f;
+					}
+				}
+				if (IsTeamPlay())
+				{
+					// チーム戦, the new play: the whole team on one opponent (three throws inside a second leave no dash for
+					// the third, and one fewer of them stands for a while). Whom: beside a player of its own team, whoever
+					// that player is fighting; among CPUs, whoever the team's first CPU (its caller) is after, for everyone
+					// near enough to join in.
+					int32 Hunters = 0;
+					bool bPlayersFight = false;
+					const AChaosImpactCPUController* Caller = this;
+					for (TActorIterator<AChaosImpactCharacter> MateIt(GetWorld()); MateIt; ++MateIt)
+					{
+						const AChaosImpactCharacter* Mate = *MateIt;
+						if (Mate == Self || Mate->IsEliminated() || !AChaosImpactGameState::AreTeammates(GetWorld(), Mate, Self))
+						{
+							continue;
+						}
+						const AChaosImpactCPUController* MateBrain = Cast<AChaosImpactCPUController>(Mate->GetController());
+						Hunters += MateBrain && MateBrain->CurrentTarget.Get() == Candidate ? 1 : 0;
+						if (MateBrain && MateBrain->UsesMasterTactics() && MateBrain->GetUniqueID() < Caller->GetUniqueID())
+						{
+							Caller = MateBrain;
+						}
+						if (!MateBrain && FVector::Dist2D(Mate->GetActorLocation(), Candidate->GetActorLocation()) < 1000.0f)
+						{
+							// (A player of the team: the opponent nearest to them, roughly where they are aiming.)
+							const FVector MateAim = Mate->GetActorForwardVector().GetSafeNormal2D();
+							const FVector ToCandidate = (Candidate->GetActorLocation() - Mate->GetActorLocation()).GetSafeNormal2D();
+							bPlayersFight |= FVector::DotProduct(MateAim, ToCandidate) > 0.5f;
+						}
+					}
+					Score += FMath::Min(Hunters, 2) * 0.35f + (bPlayersFight ? 1.6f : 0.0f);
+					if (Caller != this && Caller->CurrentTarget.Get() == Candidate
+						&& FVector::Dist2D(Location, Candidate->GetActorLocation()) < 1700.0f)
+					{
+						Score += 2.0f;
+					}
+				}
+				if (UsesHealBalls() && Candidate->GetHealth() < Candidate->GetMaxHealth() - KINDA_SMALL_NUMBER)
+				{
+					// バトルロイヤル: standing on a heal spot, they stand still for it (and are about to get a hit back).
+					for (TActorIterator<AChaosImpactGadget> SpotIt(GetWorld()); SpotIt; ++SpotIt)
+					{
+						if (SpotIt->IsHeal() && !SpotIt->HasEnded()
+							&& FVector::Dist2D(SpotIt->GetActorLocation(), Candidate->GetActorLocation()) < AChaosImpactGadget::HealRadius)
+						{
+							Score += 1.2f;
+							break;
+						}
+					}
+				}
+			}
 			// Whoever is ahead on points is the one to bring down (a lead is what lets a player hide).
 			Score += FMath::Clamp(GetPoints(Candidate) - GetPoints(Self), 0, 4) * 0.9f;
 		}
@@ -2075,6 +2394,33 @@ void AChaosImpactCPUController::UpdateOffense(
 	AChaosImpactCharacter* Self, AChaosImpactCharacter* Target, const float Now)
 {
 	const int32 Balls = Self->GetCarriedBallCount();
+	bMasterSnowGrow = false;
+	bMasterSnowRush = false;
+	bMasterSnowSpin = false;
+	bMasterCareful = false;
+	if (UsesMasterTactics() && UsesHealBalls())
+	{
+		// (Keeping out of it only pays while others are fighting each other: two or more opposing sides still standing.
+		// Measured 2026-12-02: against ONE other team it only handed them the first move, and the team was wiped out. Then
+		// it is a team battle, played together.)
+		const AChaosImpactGameState* Royale = GetWorld()->GetGameState<AChaosImpactGameState>();
+		const bool bTeams = Royale && Royale->Rules.IsTeamBattle();
+		TSet<int32> Sides;
+		int32 Standing = 0;
+		for (TActorIterator<AChaosImpactCharacter> It(GetWorld()); It; ++It)
+		{
+			if (*It == Self || It->IsEliminated() || (Royale && Royale->IsRoyaleEliminated(It->GetPlayerState()))
+				|| AChaosImpactGameState::AreTeammates(GetWorld(), *It, Self))
+			{
+				continue;
+			}
+			const AChaosImpactPlayerState* Member = It->GetPlayerState<AChaosImpactPlayerState>();
+			Sides.Add(bTeams && Member ? Member->TeamIndex : 1000 + Standing);
+			++Standing;
+		}
+		bMasterCareful = Sides.Num() >= 2;
+	}
+	bMasterIdleBall = false;
 	UpdateFusion(Self, Now);
 	if (Balls > 0 && TryThrowCaptive(Self, Target, Now))
 	{
@@ -2083,7 +2429,7 @@ void AChaosImpactCPUController::UpdateOffense(
 	if (Balls > 0 && Self->GetCarriedBallType(0) == EChaosImpactBallType::Heal)
 	{
 		// The heal ball is never thrown at anyone: UpdateRoyaleHealing sets it down (or puts it behind the other ball).
-		if (Self->IsChargingThrow() && !bPlacingHeal)
+		if (Self->IsChargingThrow() && !bPlacingHeal && !bGivingHeal)
 		{
 			Self->CancelChargingThrow();
 		}
@@ -2233,6 +2579,10 @@ AChaosImpactBall* AChaosImpactCPUController::SelectPickup(const AChaosImpactChar
 	AChaosImpactBall* Best = nullptr;
 	float BestScore = TNumericLimits<float>::Max();
 	const FVector Location = Self->GetActorLocation();
+	// (A closing area: a ball lying outside it is nobody's to fetch.)
+	const AChaosImpactSuddenDeathZone* Area = FindArea(Location);
+	const float AreaRadius = Area ? Area->GetRadius() : 0.0f;
+	const FVector AreaMiddle = Area ? Area->GetCenterFor(AreaRadius) : FVector::ZeroVector;
 	for (TActorIterator<AChaosImpactBall> BallIt(GetWorld()); BallIt; ++BallIt)
 	{
 		AChaosImpactBall* Ball = *BallIt;
@@ -2248,6 +2598,10 @@ AChaosImpactBall* AChaosImpactCPUController::SelectPickup(const AChaosImpactChar
 			continue;
 		}
 		const FVector BallLocation = Ball->GetActorLocation();
+		if (Area && FVector::Dist2D(BallLocation, AreaMiddle) > AreaRadius - 70.0f)
+		{
+			continue;
+		}
 		const float MyDistance = FVector::Dist2D(Location, BallLocation);
 		float Score = MyDistance + (Ball->IsPickupAvailable() ? 0.0f : 150.0f);
 		// (Not into burning ground or a black hole for it, at any strength.)
@@ -2269,6 +2623,11 @@ AChaosImpactBall* AChaosImpactCPUController::SelectPickup(const AChaosImpactChar
 			// The more hurt, the further it is worth going for (one hit from going down: across the field).
 			const float Missing = Self->GetMaxHealth() - Self->GetHealth();
 			Score -= 350.0f + Missing * 220.0f + (Self->GetHealth() <= 1.0f + KINDA_SMALL_NUMBER ? 600.0f : 0.0f);
+			if (UsesMasterTactics() && Missing > 0.5f)
+			{
+				// The new play, hurt: a hit back is worth more than any ball to throw (one life).
+				Score -= 700.0f + Missing * 250.0f;
+			}
 		}
 		for (TActorIterator<AChaosImpactCharacter> It(GetWorld()); It; ++It)
 		{
@@ -2294,7 +2653,9 @@ AChaosImpactBall* AChaosImpactCPUController::SelectPickup(const AChaosImpactChar
 			}
 			if (It->GetCarriedBallCount() > 0 && TheirDistance < 900.0f)
 			{
-				Score += (900.0f - TheirDistance) / 900.0f * 600.0f;
+				// (The new play: armed itself, a ball someone armed stands near is still a ball; with nothing in hand it
+				// minds them less than it did: it must have one, and their throw can be got out of.)
+				Score += (900.0f - TheirDistance) / 900.0f * (!UsesMasterTactics() ? 600.0f : CountThrowableBalls(Self) > 0 ? 0.0f : 260.0f);
 			}
 		}
 		if (Score < BestScore)
@@ -2374,10 +2735,17 @@ void AChaosImpactCPUController::UpdatePositioning(
 	// Always hold a ball; take a second one when it is close and nobody is pressing.
 	const bool bGoForPickup = Pickup && (CountThrowableBalls(Self) == 0
 		// (A heal ball is only chosen when it is wanted: fetched.)
-		|| Pickup->GetBallType() == EChaosImpactBallType::Heal
+		|| (Pickup->GetBallType() == EChaosImpactBallType::Heal && (!UsesMasterTactics() || PickupDistance < 900.0f
+			|| Self->GetHealth() < Self->GetMaxHealth() - KINDA_SMALL_NUMBER))
 		|| (PickupDistance < 420.0f && (!Target || TargetDistance > 700.0f) && !Self->IsChargingThrow())
 		// Hunting: a second ball near at hand is fetched first (the first throw takes their dash, the second lands).
-		|| (bPerfect && bHunting && Balls == 1 && PickupDistance < 900.0f && (!Target || TargetDistance > 800.0f)));
+		|| (bPerfect && bHunting && Balls == 1 && PickupDistance < 900.0f && (!Target || TargetDistance > 800.0f))
+		// The new play: the ball in hand is no use just now (see bMasterIdleBall): another is fetched.
+		|| (UsesMasterTactics() && bMasterIdleBall && !Self->IsChargingThrow())
+		// A second ball is what makes a throw pay (the first takes their dash, the second lands): fetched whenever it is
+		// near and they are not right on top of it.
+		|| (UsesMasterTactics() && Balls == 1 && PickupDistance < 750.0f && !bMasterSnowRush
+			&& (!Target || TargetDistance > 450.0f || Target->GetCarriedBallCount() == 0)));
 
 	if (bPerfect)
 	{
@@ -2385,7 +2753,24 @@ void AChaosImpactCPUController::UpdatePositioning(
 		const bool bSnowToGrow = Balls > 0 && Self->GetCarriedBallType(0) == EChaosImpactBallType::Snow && Self->GetSnowGrowth(0) < 0.95f;
 		bSnowMashing = bSnowToGrow && (!Target || TargetDistance > 650.0f || Target->GetCarriedBallCount() == 0)
 			&& CountArmedThreats(Self) <= 1 && GetHazardAt(Self, Location) < 1.0f;
-		if (bSnowMashing)
+		if (UsesMasterTactics())
+		{
+			// The new play rolls it up wherever it is (a ball coming is still got out of the way of), see UpdateMasterSnow.
+			bSnowMashing = bMasterSnowGrow && Balls > 0 && Self->GetCarriedBallType(0) == EChaosImpactBallType::Snow
+				&& GetHazardAt(Self, Location) < 1.0f && !MasterSnowHeading.IsNearlyZero();
+			SnowMashAxis = MasterSnowHeading;
+			if (bMasterSnowRush && Target && Balls > 0 && Self->GetCarriedBallType(0) == EChaosImpactBallType::Snow)
+			{
+				// Rolling it at them: straight for where they will be, nothing else.
+				FVector Rush = RouteToward(Self, PredictTargetAt(Target, FMath::Clamp(TargetDistance / 900.0f, 0.05f, 0.5f)), Now);
+				Rush = ChooseSafeDirection(Self, Rush.IsNearlyZero() ? MasterSnowHeading : Rush);
+				DesiredMoveDirection = Rush;
+				DesiredMoveScale = 1.0f;
+				TryTraverseObstacle(Self, DesiredMoveDirection, Now);
+				return;
+			}
+		}
+		else if (bSnowMashing)
 		{
 			// Across the line to the target, so the waggle never walks it nearer or further.
 			const FVector Toward = Target ? (Target->GetActorLocation() - Location).GetSafeNormal2D() : Self->GetActorForwardVector();
@@ -2396,8 +2781,10 @@ void AChaosImpactCPUController::UpdatePositioning(
 			}
 		}
 	}
+	bPickupGoal = bGoForPickup;
 	if (bGoForPickup)
 	{
+		PickupGoal = Pickup->GetActorLocation();
 		const float LeadSeconds = FMath::Clamp(PickupDistance / 1800.0f, 0.05f, 0.28f);
 		const FVector PredictedPickup = Pickup->GetActorLocation() + Pickup->GetBallVelocity() * LeadSeconds;
 		Desired = bPerfect ? RouteToward(Self, PredictedPickup, Now) : (PredictedPickup - Location).GetSafeNormal2D();
@@ -2437,6 +2824,40 @@ void AChaosImpactCPUController::UpdatePositioning(
 			Ideal = Balls == 0 ? (bTargetArmed ? 1300.0f : 900.0f)
 				: Self->GetCarriedBallType(0) == EChaosImpactBallType::Nova ? 1900.0f
 				: Threatening >= 3 ? 950.0f : Threatening >= 2 ? 700.0f : 360.0f;
+			if (UsesMasterTactics() && Balls > 0 && Threatening < 2 && Self->GetCarriedBallType(0) != EChaosImpactBallType::Nova)
+			{
+				// The new play, armed: inside a tackle's reach only when its own tackle is ready to take their ball first
+				// (or they have none to lose and a tackle of theirs would only leave them stumbling); else just outside it.
+				const UChaosImpactTackleComponent* Mine = Self->GetTackle();
+				const bool bCanTackle = Mine && Mine->CanStart() && Now >= NextTackleAt && Self->GetStamina() >= Mine->StaminaCost + 1.65f;
+				// (Walking in for a tackle is a duel's play: with several about it only stands nearer everyone's throws.)
+				Ideal = bDuelBoss ? (bTargetArmed ? (bCanTackle ? 250.0f : 400.0f) : 330.0f) : 360.0f;
+			}
+			if (UsesMasterTactics() && UsesHealBalls())
+			{
+				// バトルロイヤル (one life): with a heal ball to set down, room first; two hits from going down, from where
+				// a throw can still be walked out of.
+				// (Several still standing: who is hit least is who is left at the end. Out of reach of anyone armed, unless
+				// they cannot answer right now: no dash, cannot move, or one hit from going down.)
+				if (bMasterCareful && Balls > 0 && bTargetArmed && Target->GetDashReadyInSeconds() < 0.3f && GetHelplessSeconds(Target) < 0.15f
+					&& Target->GetHealth() > 1.0f + KINDA_SMALL_NUMBER)
+				{
+					Ideal = FMath::Max(Ideal, 850.0f);
+				}
+				if (bMasterWantsSpace)
+				{
+					Ideal = 1500.0f;
+				}
+				else if (Self->GetHealth() <= 2.0f && bTargetArmed)
+				{
+					Ideal = FMath::Max(Ideal, 750.0f);
+				}
+			}
+			if (UsesMasterTactics() && bTargetArmed && (Self->GetDashReadyInSeconds() > 0.15f || Self->GetStamina() < 1.0f))
+			{
+				// No dash to get out of the way with just now: not beside someone with a ball in hand.
+				Ideal = FMath::Max(Ideal, 750.0f);
+			}
 		}
 		float Radial = FMath::Clamp((TargetDistance - Ideal) / 320.0f, -1.0f, 1.0f);
 		const bool bHasSight = LineOfSightTo(Target);
@@ -2479,7 +2900,7 @@ void AChaosImpactCPUController::UpdatePositioning(
 			}
 		}
 		Desired = (TowardTarget * Radial + Strafe * (bHasSight ? 0.9f : 1.2f)).GetSafeNormal2D();
-		if (bPerfect && UpdateHunting(Self, Target, Now))
+		if (bPerfect && !(UsesMasterTactics() && (bMasterWantsSpace || bMasterCareful)) && UpdateHunting(Self, Target, Now))
 		{
 			// Hunting: to where they would run, on the open side of them, so every way out leads to a wall. Close
 			// in at full speed (no strafing), and with a dash when far (one dash always kept back for dodging).
@@ -2568,6 +2989,27 @@ void AChaosImpactCPUController::UpdatePositioning(
 		Scale = 0.6f;
 	}
 
+	if (UsesMasterTactics() && IsTeamPlay() && !bGoForPickup && (!Target || TargetDistance > 1000.0f))
+	{
+		// チーム戦, the new play: nobody to fight within reach and the team elsewhere: back to the nearest teammate (a
+		// volley needs two within a throw of the same opponent; alone it is only outnumbered).
+		const AChaosImpactCharacter* Nearest = nullptr;
+		float NearestDistance = TNumericLimits<float>::Max();
+		for (TActorIterator<AChaosImpactCharacter> It(GetWorld()); It; ++It)
+		{
+			const float Distance = static_cast<float>(FVector::Dist2D(It->GetActorLocation(), Location));
+			if (*It != Self && !It->IsEliminated() && AChaosImpactGameState::AreTeammates(GetWorld(), *It, Self) && Distance < NearestDistance)
+			{
+				NearestDistance = Distance;
+				Nearest = *It;
+			}
+		}
+		if (Nearest && NearestDistance > 1300.0f)
+		{
+			Desired = RouteToward(Self, Nearest->GetActorLocation(), Now);
+			Scale = 1.0f;
+		}
+	}
 	// Step out of a crowd before anything else; two characters pushing into each other go nowhere.
 	const FVector Separation = GetSeparationDirection(Self);
 	if (!Separation.IsNearlyZero())
@@ -3052,6 +3494,10 @@ void AChaosImpactCPUController::SimulateTypedFlight(const FVector& Start, FVecto
 				Out.Path.Add(Hit.Location);
 				Out.bBursts = true;
 				Out.BurstRadius = GetBurstRadius(Type, Radius / 24.0f);
+				if (UsesMasterTactics())
+				{
+					Out.BurstRadius = GetMasterBurstRadius(Type, Out.BurstRadius);
+				}
 				return;
 			}
 			if (bArc && Hit.ImpactNormal.Z > 0.65f)
@@ -3118,6 +3564,16 @@ void AChaosImpactCPUController::CollectExactThreats(const AChaosImpactCharacter*
 		{
 			Threat.BurstRadius += LearnedBurstMargin;
 		}
+		if (UsesMasterTactics() && Ball->GetBallType() == EChaosImpactBallType::Drive)
+		{
+			// A drive ball being steered turns after whoever steps aside (the old play walked out of its line and was
+			// followed): no walking out of it, only a dash through it at the last moment.
+			const AChaosImpactCharacter* Driver = Cast<AChaosImpactCharacter>(Ball->GetThrowingPawn());
+			if (Driver && Driver->IsDriving() && Driver->GetDrivenBall() == Ball)
+			{
+				Threat.HitRadius += 120.0f;
+			}
+		}
 		float Closest = TNumericLimits<float>::Max();
 		for (const FVector& Point : Threat.Path)
 		{
@@ -3162,9 +3618,21 @@ void AChaosImpactCPUController::CollectExactThreats(const AChaosImpactCharacter*
 		}
 		const FVector Start = Ball->GetActorLocation();
 		FBallThreat Threat;
+		const bool bHookComing = UsesMasterTactics() && Type == EChaosImpactBallType::Hook;
+		if (bHookComing)
+		{
+			// (A hook, not a ball: straight out at its own speed, to the end of its chain.)
+			Speed = AChaosImpactHook::OutSpeed;
+			bArc = false;
+			Upward = 0.0f;
+		}
 		SimulateTypedFlight(Start, Direction.GetSafeNormal2D() * Speed + FVector(0.0f, 0.0f, bArc ? Upward : 0.0f), Type,
-			Ball->GetHitRadius(), bArc, Type == EChaosImpactBallType::Nova ? ChaosImpactBallTypes::NovaGravityScale : 1.0f,
-			1.6f + LearnedHorizonBonus, ThreatStepSeconds, Ball, Other, Self, Threat);
+			bHookComing ? AChaosImpactHook::CatchRadius : Ball->GetHitRadius(), bArc, Type == EChaosImpactBallType::Nova ? ChaosImpactBallTypes::NovaGravityScale : 1.0f,
+			bHookComing ? AChaosImpactHook::Length / AChaosImpactHook::OutSpeed : 1.6f + LearnedHorizonBonus, ThreatStepSeconds, Ball, Other, Self, Threat);
+		if (bHookComing)
+		{
+			Threat.HitHeight = Self->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 2.0f;
+		}
 		if (Threat.bBursts && Threat.BurstRadius > 0.0f)
 		{
 			Threat.BurstRadius += LearnedBurstMargin;
@@ -3188,6 +3656,10 @@ void AChaosImpactCPUController::CollectExactThreats(const AChaosImpactCharacter*
 		{
 			OutThreats.Add(MoveTemp(Threat));
 		}
+	}
+	if (UsesMasterTactics())
+	{
+		CollectHookThreats(Self, OutThreats);
 	}
 	// Someone flying on an anchor rams whoever is in the way, and a big snowball rolled at a run runs them over: where
 	// either is going is as dangerous as a ball's way.
@@ -3242,6 +3714,16 @@ FVector AChaosImpactCPUController::PredictTargetAt(const AChaosImpactCharacter* 
 	{
 		// A dash carries it to its end and no further.
 		Moving = FMath::Min(Seconds, Target->GetDashRemainingSeconds());
+	}
+	if (UsesMasterTactics() && !Target->IsDashing())
+	{
+		// (The new play.) Someone in a tackle goes only as far as the rush carries them, then stands stumbling or
+		// recovering; someone knocked flying by one comes down within a moment. Led by their speed now for the whole
+		// flight, a throw went well past where they stop.
+		if (const UChaosImpactTackleComponent* Rush = Target->GetTackle(); Rush && Rush->GetBusySeconds() > 0.0f)
+		{
+			Moving = FMath::Min(Seconds, Rush->GetRushSecondsLeft() > 0.0f ? Rush->GetRushSecondsLeft() + 0.04f : 0.22f);
+		}
 	}
 	FVector Motion = Velocity * Moving;
 	if (bPerfect && !Target->IsDashing())
@@ -3309,8 +3791,18 @@ AChaosImpactCPUController::FSureShot AChaosImpactCPUController::PlanSureShot(
 		bArc = false;
 		Upward = 0.0f;
 	}
+	const bool bMaster = UsesMasterTactics();
+	const bool bHookFlight = bMaster && (Type == EChaosImpactBallType::Hook || Type == EChaosImpactBallType::Anchor);
+	if (bHookFlight)
+	{
+		// The hook goes out straight at its own speed and no further than its chain; an anchor's thrower flies after
+		// it along the same line (taken together, about this fast from the throw to the ram).
+		Speed = Type == EChaosImpactBallType::Hook ? AChaosImpactHook::OutSpeed : 1400.0f;
+		bArc = false;
+		Upward = 0.0f;
+	}
 	const float Delay = Self->GetThrowReleaseDelay();
-	const float Radius = 24.0f * Scale;
+	const float Radius = bHookFlight ? (Type == EChaosImpactBallType::Hook ? AChaosImpactHook::CatchRadius : 60.0f) : 24.0f * Scale;
 	const FVector SelfLocation = Self->GetActorLocation();
 	const float SelfFeet = SelfLocation.Z - Self->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 	const auto OriginFor = [&](const FVector& Aim)
@@ -3337,7 +3829,9 @@ AChaosImpactCPUController::FSureShot AChaosImpactCPUController::PlanSureShot(
 	const UCapsuleComponent* TargetCapsule = Target->GetCapsuleComponent();
 	const float TargetRadius = TargetCapsule->GetScaledCapsuleRadius();
 	const float TargetHalfHeight = TargetCapsule->GetScaledCapsuleHalfHeight();
-	const float Horizon = FMath::Min(Flight + 0.5f, 1.8f);
+	const float Horizon = bHookFlight ? FMath::Min(Flight + 0.3f, (AChaosImpactHook::Length - 60.0f) / Speed) : FMath::Min(Flight + 0.5f, 1.8f);
+	// (The new play: for this long they can neither walk nor dash: stunned, rushing, stumbling after a tackle that met nobody.)
+	const float Helpless = bMaster ? GetHelplessSeconds(Target) : 0.0f;
 	// Can the target still get away? Walking at its speed after a reaction, or with a dash that is ready in time.
 	const bool bRooted = Target->IsIceFrozen() || Target->IsChargingNova();
 	const float TargetWalk = bRooted ? 0.0f : Target->GetCharacterMovement()->MaxWalkSpeed
@@ -3436,9 +3930,9 @@ AChaosImpactCPUController::FSureShot AChaosImpactCPUController::PlanSureShot(
 			}
 		}
 		const float Arrival = Delay + HitSeconds;
-		const bool bWalkProof = TargetWalk * FMath::Max(0.0f, Arrival - Reaction) < Need;
+		const bool bWalkProof = TargetWalk * FMath::Max(0.0f, Arrival - FMath::Max(Reaction, Helpless)) < Need;
 		// A dash is untouchable while it lasts: one started before the hit gets through it.
-		const bool bDashProof = FMath::Max(DashReady, Reaction * 0.8f) > Arrival - 0.02f;
+		const bool bDashProof = FMath::Max3(DashReady, Reaction * 0.8f, Helpless) > Arrival - 0.02f;
 		const bool bSure = bWalkProof && bDashProof;
 		const float Score = (bSure ? 100.0f : 0.0f) + (bWalkProof ? 10.0f : 0.0f) - Arrival - FMath::Abs(Angle) * 0.002f;
 		if (Score > BestScore)
@@ -3491,6 +3985,10 @@ void AChaosImpactCPUController::UpdateOffensePerfect(AChaosImpactCharacter* Self
 		UpdateNovaPerfect(Self, Target, Now);
 		return;
 	}
+	if (UsesMasterTactics() && UpdateMasterOffense(Self, Target, Now))
+	{
+		return;
+	}
 	if (!Self->IsChargingThrow())
 	{
 		// Always holding a throw ready.
@@ -3509,6 +4007,7 @@ void AChaosImpactCPUController::UpdateOffensePerfect(AChaosImpactCharacter* Self
 		Self->SetAIAimDirection(Ahead.GetSafeNormal2D());
 		if (Ahead.Size2D() < 1300.0f && LineOfSightTo(Target))
 		{
+			LastThrownType = static_cast<uint8>(Held);
 			Self->EndThrowInput();
 			NextThrowAt = Now + 0.05f;
 		}
@@ -3533,7 +4032,7 @@ void AChaosImpactCPUController::UpdateOffensePerfect(AChaosImpactCharacter* Self
 		CachedShotTarget = Target;
 	}
 	const FSureShot Shot = CachedShot;
-	if (Held == EChaosImpactBallType::Snow && Self->GetSnowGrowth(0) < 0.85f && HeldSeconds < 5.0f
+	if (Held == EChaosImpactBallType::Snow && !UsesMasterTactics() && Self->GetSnowGrowth(0) < 0.85f && HeldSeconds < 5.0f
 		&& !(Shot.bSure && Self->GetSnowGrowth(0) >= 0.45f) && CountArmedThreats(Self) < 2)
 	{
 		// Still rolling the snowball up (see bSnowMashing): a big one bursts over a whole stretch of floor.
@@ -3585,9 +4084,63 @@ void AChaosImpactCPUController::UpdateOffensePerfect(AChaosImpactCharacter* Self
 		// a ball. With two in hand, now and then one anyway to keep them turning.
 		bRelease = bCornered || Shot.bWalkProof || (Balls >= 2 && HeldSeconds > 1.6f);
 	}
+	const AChaosImpactGameState* RulesNow = GetWorld()->GetGameState<AChaosImpactGameState>();
+	// (ゾンビドッジ and 爆弾ドッジ are not about landing hits: the bomb must go, a zombie's ball must be thrown. As before there.)
+	const bool bTagRules = RulesNow && (RulesNow->IsZombieDodge() || RulesNow->IsBombDodge());
+	if (UsesMasterTactics() && bTagRules && RulesNow->IsBombDodge())
+	{
+		if (const AChaosImpactPartyBomb* HeldBomb = ChaosImpactPartyTag::FindBombOf(Self))
+		{
+			// Holding the bomb: any throw that reaches someone is rid of it, from further off as its fuse burns down.
+			const float BombRange = HeldBomb->GetFuseLeft() < 6.0f ? 2600.0f : 1600.0f;
+			bRelease |= HeldSeconds > 0.3f && FVector::Dist2D(Self->GetActorLocation(), Target->GetActorLocation()) < BombRange;
+		}
+	}
+	// (What the play before would have done with this ball: in a brawl it stands, see below.)
+	const bool bOldRelease = bRelease;
+	if (UsesMasterTactics() && !bTagRules)
+	{
+		// The new play: only what costs them a dash at least (a ball they can walk out of only hands it to them), and
+		// that only when it pays: a second ball to follow, their stamina nearly gone, several about to throw at it, or
+		// held a good while. Certain (their dash down, or they cannot move at all): at once.
+		bRelease = Shot.bSure || (Shot.bWalkProof && (Balls >= 2 || Target->GetStamina() < 2.5f || HeldSeconds > 2.5f || CountArmedThreats(Self) >= 2))
+			|| HeldSeconds > 8.0f;
+		if (!bDuelBoss && Shot.bWalkProof && !bRelease)
+		{
+			// Several about (複数人戦 / チーム戦): the second of a volley. Something else is on its way to them, or they
+			// are mid-dash from it: a throw landing just after meets them with a dash already spent (a teammate's, or
+			// anyone's: third in, it lands). And a ball is not held as long: someone else will have taken their dash.
+			const float UnderFire = GetUnderFireSeconds(Self, Target);
+			bRelease = (UnderFire >= 0.0f && Shot.ArrivalSeconds > UnderFire - 0.05f && Shot.ArrivalSeconds < UnderFire + 0.9f)
+				|| Target->IsDashing() || HeldSeconds > 1.2f;
+		}
+		if (!bDuelBoss && !bMasterCareful)
+		{
+			// Several about, hits counted (複数人戦 / チーム戦): measured 2026-12-02, the old play threw twice as often
+			// and outscored the sparing one: in a brawl a ball that could be walked out of still lands (they are
+			// watching someone else), balls lie everywhere, and a point is a point. So nothing the old play would have
+			// thrown is held back; the new play's own moments come on top.
+			bRelease |= bOldRelease;
+		}
+		if (Held == EChaosImpactBallType::Snow)
+		{
+			bRelease = Shot.bSure || Shot.bWalkProof;
+		}
+		// Someone steering a drive ball stands rooted: at once (they let it go to dash out, or are hit).
+		if (Target->IsDriving() && Shot.bWalkProof)
+		{
+			bRelease = true;
+		}
+		// (Not changing places with someone standing in something burning.)
+		if (Held == EChaosImpactBallType::Swap && GetHazardAt(Self, Target->GetActorLocation()) >= 1.0f)
+		{
+			bRelease = false;
+		}
+	}
 	if (bRelease)
 	{
 		NoteThrowAt(Target, Shot.Direction, Now);
+		LastThrownType = static_cast<uint8>(Held);
 		UE_LOG(LogTemp, Log, TEXT("PERFECTCPU %s throws %s (sure=%d walkproof=%d arrival=%.2f dashready=%.2f dist=%.0f)"), *GetName(),
 			ChaosImpactBallTypes::GetInternalName(Held), Shot.bSure, Shot.bWalkProof, Shot.ArrivalSeconds,
 			Target->GetDashReadyInSeconds(), FVector::Dist2D(Self->GetActorLocation(), Target->GetActorLocation()));
@@ -3956,7 +4509,20 @@ float AChaosImpactCPUController::GetHazardAt(const AChaosImpactCharacter* Self, 
 	{
 		Danger += FVector2D::Distance(Flat, FVector2D(Landing.X, Landing.Y)) < Landing.Z + Body + 150.0f ? 5.0f : 0.0f;
 	}
+	// Outside a closing area (バトルロイヤル's, a sudden death's).
+	if (const AChaosImpactSuddenDeathZone* Area = HazardSnapshot.Area.Get())
+	{
+		Danger += FVector::Dist2D(Point, Area->GetCenterFor(HazardSnapshot.AreaRadius)) > HazardSnapshot.AreaRadius - 40.0f ? 5.0f : 0.0f;
+	}
 	// Off the stage's edge (each square looked at once: the floor does not move).
+	// The stage's own gimmick (a train coming down the 1v1 subway's track).
+	if (const AChaosImpactGameMode* StageMode = World->GetAuthGameMode<AChaosImpactGameMode>())
+	{
+		if (const AChaosImpactStageBase* Stage = StageMode->GetVersusStage())
+		{
+			Danger += Stage->GetGimmickDanger(Point);
+		}
+	}
 	const FIntVector Cell(FMath::FloorToInt(Point.X / 50.0), FMath::FloorToInt(Point.Y / 50.0), FMath::FloorToInt(Point.Z / 120.0));
 	TMap<FIntVector, bool>& FloorCells = GetCPUFloorCells(World);
 	bool* bKnown = FloorCells.Find(Cell);
@@ -3982,6 +4548,8 @@ void AChaosImpactCPUController::RefreshHazardSnapshot(const AChaosImpactCharacte
 	HazardSnapshot.Zones.Reset();
 	HazardSnapshot.Tornadoes.Reset();
 	HazardSnapshot.NovaLandings.Reset();
+	HazardSnapshot.Area = Self ? FindArea(Self->GetActorLocation()) : nullptr;
+	HazardSnapshot.AreaRadius = HazardSnapshot.Area.IsValid() ? HazardSnapshot.Area->GetRadius() : 0.0f;
 	if (!World || !Self)
 	{
 		return;
@@ -4286,6 +4854,12 @@ void AChaosImpactCPUController::UpdateLearning(const AChaosImpactCharacter* Self
 			*GetName(), Ball ? ChaosImpactBallTypes::GetInternalName(Ball->GetBallType())
 				: Zone ? ChaosImpactBallTypes::GetInternalName(Zone->GetZoneType()) : TEXT("something"),
 			Zone ? TEXT("blast") : TEXT("ball"), LearnedDodgeMargin, LearnedDashLead, LearnedBurstMargin);
+		// (What it was doing when it was hit: for reading a match's log.)
+		UE_LOG(LogTemp, Log, TEXT("CPUHITSTATE %s %s: hp %.0f stamina %.1f dash %.2f busy %.2f balls %d charging %d onheal %d placingheal %d snowgrow %d snowrush %d threats %d evading %d"),
+			*GetName(), bLegacyTactics ? TEXT("old") : TEXT("new"), Health, Self->GetStamina(), Self->GetDashReadyInSeconds(), GetHelplessSeconds(Self),
+			Self->GetCarriedBallCount(), Self->IsChargingThrow() ? 1 : 0,
+			OwnHealSpot.IsValid() && FVector::Dist2D(OwnHealSpot->GetActorLocation(), Self->GetActorLocation()) < 160.0f ? 1 : 0, bPlacingHeal ? 1 : 0,
+			bMasterSnowGrow ? 1 : 0, bMasterSnowRush ? 1 : 0, CountArmedThreats(Self), Now < EvadeUntil ? 1 : 0);
 	}
 	LastSelfHealth = Self->IsEliminated() ? -1.0f : Health;
 }

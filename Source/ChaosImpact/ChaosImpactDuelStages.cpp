@@ -17,6 +17,13 @@ namespace
 		return Found.Succeeded() ? Found.Object : nullptr;
 	}
 
+	/** One of the stage kit's looks (/Game/ChaosImpact/Versus/Kit). */
+	UMaterialInterface* DuelFindKit(const TCHAR* Name)
+	{
+		ConstructorHelpers::FObjectFinder<UMaterialInterface> Found(*FString::Printf(TEXT("/Game/ChaosImpact/Versus/Kit/%s.%s"), Name, Name));
+		return Found.Succeeded() ? Found.Object : nullptr;
+	}
+
 	UStaticMesh* DuelFindMesh(const TCHAR* Path)
 	{
 		ConstructorHelpers::FObjectFinder<UStaticMesh> Found(Path);
@@ -45,15 +52,18 @@ namespace
 AChaosImpactDuelTempleStage::AChaosImpactDuelTempleStage()
 	: Super(EBuild::Empty)
 {
-	// The solo temple's stone, runes and clouds (as VS ステージ3).
-	UMaterialInterface* Floor = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Floor_Ruins.MI_Floor_Ruins"));
-	UMaterialInterface* Bridge = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Floor_Bridge.MI_Floor_Bridge"));
-	UMaterialInterface* Pale = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Stone_Pale.MI_Stone_Pale"));
-	UMaterialInterface* Sand = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Stone_Sand.MI_Stone_Sand"));
-	UMaterialInterface* Dark = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Stone_Dark.MI_Stone_Dark"));
+	// The solo temple's runes and clouds (as VS ステージ3); its stone (2026-12-02, "グラフィック上げてほしい") the stage
+	// kit's: sandstone paving and masonry with their own relief, moss where the paving meets the edge.
+	UMaterialInterface* Floor = DuelFindKit(TEXT("MI_CI_PavingSand"));
+	UMaterialInterface* FloorEdge = DuelFindKit(TEXT("MI_CI_PavingSandMoss"));
+	UMaterialInterface* Bridge = DuelFindKit(TEXT("MI_CI_PavingPale"));
+	UMaterialInterface* Pale = DuelFindKit(TEXT("MI_CI_RockworkSandPale"));
+	UMaterialInterface* Sand = DuelFindKit(TEXT("MI_CI_RockworkSand"));
+	UMaterialInterface* Dark = DuelFindKit(TEXT("MI_CI_RockworkSandDark"));
+	UMaterialInterface* Lawn = DuelFindKit(TEXT("MI_CI_Lawn"));
 	UMaterialInterface* RuneTeal = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Rune_Teal.MI_Rune_Teal"));
 	UMaterialInterface* RuneGold = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Rune_Gold.MI_Rune_Gold"));
-	UMaterialInterface* Moss = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Moss.MI_Moss"));
+	UMaterialInterface* Moss = DuelFindKit(TEXT("MI_CI_Moss"));
 	UMaterialInterface* FieldSoft = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/MI_Field_TealSoft.MI_Field_TealSoft"));
 	UMaterialInterface* Cloud = DuelFindMaterial(TEXT("/Game/ChaosImpact/solo/Stage2/Materials/M_CI_CloudSea.M_CI_CloudSea"));
 
@@ -73,7 +83,8 @@ AChaosImpactDuelTempleStage::AChaosImpactDuelTempleStage()
 	{
 		for (int32 Col = 0; Col < Slabs; ++Col)
 		{
-			AddCube(FString::Printf(TEXT("Deck%d_%d"), Row, Col), Floor,
+			const bool bEdge = Row == 0 || Col == 0 || Row == Slabs - 1 || Col == Slabs - 1;
+			AddCube(FString::Printf(TEXT("Deck%d_%d"), Row, Col), bEdge ? FloorEdge : Floor,
 				FVector(-DuelHalf + (Col + 0.5f) * Slab, -DuelHalf + (Row + 0.5f) * Slab, -Thick * 0.5f - ((Row + Col) % 2) * 0.2f), FVector(Slab, Slab, Thick));
 		}
 	}
@@ -105,7 +116,8 @@ AChaosImpactDuelTempleStage::AChaosImpactDuelTempleStage()
 	const auto Column = [this, Sand, Pale, RuneTeal, RuneGold](const FString& Name, const FVector& At, const float Height, const bool bBroken)
 	{
 		AddCube(Name + TEXT("Plinth"), Sand, At + FVector(0.0f, 0.0f, 20.0f), FVector(170.0f, 170.0f, 40.0f), 0.0f, true, true);
-		AddDisc(Name + TEXT("Shaft"), Pale, At + FVector(0.0f, 0.0f, 40.0f), 110.0f, Height);
+		// (Unseen: it stops players and balls; the turned shaft drawn in its place is made when play begins.)
+		AddDisc(Name + TEXT("Shaft"), Pale, At + FVector(0.0f, 0.0f, 40.0f), 110.0f, Height)->SetVisibility(false);
 		AddBand(Name + TEXT("Rune"), RuneTeal, At + FVector(0.0f, 0.0f, 110.0f), 57.0f, 10.0f);
 		if (!bBroken)
 		{
@@ -134,7 +146,7 @@ AChaosImpactDuelTempleStage::AChaosImpactDuelTempleStage()
 			// A column fallen toward the corner, its capital broken off beside it (cover you can jump). (Pitched over and turned,
 			// the cylinder runs from its base toward the corner: its middle at X 1450, Y 1450.)
 			AddPiece(nullptr, TEXT("Fallen") + Name, CylinderMesh.Get(), Pale, FVector(X * 1450.0f, Y * 1450.0f, 52.0f) - FVector(X, Y, 0.0f).GetSafeNormal() * 170.0f,
-				FVector(1.04f, 1.04f, 3.4f), FRotator(90.0f, DuelYawOf(FVector(X, Y, 0.0f)) + 180.0f, 0.0f), true);
+				FVector(1.04f, 1.04f, 3.4f), FRotator(90.0f, DuelYawOf(FVector(X, Y, 0.0f)) + 180.0f, 0.0f), true)->SetVisibility(false);
 			AddBand(TEXT("FallenRune") + Name, RuneTeal, FVector(X * 1450.0f, Y * 1450.0f, 52.0f), 54.0f, 10.0f)
 				->SetRelativeRotation(FRotator(90.0f, DuelYawOf(FVector(X, Y, 0.0f)), 0.0f));
 			AddCube(TEXT("FallenCap") + Name, Sand, FVector(X * 1620.0f, Y * 1250.0f, 18.0f), FVector(150.0f, 150.0f, 36.0f), 35.0f * X * Y, true, true);
@@ -152,7 +164,9 @@ AChaosImpactDuelTempleStage::AChaosImpactDuelTempleStage()
 	{
 		const FVector From = Corners[Index];
 		const FVector To = Corners[(Index + 1) % 4];
-		AddCharacterFence(FString::Printf(TEXT("EdgeFence%d"), Index), From, To);
+		// (2026-12-01, the user: balls flew off the edge into the clouds. Players and balls both stopped now, as the other
+		// 1v1 stages' edges do.)
+		AddInvisibleWall(FString::Printf(TEXT("EdgeWall%d"), Index), From, To, 400.0f);
 		const FVector Span = To - From;
 		AddCube(FString::Printf(TEXT("Balustrade%d"), Index), Sand, (From + To) * 0.5f + FVector(0.0f, 0.0f, 22.0f),
 			FVector(Span.Size2D() + 60.0f, 36.0f, 44.0f), DuelYawOf(Span), false, true);
@@ -195,8 +209,8 @@ AChaosImpactDuelTempleStage::AChaosImpactDuelTempleStage()
 	// (The ring stands across the view, in its X-Z plane: it turns about its own Y.)
 	RingTurn->RotationRate = FRotator(4.0f, 0.0f, 0.0f);
 	RingTurn->bRotationInLocalSpace = true;
-	AddDisc(TEXT("RingIsland"), Floor, FVector(0.0f, 3600.0f, -400.0f), 1300.0f, 60.0f, false);
-	AddPiece(nullptr, TEXT("RingIslandRock"), ConeMesh.Get(), Sand, FVector(0.0f, 3600.0f, -1100.0f), FVector(13.0f, 13.0f, 14.0f),
+	AddDisc(TEXT("RingIsland"), FloorEdge, FVector(0.0f, 3600.0f, -400.0f), 1300.0f, 60.0f, false);
+	AddPiece(nullptr, TEXT("RingIslandRock"), ConeMesh.Get(), Dark, FVector(0.0f, 3600.0f, -1100.0f), FVector(13.0f, 13.0f, 14.0f),
 		FRotator(180.0f, 0.0f, 0.0f), false);
 	// Islets, mirrored (end for end) so both players see the same around them.
 	const FVector Islets[] = {{2700.0f, 2300.0f, -500.0f}, {3000.0f, -1800.0f, -800.0f}, {2400.0f, -3200.0f, -300.0f}, {3300.0f, 600.0f, -1200.0f}};
@@ -208,8 +222,8 @@ AChaosImpactDuelTempleStage::AChaosImpactDuelTempleStage()
 			const FVector At(Place.X * X, Place.Y, Place.Z);
 			const float Size = 4.0f + (Islet % 3) * 2.0f;
 			const FString Name = FString::Printf(TEXT("Islet%d"), Islet++);
-			AddDisc(Name + TEXT("Top"), Islet % 2 ? Moss : Floor, At, Size * 100.0f, 50.0f, false);
-			AddPiece(nullptr, Name + TEXT("Rock"), ConeMesh.Get(), Sand, At + FVector(0.0f, 0.0f, -Size * 60.0f), FVector(Size, Size, Size * 1.2f),
+			AddDisc(Name + TEXT("Top"), Islet % 2 ? Lawn : FloorEdge, At, Size * 100.0f, 50.0f, false);
+			AddPiece(nullptr, Name + TEXT("Rock"), ConeMesh.Get(), Dark, At + FVector(0.0f, 0.0f, -Size * 60.0f), FVector(Size, Size, Size * 1.2f),
 				FRotator(180.0f, 0.0f, 0.0f), false);
 		}
 	}
@@ -218,6 +232,7 @@ AChaosImpactDuelTempleStage::AChaosImpactDuelTempleStage()
 	SideLights.Add(DuelAddLight(this, SceneRoot, TEXT("LightAltar"), FVector(0.0f, 0.0f, 700.0f), FLinearColor(1.0f, 0.8f, 0.55f), 2600.0f, 2400.0f));
 	SideLights.Add(DuelAddLight(this, SceneRoot, TEXT("LightRed"), FVector(-1400.0f, 0.0f, 700.0f), FLinearColor(1.0f, 0.85f, 0.7f), 2000.0f, 2400.0f));
 	SideLights.Add(DuelAddLight(this, SceneRoot, TEXT("LightBlue"), FVector(1400.0f, 0.0f, 700.0f), FLinearColor(1.0f, 0.85f, 0.7f), 2000.0f, 2400.0f));
+	BuildDetailPass();
 	AddSkyDome(4300.0f);
 }
 
@@ -225,8 +240,8 @@ AChaosImpactDuelStage::FDuelLook AChaosImpactDuelTempleStage::GetArenaLook() con
 {
 	FDuelLook Look;
 	Look.SunColor = FLinearColor(1.0f, 0.86f, 0.74f);
-	Look.SunScale = 1.0f;
-	Look.SkyLightScale = 1.1f;
+	Look.SunScale = 0.94f;
+	Look.SkyLightScale = 1.7f;
 	Look.FogColor = FLinearColor(0.55f, 0.45f, 0.48f, 1.0f);
 	Look.FogStart = 9000.0f;
 	return Look;
@@ -252,12 +267,18 @@ AChaosImpactDuelStage::FDuelSky AChaosImpactDuelTempleStage::GetSky() const
 AChaosImpactDuelCourtStage::AChaosImpactDuelCourtStage()
 	: Super(EBuild::Empty)
 {
-	UMaterialInterface* Concrete = DuelFindMaterial(TEXT("/Game/ChaosImpact/Versus/Splash/M_CI_Concrete.M_CI_Concrete"));
+	// (2026-12-02, "グラフィック上げてほしい": the kit's drawn grounds in place of the flat paints: cast concrete with its
+	// grain, pavement in slabs, asphalt, the court's own acrylic with its wear.)
+	UMaterialInterface* Concrete = DuelFindKit(TEXT("MI_CI_ConcreteSmooth"));
+	UMaterialInterface* Pavement = DuelFindKit(TEXT("MI_CI_Concrete"));
+	UMaterialInterface* Asphalt = DuelFindKit(TEXT("MI_CI_Asphalt"));
+	UMaterialInterface* CourtPaint = DuelFindKit(TEXT("MI_CI_CourtPaint"));
+	UMaterialInterface* IronLook = DuelFindKit(TEXT("MI_CI_Iron"));
 	UMaterialInterface* Planks = DuelFindMaterial(TEXT("/Game/ChaosImpact/Versus/Splash/M_CI_Planks.M_CI_Planks"));
-	UStaticMesh* Fountain = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Props/SM_Fountain_03.SM_Fountain_03"));
+	UStaticMesh* Graffiti = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Props/SM_Graffiti_03.SM_Graffiti_03"));
+	UStaticMesh* Dumpster = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Props/SM_Trash_Can_05.SM_Trash_Can_05"));
 	UStaticMesh* Lamp = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Props/SM_Spotlight_01.SM_Spotlight_01"));
 	UStaticMesh* Palm = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Vegetation/SM_Palm_03.SM_Palm_03"));
-	UStaticMesh* Bush = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Vegetation/SM_Bush_06.SM_Bush_06"));
 	UStaticMesh* Terrace = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Buildings/SM_Eco_Building_Terrace.SM_Eco_Building_Terrace"));
 	UStaticMesh* Slope = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Buildings/SM_Eco_Building_Slope.SM_Eco_Building_Slope"));
 	UStaticMesh* Grid = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Buildings/SM_Eco_Building_Grid.SM_Eco_Building_Grid"));
@@ -265,20 +286,21 @@ AChaosImpactDuelCourtStage::AChaosImpactDuelCourtStage()
 
 	SpawnPointOffsets = {FVector(-1500.0f, 0.0f, 0.0f), FVector(1500.0f, 0.0f, 0.0f),
 		FVector(-1500.0f, 850.0f, 0.0f), FVector(1500.0f, -850.0f, 0.0f), FVector(-1500.0f, -850.0f, 0.0f), FVector(1500.0f, 850.0f, 0.0f)};
-	// Before each start, and inside the diamond either side of the fountain.
-	BallPointOffsets = {FVector(-1300.0f, 0.0f, 0.0f), FVector(1300.0f, 0.0f, 0.0f), FVector(0.0f, 600.0f, 0.0f), FVector(0.0f, -600.0f, 0.0f)};
+	// Before each start, on the funbox, between the graffiti walls, and before the bleachers.
+	BallPointOffsets = {FVector(-1300.0f, 0.0f, 0.0f), FVector(1300.0f, 0.0f, 0.0f), FVector(0.0f, 0.0f, FunboxHeight), FVector(0.0f, GraffitiY, 0.0f),
+		FVector(0.0f, BleacherFront + 120.0f, 0.0f)};
 
 	const FLinearColor Court(0.05f, 0.16f, 0.15f);
 	const FLinearColor Apron(0.2f, 0.07f, 0.05f);
 	const FLinearColor Line(0.85f, 0.82f, 0.74f);
 	const FLinearColor Warm(0.5f, 0.38f, 0.3f);
 	// ---- The ground: the court in its colours, the street round it.
-	Tint(AddCube(TEXT("Court"), PaintMaterial, FVector(0.0f, 0.0f, -10.0f), FVector(DuelHalf * 2.0f, DuelHalf * 2.0f, 20.0f)), Court);
-	Tint(AddCube(TEXT("CourtKeyR"), PaintMaterial, FVector(-DuelHalf + 330.0f, 0.0f, 0.4f), FVector(660.0f, 1100.0f, 1.0f), 0.0f, false), Apron);
-	Tint(AddCube(TEXT("CourtKeyB"), PaintMaterial, FVector(DuelHalf - 330.0f, 0.0f, 0.4f), FVector(660.0f, 1100.0f, 1.0f), 0.0f, false), Apron);
-	Tint(AddCube(TEXT("Street"), Concrete, FVector(0.0f, 0.0f, -32.0f), FVector(DuelHalf * 2.0f + 1600.0f, DuelHalf * 2.0f + 1600.0f, 20.0f), 0.0f, false),
-		FLinearColor(0.32f, 0.3f, 0.3f));
-	Tint(AddCube(TEXT("Road"), Concrete, FVector(0.0f, 0.0f, -48.0f), FVector(8000.0f, 8000.0f, 20.0f), 0.0f, false), FLinearColor(0.07f, 0.07f, 0.08f));
+	Tint(AddCube(TEXT("Court"), CourtPaint, FVector(0.0f, 0.0f, -10.0f), FVector(DuelHalf * 2.0f, DuelHalf * 2.0f, 20.0f)), Court);
+	Tint(AddCube(TEXT("CourtKeyR"), CourtPaint, FVector(-DuelHalf + 330.0f, 0.0f, 0.4f), FVector(660.0f, 1100.0f, 1.0f), 0.0f, false), Apron);
+	Tint(AddCube(TEXT("CourtKeyB"), CourtPaint, FVector(DuelHalf - 330.0f, 0.0f, 0.4f), FVector(660.0f, 1100.0f, 1.0f), 0.0f, false), Apron);
+	Tint(AddCube(TEXT("Street"), Pavement, FVector(0.0f, 0.0f, -32.0f), FVector(DuelHalf * 2.0f + 1600.0f, DuelHalf * 2.0f + 1600.0f, 20.0f), 0.0f, false),
+		FLinearColor(0.36f, 0.34f, 0.33f));
+	AddCube(TEXT("Road"), Asphalt, FVector(0.0f, 0.0f, -48.0f), FVector(8000.0f, 8000.0f, 20.0f), 0.0f, false);
 	// The lines: round the court, across the middle, the centre circle, each end's key.
 	int32 Lines = 0;
 	const auto Paint = [this, &Lines, &Line](const FVector& Middle, const FVector& Size)
@@ -299,60 +321,96 @@ AChaosImpactDuelCourtStage::AChaosImpactDuelCourtStage()
 		Paint(FVector(X * (DuelHalf - 360.0f), -550.0f, 0.0f), FVector(600.0f, 18.0f, 1.0f));
 	}
 
-	// ---- The diamond of low walls round the fountain, open at its four points.
-	int32 Walls = 0;
-	const FVector Points[] = {{DiamondReach, 0.0f, 0.0f}, {0.0f, DiamondReach, 0.0f}, {-DiamondReach, 0.0f, 0.0f}, {0.0f, -DiamondReach, 0.0f}};
-	for (int32 Index = 0; Index < 4; ++Index)
+	// ---- (2026-12-01, the user: "地形つまらない") The court turned into the town's skate spot. Mirrored end for end as
+	// before, but no longer one flat ring: high ground in the middle, a different lane down each side.
+	//  - The middle: a funbox across the middle line (jumpable from either start's side, ramps up from both long sides),
+	//    a rail along its top. High ground that neither player is nearer to.
+	//  - North: two graffiti walls standing in the lane (tall cover; around them or between them).
+	//  - South: stepped bleachers (each step one stride up: walk up for a higher throw, or hide in front).
+	//  - Before each start: a low ledge on the line to the middle (jumpable cover), and a dumpster either side of the way
+	//    out (tall cover close to home).
+	const FLinearColor Ledge(0.46f, 0.4f, 0.36f);
+	const FLinearColor LedgeTop(0.66f, 0.6f, 0.54f);
+	// The funbox: its deck, its two ramps, its rail.
+	Tint(AddCube(TEXT("FunboxDeck"), Concrete, FVector(0.0f, 0.0f, FunboxHeight * 0.5f), FVector(FunboxHalfX * 2.0f, FunboxHalfY * 2.0f, FunboxHeight),
+		0.0f, true, true), Ledge);
+	Tint(AddCube(TEXT("FunboxCoping"), Concrete, FVector(0.0f, 0.0f, FunboxHeight + 1.0f), FVector(FunboxHalfX * 2.0f + 8.0f, FunboxHalfY * 2.0f + 8.0f, 4.0f),
+		0.0f, false), LedgeTop);
 	{
-		const FVector A = Points[Index];
-		const FVector B = Points[(Index + 1) % 4];
-		const FVector Along = (B - A).GetSafeNormal();
-		const FVector From = A + Along * DiamondGap;
-		const FVector To = B - Along * DiamondGap;
-		const FVector Middle = (From + To) * 0.5f;
-		const float Length = FVector::Dist(From, To);
-		const FString Name = FString::Printf(TEXT("DiamondWall%d"), Walls++);
-		Tint(AddCube(Name, Concrete, Middle + FVector(0.0f, 0.0f, 55.0f), FVector(Length, 70.0f, 110.0f), DuelYawOf(Along), true, true), Warm);
-		// A coping stone along its top, a shade paler.
-		Tint(AddCube(Name + TEXT("Cap"), Concrete, Middle + FVector(0.0f, 0.0f, 114.0f), FVector(Length + 10.0f, 86.0f, 10.0f), DuelYawOf(Along), false, true),
-			FLinearColor(0.62f, 0.55f, 0.5f));
-		// End posts at its ends.
-		for (const FVector& End : {From, To})
-		{
-			Tint(AddCube(Name + (End == From ? TEXT("PostA") : TEXT("PostB")), Concrete, End + FVector(0.0f, 0.0f, 70.0f), FVector(90.0f, 90.0f, 140.0f),
-				DuelYawOf(Along), true, true), FLinearColor(0.35f, 0.27f, 0.22f));
-		}
-	}
-	// The fountain (its basin is the wall here).
-	AddPiece(nullptr, TEXT("Fountain"), Fountain, nullptr, FVector(0.0f, 0.0f, 0.0f), FVector(0.8f), FRotator::ZeroRotator, false);
-	UStaticMeshComponent* Basin = AddDisc(TEXT("FountainBody"), FlatMaterial, FVector(0.0f, 0.0f, 0.0f), 460.0f, 220.0f, true);
-	Basin->SetVisibility(false);
-	Basin->SetHiddenInGame(true);
-
-	// ---- Each half: planters with bushes by the corners, benches along the side lines, a bin by each.
-	for (const float X : {-1.0f, 1.0f})
-	{
+		// (Each ramp a slab tilted up toward the deck: the run, its rise, the slab laid along its slope.)
+		constexpr float Run = 260.0f;
+		const float RampAngle = FMath::RadiansToDegrees(FMath::Atan2(FunboxHeight, Run));
+		const float Length = FMath::Sqrt(FMath::Square(Run) + FMath::Square(FunboxHeight));
+		constexpr float Slab = 20.0f;
 		for (const float Y : {-1.0f, 1.0f})
 		{
-			const FString Name = FString::Printf(TEXT("Planter%s%s"), X < 0.0f ? TEXT("R") : TEXT("B"), Y < 0.0f ? TEXT("S") : TEXT("N"));
-			const FVector At(X * 1250.0f, Y * 1180.0f, 0.0f);
-			Tint(AddCube(Name, Concrete, At + FVector(0.0f, 0.0f, 40.0f), FVector(380.0f, 140.0f, 80.0f), 0.0f, true, true), FLinearColor(0.42f, 0.36f, 0.32f));
-			// Three round shrubs in the soil (set in it, not on top of it).
-			for (int32 Leaf = 0; Leaf < 3; ++Leaf)
+			const FString Side = Y < 0.0f ? TEXT("S") : TEXT("N");
+			const FVector Middle(0.0f, Y * (FunboxHalfY + Run * 0.5f), FunboxHeight * 0.5f - Slab * 0.5f);
+			Tint(AddPiece(nullptr, TEXT("FunboxRamp") + Side, BoxMesh.Get(), Concrete, Middle, FVector(Length / 100.0f, FunboxHalfX * 2.0f / 100.0f, Slab / 100.0f),
+				FRotator(RampAngle, Y > 0.0f ? -90.0f : 90.0f, 0.0f), true), Ledge);
+		}
+	}
+	{
+		const FLinearColor Steel(0.62f, 0.62f, 0.66f);
+		Tint(AddCube(TEXT("FunboxRail"), FlatMaterial, FVector(0.0f, 0.0f, FunboxHeight + 38.0f), FVector(8.0f, FunboxHalfY * 2.0f - 80.0f, 8.0f), 0.0f, false), Steel);
+		for (const float Y : {-1.0f, 1.0f})
+		{
+			Tint(AddCube(Y < 0.0f ? TEXT("FunboxRailLegS") : TEXT("FunboxRailLegN"), FlatMaterial,
+				FVector(0.0f, Y * (FunboxHalfY - 70.0f), FunboxHeight + 18.0f), FVector(8.0f, 8.0f, 36.0f), 0.0f, false), Steel);
+		}
+	}
+	// North: the graffiti walls (a picture on each face).
+	for (const float X : {-1.0f, 1.0f})
+	{
+		const FString Name = FString::Printf(TEXT("GraffitiWall%s"), X < 0.0f ? TEXT("R") : TEXT("B"));
+		const FVector At(X * GraffitiX, GraffitiY, 0.0f);
+		Tint(AddCube(Name, Concrete, At + FVector(0.0f, 0.0f, GraffitiHeight * 0.5f), FVector(GraffitiLength, 60.0f, GraffitiHeight), 0.0f, true, true),
+			FLinearColor(0.38f, 0.34f, 0.33f));
+		Tint(AddCube(Name + TEXT("Cap"), Concrete, At + FVector(0.0f, 0.0f, GraffitiHeight + 4.0f), FVector(GraffitiLength + 10.0f, 72.0f, 8.0f), 0.0f, false, true),
+			LedgeTop);
+		if (Graffiti)
+		{
+			// (The picture is a flat sheet 420 x 400, standing on its middle, seen from its +Y side only: one on each face,
+			// turned to face out.)
+			for (const float Face : {-1.0f, 1.0f})
 			{
-				AddPiece(nullptr, FString::Printf(TEXT("%sBush%d"), *Name, Leaf), Bush, nullptr, At + FVector((Leaf - 1) * 115.0f, 0.0f, 62.0f),
-					FVector(0.62f, 0.55f, Leaf == 1 ? 0.62f : 0.5f), FRotator(0.0f, Leaf * 70.0f + 20.0f, 0.0f), false);
+				UStaticMeshComponent* Art = AddPiece(nullptr, Name + (Face < 0.0f ? TEXT("ArtS") : TEXT("ArtN")), Graffiti, nullptr,
+					At + FVector(0.0f, Face * 31.0f, GraffitiHeight * 0.5f), FVector(GraffitiLength / 440.0f, 1.0f, GraffitiHeight / 420.0f),
+					FRotator(0.0f, Face < 0.0f ? 180.0f : 0.0f, 0.0f), false, false);
+				Art->SetCastShadow(false);
 			}
-			Tint(AddCube(Name + TEXT("Soil"), FlatMaterial, At + FVector(0.0f, 0.0f, 79.0f), FVector(350.0f, 112.0f, 4.0f), 0.0f, false),
-				FLinearColor(0.09f, 0.06f, 0.04f));
-			// A bench by the side line (low: cover only when crouching behind it... and something to jump over).
-			const FVector Bench(X * 600.0f, Y * 1600.0f, 0.0f);
-			Tint(AddCube(Name + TEXT("Bench"), Planks, Bench + FVector(0.0f, 0.0f, 45.0f), FVector(330.0f, 80.0f, 12.0f), 0.0f, true), FLinearColor(0.55f, 0.32f, 0.16f));
-			for (const float Leg : {-1.0f, 1.0f})
+		}
+	}
+	// South: the bleachers, three steps up toward the fence.
+	for (int32 Step = 0; Step < 3; ++Step)
+	{
+		const float Front = BleacherFront - Step * BleacherDepth;
+		const float Back = BleacherFront - 3.0f * BleacherDepth;
+		const float Height = BleacherRise * (Step + 1);
+		Tint(AddCube(FString::Printf(TEXT("Bleacher%d"), Step), Concrete, FVector(0.0f, (Front + Back) * 0.5f, Height * 0.5f),
+			FVector(BleacherHalfX * 2.0f, Front - Back, Height), 0.0f, true, true), FLinearColor(0.4f, 0.36f, 0.34f));
+		// The seat planks along each step's front.
+		Tint(AddCube(FString::Printf(TEXT("BleacherSeat%d"), Step), Planks, FVector(0.0f, Front - 45.0f, Height + 3.0f),
+			FVector(BleacherHalfX * 2.0f - 30.0f, 70.0f, 6.0f), 0.0f, false), FLinearColor(0.55f, 0.32f, 0.16f));
+	}
+	for (const float X : {-1.0f, 1.0f})
+	{
+		const FString End = X < 0.0f ? TEXT("R") : TEXT("B");
+		// The low ledge on the way to the middle.
+		Tint(AddCube(TEXT("Ledge") + End, Concrete, FVector(X * LedgeX, 0.0f, LedgeHeight * 0.5f), FVector(110.0f, 440.0f, LedgeHeight), 0.0f, true, true), Ledge);
+		Tint(AddCube(TEXT("LedgeCap") + End, Concrete, FVector(X * LedgeX, 0.0f, LedgeHeight + 2.0f), FVector(122.0f, 452.0f, 4.0f), 0.0f, false), LedgeTop);
+		// A dumpster either side of the way out (its own model to look at, a box of its size to stop players and balls).
+		for (const float Y : {-1.0f, 1.0f})
+		{
+			const FString Name = FString::Printf(TEXT("Dumpster%s%s"), *End, Y < 0.0f ? TEXT("S") : TEXT("N"));
+			const FVector At(X * DumpsterX, Y * DumpsterY, 0.0f);
+			if (Dumpster)
 			{
-				Tint(AddCube(FString::Printf(TEXT("%sBenchLeg%d"), *Name, Leg > 0.0f ? 1 : 0), FlatMaterial, Bench + FVector(Leg * 130.0f, 0.0f, 20.0f),
-					FVector(14.0f, 70.0f, 40.0f), 0.0f, true), FLinearColor(0.1f, 0.1f, 0.11f));
+				AddPiece(nullptr, Name, Dumpster, nullptr, At, FVector(1.0f), FRotator(0.0f, 90.0f, 0.0f), false);
 			}
+			UStaticMeshComponent* Block = AddCube(Name + TEXT("Block"), FlatMaterial, At + FVector(0.0f, 0.0f, 82.0f), FVector(120.0f, 210.0f, 164.0f), 0.0f, true);
+			Block->SetVisibility(Dumpster == nullptr);
+			Block->SetHiddenInGame(Dumpster != nullptr);
 		}
 	}
 
@@ -367,13 +425,13 @@ AChaosImpactDuelCourtStage::AChaosImpactDuelCourtStage()
 		AddInvisibleWall(FString::Printf(TEXT("FenceWall%d"), Index), From, To, 400.0f);
 		for (const float Height : {90.0f, 300.0f})
 		{
-			Tint(AddCube(FString::Printf(TEXT("FenceRail%d_%d"), Index, FMath::RoundToInt(Height)), FlatMaterial, (From + To) * 0.5f + FVector(0.0f, 0.0f, Height),
+			Tint(AddCube(FString::Printf(TEXT("FenceRail%d_%d"), Index, FMath::RoundToInt(Height)), IronLook, (From + To) * 0.5f + FVector(0.0f, 0.0f, Height),
 				FVector(Span.Size2D(), 8.0f, 8.0f), DuelYawOf(Span), false), Iron);
 		}
 		for (int32 Post = 0; Post < 8; ++Post)
 		{
 			const FVector At = From + Span * (Post / 8.0f);
-			Tint(AddDisc(FString::Printf(TEXT("FencePost%d_%d"), Index, Post), FlatMaterial, At, 14.0f, 310.0f, false), Iron);
+			Tint(AddDisc(FString::Printf(TEXT("FencePost%d_%d"), Index, Post), IronLook, At, 14.0f, 310.0f, false), Iron);
 		}
 	}
 	// A hoop behind each end.
@@ -429,6 +487,7 @@ AChaosImpactDuelCourtStage::AChaosImpactDuelCourtStage()
 		AddPiece(nullptr, X < 0.0f ? TEXT("TownEndR") : TEXT("TownEndB"), Grid, nullptr, FVector(X * 3500.0f, 0.0f, -48.0f), FVector(0.5f),
 			FRotator(0.0f, X < 0.0f ? 0.0f : 180.0f, 0.0f), false);
 	}
+	BuildDetailPass();
 	AddSkyDome(4300.0f);
 }
 
@@ -464,8 +523,13 @@ AChaosImpactDuelStage::FDuelSky AChaosImpactDuelCourtStage::GetSky() const
 AChaosImpactDuelRooftopStage::AChaosImpactDuelRooftopStage()
 	: Super(EBuild::Empty)
 {
-	UMaterialInterface* Concrete = DuelFindMaterial(TEXT("/Game/ChaosImpact/Versus/Splash/M_CI_Concrete.M_CI_Concrete"));
-	UMaterialInterface* Corrugated = DuelFindMaterial(TEXT("/Game/ChaosImpact/Versus/Splash/M_CI_Corrugated.M_CI_Corrugated"));
+	// (2026-12-02, "グラフィック上げてほしい": the roof a dark slab with rain standing on it (the neon shows in the
+	// puddles), the ducts and units painted steel in panels, their trims bare steel.)
+	UMaterialInterface* Concrete = DuelFindKit(TEXT("MI_CI_ConcreteDark"));
+	UMaterialInterface* Corrugated = DuelFindKit(TEXT("MI_CI_SteelPaint"));
+	UMaterialInterface* SteelDark = DuelFindKit(TEXT("MI_CI_SteelDark"));
+	UMaterialInterface* SteelPlain = DuelFindKit(TEXT("MI_CI_SteelPlain"));
+	UMaterialInterface* PadPaint = DuelFindKit(TEXT("MI_CI_CourtPaint"));
 	UStaticMesh* Flood = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Props/SM_Spotlight_02.SM_Spotlight_02"));
 	UStaticMesh* Tower = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Buildings/SM_Regular_Building_TwistedTower_Large_NightLight.SM_Regular_Building_TwistedTower_Large_NightLight"));
 	UStaticMesh* GridLit = DuelFindMesh(TEXT("/Game/Cartoon_City_Free/Meshes/Buildings/SM_Eco_Building_Grid_NightLight.SM_Eco_Building_Grid_NightLight"));
@@ -484,9 +548,9 @@ AChaosImpactDuelRooftopStage::AChaosImpactDuelRooftopStage()
 	const FLinearColor Amber(1.0f, 0.62f, 0.1f);
 	// ---- The roof: concrete, the helipad in the middle, hazard stripes along the lanes' ends.
 	Tint(AddCube(TEXT("Roof"), Concrete, FVector(0.0f, 0.0f, -15.0f), FVector(DuelHalf * 2.0f + 400.0f, DuelHalf * 2.0f + 400.0f, 30.0f)),
-		FLinearColor(0.16f, 0.17f, 0.2f));
+		FLinearColor(0.13f, 0.14f, 0.17f));
 	AddPiece(nullptr, TEXT("RoofBlock"), BoxMesh.Get(), Concrete, FVector(0.0f, 0.0f, -1800.0f), FVector(43.0f, 43.0f, 35.0f), FRotator::ZeroRotator, false);
-	Tint(AddDisc(TEXT("Helipad"), PaintMaterial, FVector(0.0f, 0.0f, 0.2f), 1000.0f, 1.0f, false), FLinearColor(0.05f, 0.06f, 0.08f));
+	Tint(AddDisc(TEXT("Helipad"), PadPaint, FVector(0.0f, 0.0f, 0.2f), 1000.0f, 1.0f, false), FLinearColor(0.045f, 0.055f, 0.08f));
 	Tint(AddBand(TEXT("HelipadRing"), PaintMaterial, FVector(0.0f, 0.0f, 0.8f), 470.0f, 1.0f), Amber);
 	const FLinearColor HMark(0.85f, 0.85f, 0.8f);
 	Tint(AddCube(TEXT("HelipadH1"), FlatMaterial, FVector(0.0f, -130.0f, 1.0f), FVector(320.0f, 40.0f, 1.0f), 0.0f, false), HMark);
@@ -520,12 +584,11 @@ AChaosImpactDuelRooftopStage::AChaosImpactDuelRooftopStage()
 			const float Yaw = DuelYawOf(Along);
 			const FString Name = FString::Printf(TEXT("Duct%s%d"), *Side, Leg);
 			Tint(AddCube(Name, Corrugated, Middle + FVector(0.0f, 0.0f, 75.0f), FVector(Length, 90.0f, 150.0f), Yaw, true), FLinearColor(0.42f, 0.46f, 0.52f));
-			Tint(AddCube(Name + TEXT("Lip"), FlatMaterial, Middle + FVector(0.0f, 0.0f, 152.0f), FVector(Length + 8.0f, 98.0f, 6.0f), Yaw, false),
-				FLinearColor(0.12f, 0.13f, 0.15f));
+			AddCube(Name + TEXT("Lip"), SteelDark, Middle + FVector(0.0f, 0.0f, 152.0f), FVector(Length + 8.0f, 98.0f, 6.0f), Yaw, false);
 			// A pipe along its top, and a neon strip low on both faces.
 			// A pipe along its top on its saddles (galvanised, as the duct).
-			Tint(AddPiece(nullptr, Name + TEXT("Pipe"), CylinderMesh.Get(), PaintMaterial, Middle + FVector(0.0f, 0.0f, 178.0f) - Along * (Length * 0.5f - 20.0f),
-				FVector(0.3f, 0.3f, (Length - 40.0f) / 100.0f), FRotator(-90.0f, Yaw, 0.0f), false), FLinearColor(0.3f, 0.32f, 0.35f));
+			AddPiece(nullptr, Name + TEXT("Pipe"), CylinderMesh.Get(), SteelPlain, Middle + FVector(0.0f, 0.0f, 178.0f) - Along * (Length * 0.5f - 20.0f),
+				FVector(0.3f, 0.3f, (Length - 40.0f) / 100.0f), FRotator(-90.0f, Yaw, 0.0f), false);
 			for (const float At : {-0.35f, 0.35f})
 			{
 				Tint(AddCube(FString::Printf(TEXT("%sSaddle%d"), *Name, At > 0.0f ? 1 : 0), FlatMaterial, Middle + Along * Length * At + FVector(0.0f, 0.0f, 165.0f),
@@ -562,8 +625,8 @@ AChaosImpactDuelRooftopStage::AChaosImpactDuelRooftopStage()
 			const FString Name = FString::Printf(TEXT("Vent%s%s"), *End, Y < 0.0f ? TEXT("S") : TEXT("N"));
 			const FVector At(X * 1250.0f, Y * 1500.0f, 0.0f);
 			Tint(AddDisc(Name, Corrugated, At, 150.0f, 130.0f), FLinearColor(0.5f, 0.52f, 0.55f));
-			Tint(AddDisc(Name + TEXT("Cap"), FlatMaterial, At + FVector(0.0f, 0.0f, 150.0f), 190.0f, 18.0f, false), FLinearColor(0.2f, 0.21f, 0.23f));
-			Tint(AddDisc(Name + TEXT("Neck"), FlatMaterial, At + FVector(0.0f, 0.0f, 130.0f), 60.0f, 20.0f, false), FLinearColor(0.2f, 0.21f, 0.23f));
+			AddDisc(Name + TEXT("Cap"), SteelDark, At + FVector(0.0f, 0.0f, 150.0f), 190.0f, 18.0f, false);
+			AddDisc(Name + TEXT("Neck"), SteelDark, At + FVector(0.0f, 0.0f, 130.0f), 60.0f, 20.0f, false);
 		}
 	}
 	// Hazard stripes where each lane meets the ends.
@@ -650,6 +713,7 @@ AChaosImpactDuelRooftopStage::AChaosImpactDuelRooftopStage()
 			Tint(Star, FLinearColor(0.85f, 0.9f, 1.0f), 4.0f);
 		}
 	}
+	BuildDetailPass();
 	AddSkyDome(4300.0f);
 }
 

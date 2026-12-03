@@ -64,6 +64,8 @@ class CHAOSIMPACT_API UChaosImpactRecordSave : public USaveGame
 	GENERATED_BODY()
 public:
 	UPROPERTY() TArray<FChaosImpactCharacterRecord> Characters;
+	/** (2026-12-01) 2: マイキャラ's record moved on from 15 to 16 for どんぐりす (RisuIndex). */
+	UPROPERTY() int32 RosterVersion = 0;
 	UPROPERTY() TArray<FChaosImpactBallRecord> Balls;
 	UPROPERTY() TArray<FChaosImpactFusionRecord> Fusions;
 	UPROPERTY() int64 Throws = 0;

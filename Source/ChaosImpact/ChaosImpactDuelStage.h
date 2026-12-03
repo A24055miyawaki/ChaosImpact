@@ -10,6 +10,8 @@ class UDirectionalLightComponent;
 class USkyLightComponent;
 class UExponentialHeightFogComponent;
 class UPointLightComponent;
+class UProceduralMeshComponent;
+namespace ChaosImpactMeshKit { struct FHallBatch; }
 class USceneComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -38,6 +40,8 @@ public:
 	static UClass* GetDuelStageClass(int32 Index);
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	/** カオスアリーナ's own shade and grade (every other 1v1 stage has its own). */
+	virtual FStageGrade GetStageGrade() const override;
 
 	static constexpr float DuelHalfExtent = 1850.0f;
 	virtual float GetHalfExtent() const override { return DuelHalfExtent; }
@@ -77,7 +81,7 @@ protected:
 		/** Where the fog begins (< 0: the level's own): far enough that the stage, its town and its sky keep their colours. */
 		float FogStart = -1.0f;
 	};
-	virtual FDuelLook GetArenaLook() const { return FDuelLook(); }
+	virtual FDuelLook GetArenaLook() const;
 	/** The sky dome round the stage (M_CI_DuelSky): its colours. Brightness 0: no dome. */
 	struct FDuelSky
 	{
@@ -91,7 +95,7 @@ protected:
 		float Brightness = 1.0f;
 		float Haze = 0.3f;
 	};
-	virtual FDuelSky GetSky() const { return FDuelSky(); }
+	virtual FDuelSky GetSky() const;
 
 	// ---- Pieces for the 1v1 stages (in the constructor). Size: full size about the middle (cubes); a cylinder stands on
 	// its base. Tint: a colour for the material's Color / Base Color (A = 0: none); Glow: its Intensity (< 0: none).
@@ -112,6 +116,25 @@ protected:
 	void AddSkyDome(float Radius);
 	/** Tints, glows and the sky dome's colours onto the pieces (OnConstruction and BeginPlay). */
 	void ApplyPieceLooks();
+
+	// ---- Pieces built in code when the stage begins play (the mesh kit's shapes: crystals...): once, on every machine
+	// that draws. Their looks only: what stops players and balls is a piece of the constructor's.
+	virtual void BuildRuntimePieces() {}
+	UProceduralMeshComponent* AddRuntimeMesh(const FString& Name, const ChaosImpactMeshKit::FHallBatch& Batch, UMaterialInterface* Material, bool bShadow = false);
+	bool bRuntimeBuilt = false;
+
+	// ---- Things drifting in the stage's air (leaves, motes, dust): set in the constructor; DriftCount 0: none. A few
+	// small flakes over the whole stage, presentation only (each machine its own; none on a dedicated server).
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> DriftMaterial;
+	int32 DriftCount = 0;
+	float DriftSize = 5.0f;
+	/** cm/s downward (negative rises). */
+	float DriftFall = 40.0f;
+	float DriftSway = 50.0f;
+	FVector DriftWind = FVector::ZeroVector;
+	UPROPERTY(Transient)
+	TObjectPtr<AActor> Drift;
 
 	UPROPERTY()
 	TMap<FName, FLinearColor> PieceColours;
@@ -149,6 +172,12 @@ protected:
 	TArray<TPair<TWeakObjectPtr<UExponentialHeightFogComponent>, FLinearColor>> SavedFogs;
 	TArray<TPair<TWeakObjectPtr<UExponentialHeightFogComponent>, float>> SavedFogStarts;
 	void BuildChaosArena();
+	// ---- カオスアリーナ's look upgrade (2026-12-02, ChaosImpactDuelArenaDetail.cpp): its surfaces, and the finish on
+	// its blocks, walls and hull. Looks only.
+	void LoadArenaLooks();
+	void BuildArenaDetail();
+	/** What a painted block of the arena wears (the floor and the halves; the blocks' shells), and what it wore before. */
+	UMaterialInterface* GetArenaSurface(uint8 Paint) const;
 	bool bArenaLightingActive = false;
 	void UpdateArenaLighting(bool bActive);
 
@@ -204,4 +233,8 @@ protected:
 	TObjectPtr<UMaterialInterface> WallMaterial;
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> PaintMaterial;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> ArenaFloorLook;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> ArenaArmorLook;
 };

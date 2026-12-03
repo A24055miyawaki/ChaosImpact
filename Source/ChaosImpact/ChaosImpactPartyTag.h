@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Engine/NetSerialization.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactPartyTag.generated.h"
 
 class AChaosImpactBall;
@@ -124,6 +125,12 @@ UCLASS(NotPlaceable)
 class CHAOSIMPACT_API AChaosImpactPartyBomb : public AActor
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactPartyBomb();

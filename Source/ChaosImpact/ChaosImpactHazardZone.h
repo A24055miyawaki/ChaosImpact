@@ -5,6 +5,7 @@
 #include "Engine/NetSerialization.h"
 #include "ChaosImpactBallTypes.h"
 #include "ChaosImpactNovaRig.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactHazardZone.generated.h"
 
 class AChaosImpactCharacter;
@@ -37,6 +38,12 @@ UCLASS(NotBlueprintable)
 class AChaosImpactHazardZone : public AActor
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactHazardZone();

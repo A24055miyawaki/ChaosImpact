@@ -365,6 +365,8 @@ bool UChaosImpactPuppetComponent::InitializeSkinned(USkeletalMesh* Mesh)
 	AddTickPrerequisiteComponent(Source);
 	SetColourIndex(0);
 	bReady = true;
+	// どんぐりす: a belly 25 cm out each side (the model's own, at its scale), the paws resting beside it.
+	SkinnedHandKeepOut = CharacterIndex == ChaosImpactRoster::RisuIndex ? 27.0f : 0.0f;
 	if (ChaosImpactRoster::IsMyChara(CharacterIndex))
 	{
 		// (A マイキャラ: its parts on, its own look or, till one comes, the first made here.)
@@ -1161,6 +1163,27 @@ void UChaosImpactPuppetComponent::UpdateSkinnedPose()
 		const FLimbChain& Other = bRight ? ChainArmL : ChainArmR;
 		const FVector OtherShoulder = Skin->GetBoneTransformByName(Other.Joints[0], EBoneSpaces::ComponentSpace).GetLocation();
 		const FVector Outward = FVector(Shoulder.X - OtherShoulder.X, Shoulder.Y - OtherShoulder.Y, 0.0f).GetSafeNormal();
+		if (SkinnedHandKeepOut > 0.0f && Exact < 1.0f)
+		{
+			// (2026-12-01, the user: どんぐりす's hands sank into its belly, hanging too limp.) A hand below its shoulder is
+			// kept out beside the belly; still swinging as the source has it, raised only as much as its reach needs.
+			const float Reach = (Chain.UpperLength + Chain.LowerLength) * 0.98f;
+			const FVector Middle = (Shoulder + OtherShoulder) * 0.5f;
+			const float ShoulderOut = static_cast<float>(FVector::DotProduct(Shoulder - Middle, Outward));
+			const float Need = (SkinnedHandKeepOut - ShoulderOut) * (1.0f - Exact);
+			FVector Local = Target - Shoulder;
+			const float Out = static_cast<float>(FVector::DotProduct(Local, Outward));
+			if (Need > 0.0f && Out < Need && Local.Z < 0.0f)
+			{
+				Local += Outward * (Need - Out);
+				const double FlatSq = FMath::Square(Local.X) + FMath::Square(Local.Y);
+				if (Local.Size() > Reach)
+				{
+					Local.Z = -FMath::Sqrt(FMath::Max(FMath::Square(static_cast<double>(Reach)) - FlatSq, 0.0));
+				}
+				Target = Shoulder + Local;
+			}
+		}
 		if (bHandstand)
 		{
 			// Reverse's real hands are the lower leg chains, so they keep the normal planted walking cycle.

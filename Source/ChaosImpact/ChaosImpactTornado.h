@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "ChaosImpactFusion.h"
 #include "ChaosImpactFusionEffects.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactTornado.generated.h"
 
 class AChaosImpactBall;
@@ -30,6 +31,12 @@ UCLASS()
 class AChaosImpactTornado : public AActor
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactTornado();

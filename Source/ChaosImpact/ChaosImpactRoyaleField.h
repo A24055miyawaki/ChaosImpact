@@ -108,6 +108,9 @@ private:
 	void LayoutCity();
 	void LayoutSnowfield();
 	void LayoutFoundry();
+	void LayoutCastle();
+	void LayoutBeach();
+	void LayoutHall();
 	UStaticMeshComponent* AddPiece(const FString& Name, const FVector& Location, const FVector& Size, const FRotator& Rotation, const FLook& Look,
 		bool bCollision = true);
 

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "ChaosImpactBallTypes.h"
+#include "ChaosImpactReplayNet.h"
 #include "ChaosImpactSimaeBird.generated.h"
 
 class AChaosImpactCharacter;
@@ -29,6 +30,12 @@ UCLASS()
 class AChaosImpactSimaeBird final : public AActor
 {
 	GENERATED_BODY()
+
+public:
+	// (Its multicasts go into a standalone battle's replay recording too.)
+	CHAOSIMPACT_RECORD_MULTICASTS()
+
+private:
 
 public:
 	AChaosImpactSimaeBird();

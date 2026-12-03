@@ -1,4 +1,5 @@
 ﻿#include "ChaosImpactMenuWidget.h"
+#include "ChaosImpactReplays.h"
 #include "ChaosImpactLoadingScreen.h"
 #include "ChaosImpactTitleIntro.h"
 #include "ChaosImpactTitleDemo.h"
@@ -1003,6 +1004,31 @@ namespace
 	 * Stage select: a card like PaintCard's with an in-game picture of the stage across its top and the stage's
 	 * number below. The picture stays upright over the leaning card, lit up when the card is selected.
 	 */
+	/**
+	 * Stage select's places (2026-12-01): the large picture, the small cards three to a row (up to twelve), the button
+	 * that chooses, the way back.
+	 */
+	namespace StageSelectLayout
+	{
+		constexpr int32 Columns = 3;
+		FSlateRect Preview(const bool bUpright) { return bUpright ? FSlateRect(60.0f, 236.0f, 840.0f, 675.0f) : FSlateRect(110.0f, 186.0f, 1010.0f, 716.0f); }
+		FSlateRect Thumb(const int32 Index, const bool bUpright)
+		{
+			if (bUpright)
+			{
+				const float Left = 60.0f + (Index % Columns) * 265.0f;
+				const float Top = 700.0f + (Index / Columns) * 188.0f;
+				return FSlateRect(Left, Top, Left + 250.0f, Top + 176.0f);
+			}
+			const float Left = 1040.0f + (Index % Columns) * 154.0f;
+			const float Top = 186.0f + (Index / Columns) * 108.0f;
+			return FSlateRect(Left, Top, Left + 142.0f, Top + 100.0f);
+		}
+		FSlateRect Confirm(const bool bUpright) { return bUpright ? FSlateRect(400.0f, 1500.0f, 840.0f, 1564.0f) : FSlateRect(1040.0f, 636.0f, 1490.0f, 716.0f); }
+		FSlateRect Back(const bool bUpright) { return bUpright ? FSlateRect(60.0f, 1500.0f, 380.0f, 1564.0f) : FSlateRect(146.0f, 736.0f, 470.0f, 800.0f); }
+		FSlateRect Bar(const bool bUpright) { return bUpright ? FSlateRect(0.0f, 0.0f, 0.0f, 0.0f) : FSlateRect(500.0f, 736.0f, 1490.0f, 800.0f); }
+	}
+
 	void PaintStageShotCard(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer,
 		const FSlateRect& Rect, const FSlateBrush& Shot, const FString& Big, const FString& Sub, const FLinearColor& Accent,
 		const float Blend, const bool bPressed, const float Alpha, const float Time)
@@ -1013,21 +1039,32 @@ namespace
 		const float H = Rect.Bottom - Rect.Top;
 		const float B = EaseOut(Blend);
 		const bool bCompact = H < 320.0f;
+		// (Four to a row: too narrow for the picture beside the words. The picture across the top, the words under it.)
+		const bool bNarrow = bCompact && W < 400.0f;
 		const FGeometry Card = MakeSkewed(Design, Rect.Left, Rect.Top - 12.0f * B, W, H, -0.14f,
 			(1.0f + 0.025f * B) * (bPressed ? 0.97f : 1.0f));
 		const FMenuPainter Words{Card, Elements, Layer + 2, Alpha};
-		Words.Text(Big, bCompact ? 28.0f : 40.0f, bCompact ? H - 150.0f : H - 184.0f, bCompact ? 40.0f : 60.0f,
-			WithAlpha(Paper, 0.7f + 0.3f * B), ETextAlign::Left, TEXT("Black"), 3.0f * B, Ink);
-		Words.Text(Sub, bCompact ? 32.0f : 46.0f, bCompact ? H - 74.0f : H - 96.0f, bCompact ? 26.0f : 30.0f,
-			WithAlpha(Paper, 0.55f + 0.45f * B));
+		if (bNarrow)
+		{
+			Words.Text(Sub, 26.0f, H - 76.0f, ChaosImpactPaint::HudFit(Sub, 27.0f, W - 56.0f, TEXT("Black")),
+				WithAlpha(Paper, 0.7f + 0.3f * B), ETextAlign::Left, TEXT("Black"), 3.0f * B, Ink);
+			Words.Text(Big, 28.0f, H - 38.0f, ChaosImpactPaint::HudFit(Big, 16.0f, W - 60.0f), WithAlpha(Paper, 0.5f + 0.4f * B));
+		}
+		else
+		{
+			Words.Text(Big, bCompact ? 28.0f : 40.0f, bCompact ? H - 150.0f : H - 184.0f, bCompact ? 40.0f : 60.0f,
+				WithAlpha(Paper, 0.7f + 0.3f * B), ETextAlign::Left, TEXT("Black"), 3.0f * B, Ink);
+			Words.Text(Sub, bCompact ? 32.0f : 46.0f, bCompact ? H - 74.0f : H - 96.0f, bCompact ? 26.0f : 30.0f,
+				WithAlpha(Paper, 0.55f + 0.45f * B));
+		}
 
-		// 16:9 preview: across the top on tall cards, or on the right half on compact two-row cards.
-		const float ShotW = bCompact ? 224.0f : W - 80.0f;
+		// 16:9 preview: across the top on tall cards (and narrow ones), or on the right half on compact two-row cards.
+		const float ShotW = bNarrow ? W - 64.0f : bCompact ? 224.0f : W - 80.0f;
 		const float ShotH = ShotW * 9.0f / 16.0f;
-		const float LocalTop = bCompact ? (H - ShotH) * 0.5f : 26.0f;
+		const float LocalTop = bNarrow ? 16.0f : bCompact ? (H - ShotH) * 0.5f : 26.0f;
 		const float ShotY = Rect.Top + LocalTop - 12.0f * B;
 		const float Lean = 0.14f * (H * 0.5f - (LocalTop + ShotH * 0.5f));
-		const float ShotX = (bCompact ? Rect.Right - ShotW - 24.0f : Rect.Left + 40.0f) + Lean;
+		const float ShotX = (bNarrow ? Rect.Left + 32.0f : bCompact ? Rect.Right - ShotW - 24.0f : Rect.Left + 40.0f) + Lean;
 		const FMenuPainter Frame{Design, Elements, Layer + 1, Alpha};
 		Frame.Box(ShotX + 8.0f, ShotY + 10.0f, ShotW, ShotH, FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
 		const float Light = 0.5f + 0.5f * B;
@@ -1567,7 +1604,8 @@ void UChaosImpactMenuWidget::NativeOnInitialized()
 bool UChaosImpactMenuWidget::IsDuelStageSelect() const
 {
 	const AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
-	return Controller && Controller->GetStageCardCount() != ChaosImpactMatch::StageCount;
+	// (By the rules, not by the number of cards: the two lists may be as long as each other.)
+	return Controller && (Controller->GetPendingMatchRules().bDuel || Controller->GetPendingMatchRules().bTournament);
 }
 
 void UChaosImpactMenuWidget::NativeDestruct()
@@ -1941,6 +1979,10 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 	bBallSwitch = false;
 	ScreenStartedAt = FPlatformTime::Seconds();
 	AnimationSeconds = 0.0f;
+	if (Screen == EChaosImpactScreen::ReplayList)
+	{
+		OpenReplayList();
+	}
 	BuildEntries();
 	SelectBlend.Init(0.0f, Entries.Num());
 
@@ -1986,6 +2028,8 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 	{
 		// The stage chosen last time is picked again by just pressing 決定.
 		SelectedIndex = Controller->GetStageCardChosen();
+		StagePreview = SelectedIndex;
+		StagePreviewAt = FPlatformTime::Seconds();
 	}
 	else if (Screen == EChaosImpactScreen::MatchRules && PreviousScreen == EChaosImpactScreen::StageSelect)
 	{
@@ -2032,6 +2076,15 @@ void UChaosImpactMenuWidget::ShowScreen(const EChaosImpactScreen NewScreen)
 	{
 		// Back from the 訓練場's lesson list: on 訓練場 again; otherwise トレーニング.
 		SelectedIndex = PreviousScreen == EChaosImpactScreen::DojoSelect ? 1 : 0;
+	}
+	else if (Screen == EChaosImpactScreen::VSSelect && PreviousScreen == EChaosImpactScreen::ReplayList && Entries.IsValidIndex(4))
+	{
+		SelectedIndex = 4;
+	}
+	else if (Screen == EChaosImpactScreen::ReplayList)
+	{
+		// On the chosen row (the one watched last, back from it); with none, on VSモードへ.
+		SelectedIndex = ReplayRows.IsEmpty() ? FMath::Max(0, ReplayEntryOf(TEXT("back"))) : FMath::Max(0, ReplayPick - ReplayTop);
 	}
 	else if (Screen == EChaosImpactScreen::MatchEnd)
 	{
@@ -3373,6 +3426,9 @@ void UChaosImpactMenuWidget::BuildEntries()
 		Entries.Add({IsPortraitCanvas() ? FSlateRect(60, 1440, 400, 1520) : FSlateRect(110, 718, 400, 790), TEXT("マイルームへ"), TEXT("back"), TEXT(""), Muted});
 		break;
 	}
+	case EChaosImpactScreen::ReplayList:
+		BuildReplayListEntries();
+		break;
 	case EChaosImpactScreen::MemberCards:
 		if (IsPortraitCanvas())
 		{
@@ -3473,14 +3529,17 @@ void UChaosImpactMenuWidget::BuildEntries()
 			Entries.Add({FSlateRect(60, 250, 840, 600), TEXT("ローカル"), TEXT(""), TEXT("LOCAL"), Ice});
 			Entries.Add({FSlateRect(60, 630, 840, 980), TEXT("通信"), TEXT(""), TEXT("ONLINE"), Fire});
 			Entries.Add({FSlateRect(60, 1440, 400, 1520), TEXT("モード選択へ"), TEXT(""), TEXT(""), Muted});
-			Entries.Add({FSlateRect(60, 1010, 840, 1250), TEXT("トーナメント"), TEXT("tourney"), TEXT("TOURNAMENT"), Gold});
+			Entries.Add({FSlateRect(60, 1010, 840, 1120), TEXT("トーナメント"), TEXT("tourney"), TEXT("TOURNAMENT"), Gold});
+			Entries.Add({FSlateRect(60, 1140, 840, 1250), TEXT("リプレイ"), TEXT("replay"), TEXT("REPLAY"), FLinearColor(0.66f, 0.46f, 1.0f, 1.0f)});
 			break;
 		}
 		Entries.Add({FSlateRect(110, 190, 560, 680), TEXT("ローカル"), TEXT(""), TEXT("LOCAL"), Ice});
 		Entries.Add({FSlateRect(590, 190, 1040, 680), TEXT("通信"), TEXT(""), TEXT("ONLINE"), Fire});
 		Entries.Add({FSlateRect(110, 718, 400, 790), TEXT("モード選択へ"), TEXT(""), TEXT(""), Muted});
 		// (Index 3, after the back button: the cards' code reads 0 and 1 as before.)
-		Entries.Add({FSlateRect(1070, 190, 1490, 680), TEXT("トーナメント"), TEXT("tourney"), TEXT("TOURNAMENT"), Gold});
+		Entries.Add({FSlateRect(1070, 190, 1490, 425), TEXT("トーナメント"), TEXT("tourney"), TEXT("TOURNAMENT"), Gold});
+		// (2026-12-01, index 4) リプレイ under it: the saved replays and the last battle.
+		Entries.Add({FSlateRect(1070, 445, 1490, 680), TEXT("リプレイ"), TEXT("replay"), TEXT("REPLAY"), FLinearColor(0.66f, 0.46f, 1.0f, 1.0f)});
 		break;
 	case EChaosImpactScreen::OnlinePlayers:
 	{
@@ -4121,45 +4180,23 @@ void UChaosImpactMenuWidget::BuildEntries()
 		break;
 	}
 	case EChaosImpactScreen::StageSelect:
-		if (IsDuelStageSelect())
+	{
+		// The stages' cards (StageIndex order) and おまかせ after them, then the way back and このステージで決定.
+		const bool bDuelCards = IsDuelStageSelect();
+		const int32 Stages = bDuelCards ? ChaosImpactMatch::DuelStageCount : ChaosImpactMatch::StageCount;
+		const FLinearColor StageAccents[] = {Gold, Ice, Fire, Violet, Fire, Ice, Paper, Gold, Violet, Ice, Fire, Gold};
+		for (int32 Index = 0; Index <= Stages; ++Index)
 		{
-			// A duel or a tournament: the four 1v1 stages and ランダム in the same 3x2 grid, above the back button.
-			const FLinearColor Accents[] = {Gold, Ice, Fire, Violet, Muted};
-			for (int32 Index = 0; Index <= ChaosImpactMatch::DuelStageCount; ++Index)
-			{
-				const bool bUprightStages = IsPortraitCanvas();
-				const float Left = bUprightStages ? 60.0f + (Index % 2) * 400.0f : 110.0f + (Index % 3) * 465.0f;
-				const float Top = bUprightStages ? 230.0f + (Index / 2) * 268.0f : Index < 3 ? 184.0f : 456.0f;
-				const bool bRandom = Index == ChaosImpactMatch::DuelStageCount;
-				Entries.Add({FSlateRect(Left, Top, Left + (IsPortraitCanvas() ? 380.0f : 450.0f), Top + 250.0f),
-					bRandom ? FString(TEXT("ランダム")) : FString(ChaosImpactMatch::GetDuelStageName(Index)), TEXT(""),
-					bRandom ? FString(TEXT("RANDOM")) : FString::Printf(TEXT("1v1 STAGE %d"), Index + 1), Accents[Index]});
-			}
-			Entries.Add({IsPortraitCanvas() ? FSlateRect(60, 1500, 380, 1564) : FSlateRect(146, 736, 470, 800), TEXT("ルールへ戻る"), TEXT(""), TEXT(""), Muted});
-			break;
+			const bool bRandom = Index == Stages;
+			Entries.Add({StageSelectLayout::Thumb(Index, IsPortraitCanvas()),
+				bRandom ? FString(TEXT("おまかせ")) : bDuelCards ? FString(ChaosImpactMatch::GetDuelStageName(Index)) : ChaosImpactMatch::GetStageLabel(Index), TEXT("stage"),
+				bRandom ? FString(TEXT("RANDOM")) : bDuelCards ? FString::Printf(TEXT("1v1 STAGE %d"), Index + 1) : FString::Printf(TEXT("STAGE %d"), Index + 1),
+				bRandom ? Muted : StageAccents[Index % UE_ARRAY_COUNT(StageAccents)]});
 		}
-		// Six stages in a 3x2 grid (StageIndex order) above a back button. Picking a card starts. (Upright: two to a row.)
-		if (IsPortraitCanvas())
-		{
-			const FLinearColor StageAccents[] = {Gold, Ice, Violet, Ice, Gold, Fire};
-			for (int32 Index = 0; Index < 6; ++Index)
-			{
-				const float Left = 60.0f + (Index % 2) * 400.0f;
-				const float Top = 230.0f + (Index / 2) * 268.0f;
-				Entries.Add({FSlateRect(Left, Top, Left + 380.0f, Top + 250.0f), ChaosImpactMatch::GetStageLabel(Index), TEXT(""),
-					FString::Printf(TEXT("STAGE %d"), Index + 1), StageAccents[Index]});
-			}
-			Entries.Add({FSlateRect(60, 1500, 380, 1564), TEXT("ルールへ戻る"), TEXT(""), TEXT(""), Muted});
-			break;
-		}
-		Entries.Add({FSlateRect(110, 184, 560, 434), ChaosImpactMatch::GetStageLabel(0), TEXT(""), TEXT("STAGE 1"), Gold});
-		Entries.Add({FSlateRect(575, 184, 1025, 434), ChaosImpactMatch::GetStageLabel(1), TEXT(""), TEXT("STAGE 2"), Ice});
-		Entries.Add({FSlateRect(1040, 184, 1490, 434), ChaosImpactMatch::GetStageLabel(2), TEXT(""), TEXT("STAGE 3"), Violet});
-		Entries.Add({FSlateRect(110, 456, 560, 706), ChaosImpactMatch::GetStageLabel(3), TEXT(""), TEXT("STAGE 4"), Ice});
-		Entries.Add({FSlateRect(575, 456, 1025, 706), ChaosImpactMatch::GetStageLabel(4), TEXT(""), TEXT("STAGE 5"), Gold});
-		Entries.Add({FSlateRect(1040, 456, 1490, 706), ChaosImpactMatch::GetStageLabel(5), TEXT(""), TEXT("STAGE 6"), Fire});
-		Entries.Add({FSlateRect(146, 736, 470, 800), TEXT("ルールへ戻る"), TEXT(""), TEXT(""), Muted});
+		Entries.Add({StageSelectLayout::Back(IsPortraitCanvas()), TEXT("ルールへ戻る"), TEXT("stageback"), TEXT(""), Muted});
+		Entries.Add({StageSelectLayout::Confirm(IsPortraitCanvas()), TEXT("このステージで決定"), TEXT("stagego"), TEXT(""), Gold});
 		break;
+	}
 	case EChaosImpactScreen::TeamSelect:
 	{
 		const AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
@@ -4251,6 +4288,38 @@ void UChaosImpactMenuWidget::BuildEntries()
 			Entries.Add({FSlateRect(230, 776, 630, 846), TEXT("もう一度"), TEXT("rematch"), TEXT(""), Gold});
 			Entries.Add({FSlateRect(670, 776, 1070, 846), TEXT("ルールを変える"), TEXT("rules"), TEXT(""), Ice});
 			Entries.Add({FSlateRect(1110, 776, 1510, 846), TEXT("メニューへ"), TEXT("menu"), TEXT(""), Muted});
+		}
+		// (2026-12-01) リプレイ: the battle just played kept (its recording ends a moment after the results come up).
+		if (const UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this))
+		{
+			FChaosImpactReplayInfo Last;
+			const bool bReady = !Replays->IsRecording() && Replays->GetLast(Last);
+			if (Replays->IsRecording() || bReady)
+			{
+				const bool bSaved = bReady && Last.bSaved;
+				const bool bFull = bReady && !bSaved && Replays->ListSaved().Num() >= UChaosImpactReplaySubsystem::MaxSaved;
+				FMenuEntry Save{FSlateRect(0, 776, 0, 846), !bReady ? TEXT("リプレイ準備中") : bSaved ? TEXT("リプレイ保存ずみ")
+					: bFull ? TEXT("保存がいっぱい（30件）") : TEXT("リプレイを保存"), TEXT("replay_save"), TEXT(""), Ice};
+				Save.bDisabled = !bReady || bSaved || bFull;
+				Entries.Add(Save);
+				// The choices along the bottom, now one more: spread evenly over the same width.
+				TArray<int32> Row;
+				for (int32 Index = 0; Index < Entries.Num(); ++Index)
+				{
+					const FString& Kind = Entries[Index].Detail;
+					if (Kind != TEXT("row") && Kind != TEXT("awards") && Kind != TEXT("stats"))
+					{
+						Row.Add(Index);
+					}
+				}
+				const float Left = 230.0f, Right = 1510.0f, Gap = 30.0f;
+				const float Width = (Right - Left - Gap * (Row.Num() - 1)) / FMath::Max(Row.Num(), 1);
+				for (int32 Place = 0; Place < Row.Num(); ++Place)
+				{
+					const float X = Left + Place * (Width + Gap);
+					Entries[Row[Place]].Rect = FSlateRect(X, 776.0f, X + Width, 846.0f);
+				}
+			}
 		}
 		break;
 	}
@@ -4815,6 +4884,997 @@ int32 UChaosImpactMenuWidget::PaintMovieRoom(const FGeometry& Design, FSlateWind
 	return Layer + 320;
 }
 
+// ---------------------------------------------------------------------------------------------------- リプレイ (VS menu)
+
+namespace
+{
+	/**
+	 * The replay list's places. Lying: the rows on the left (5 a page, arrows beside them when there are more), the chosen
+	 * one's card on the right (its stage, who played) with 再生 and 保存 / 削除 under it, the way back and the bar along the
+	 * bottom. Upright: the card on top with its buttons, the rows under it, the bar, the way back.
+	 */
+	namespace ReplayListLayout
+	{
+		constexpr int32 Rows = 5;
+		FSlateRect Row(const bool bUpright, const int32 Visible)
+		{
+			return bUpright ? FSlateRect(60, 760 + Visible * 100, 780, 850 + Visible * 100) : FSlateRect(110, 180 + Visible * 104, 900, 272 + Visible * 104);
+		}
+		FSlateRect Up(const bool bUpright) { return bUpright ? FSlateRect(796, 760, 840, 850) : FSlateRect(920, 180, 964, 272); }
+		FSlateRect Down(const bool bUpright) { return bUpright ? FSlateRect(796, 1160, 840, 1250) : FSlateRect(920, 596, 964, 688); }
+		FSlateRect Card(const bool bUpright) { return bUpright ? FSlateRect(60, 236, 840, 640) : FSlateRect(1000, 180, 1490, 600); }
+		/** How tall the card's stage picture is. */
+		float PictureH(const bool bUpright) { return bUpright ? 236.0f : 276.0f; }
+		FSlateRect Play(const bool bUpright) { return bUpright ? FSlateRect(60, 656, 440, 736) : FSlateRect(1000, 616, 1236, 696); }
+		FSlateRect Side(const bool bUpright) { return bUpright ? FSlateRect(460, 656, 840, 736) : FSlateRect(1254, 616, 1490, 696); }
+		FSlateRect Back(const bool bUpright) { return bUpright ? FSlateRect(60, 1440, 400, 1520) : FSlateRect(110, 718, 400, 790); }
+		FSlateRect Bar(const bool bUpright) { return bUpright ? FSlateRect(60, 1290, 840, 1400) : FSlateRect(430, 718, 1490, 790); }
+	}
+
+	FString ReplayLength(const float Seconds)
+	{
+		const int32 Whole = FMath::Max(0, FMath::RoundToInt(Seconds));
+		return FString::Printf(TEXT("%d:%02d"), Whole / 60, Whole % 60);
+	}
+
+	/** The VS menu's lean (its tiles' slant), round the middle of a box. */
+	FGeometry ReplayLean(const FGeometry& Parent, const float X, const float Y, const float W, const float H, const float Scale = 1.0f)
+	{
+		const FSlateRenderTransform Render(TMatrix2x2<float>(Scale, 0.0f, Scale * -0.12f, Scale));
+		return Parent.MakeChild(FVector2f(W, H), FSlateLayoutTransform(FVector2f(X, Y)), Render, FVector2f(0.5f, 0.5f));
+	}
+
+	TArray<FVector2D> ReplayBox(const float X, const float Y, const float W, const float H)
+	{
+		return {FVector2D(X, Y), FVector2D(X + W, Y), FVector2D(X + W, Y + H), FVector2D(X, Y + H)};
+	}
+
+	/** A picture filling a box, cut to the box's shape from its middle (not squashed). */
+	void ReplayPicture(const ChaosImpactPaint::FPainter& P, const FSlateBrush& Brush, const float X, const float Y, const float W, const float H,
+		const FLinearColor& Tint)
+	{
+		FSlateBrush Cut = Brush;
+		const float Picture = Brush.ImageSize.Y > 0.0 ? static_cast<float>(Brush.ImageSize.X / Brush.ImageSize.Y) : 16.0f / 9.0f;
+		const float Want = W / FMath::Max(H, 1.0f);
+		const float U = Want < Picture ? Want / Picture : 1.0f;
+		const float V = Want < Picture ? 1.0f : Picture / Want;
+		Cut.SetUVRegion(FBox2f(FVector2f(0.5f - U * 0.5f, 0.5f - V * 0.5f), FVector2f(0.5f + U * 0.5f, 0.5f + V * 0.5f)));
+		FSlateDrawElement::MakeBox(P.Elements, P.Layer, P.Geometry.ToPaintGeometry(FVector2f(W, H), FSlateLayoutTransform(FVector2f(X, Y))), &Cut,
+			ESlateDrawEffect::None, WithAlpha(Tint, Tint.A * P.Alpha));
+	}
+
+	/** A small crown (its base at Base, Size wide). */
+	void ReplayCrown(const ChaosImpactPaint::FPainter& P, const FVector2D& Base, const float Size, const FLinearColor& Color)
+	{
+		const float S = Size * 0.5f;
+		ChaosImpactPaint::HudPoly(P, {Base + FVector2D(-S, 0.0), Base + FVector2D(-S, -S * 0.95f), Base + FVector2D(-S * 0.5f, -S * 0.45f),
+			Base + FVector2D(0.0, -S * 1.15f), Base + FVector2D(S * 0.5f, -S * 0.45f), Base + FVector2D(S, -S * 0.95f), Base + FVector2D(S, 0.0)},
+			ChaosImpactPaint::SolidFill(Color), 1);
+	}
+
+	/** A player's face: their character's picture in a frame (gold for the winner), or their initial on their colour. */
+	void ReplayFace(const ChaosImpactPaint::FPainter& P, const float X, const float Y, const float Size, const int32 Character, const FString& Name,
+		const FLinearColor& Side, const bool bWinner)
+	{
+		namespace CP = ChaosImpactPaint;
+		const float Rim = FMath::Max(2.0f, Size * 0.08f);
+		CP::RoundedBox(P, X - Rim, Y - Rim, Size + Rim * 2.0f, Size + Rim * 2.0f, Size * 0.22f, bWinner ? CP::Gold : CP::Navy);
+		CP::RoundedBox(CP::HudAbove(P, 1), X, Y, Size, Size, Size * 0.18f, FMath::Lerp(FLinearColor(0.06f, 0.08f, 0.16f, 1.0f), Side, 0.45f));
+		if (const FSlateBrush* Face = Character >= 0 ? ChaosImpactCollectionPaint::GetCharacterPicture(Character) : nullptr)
+		{
+			FSlateDrawElement::MakeBox(P.Elements, P.Layer + 2, P.Geometry.ToPaintGeometry(FVector2f(Size, Size), FSlateLayoutTransform(FVector2f(X, Y))), Face,
+				ESlateDrawEffect::None, WithAlpha(FLinearColor::White, P.Alpha));
+		}
+		else
+		{
+			const FString Initial = Name.Left(1);
+			CP::HudAbove(P, 2).Text(Initial, X + Size * 0.5f, Y + Size * 0.12f, Size * 0.55f, CP::Paper, CP::ETextAlign::Center, TEXT("Black"));
+		}
+		if (bWinner)
+		{
+			ReplayCrown(CP::HudAbove(P, 3), FVector2D(X + Size * 0.5f, Y - Rim - 1.0f), Size * 0.62f, CP::Gold);
+		}
+	}
+
+	/** A small rounded chip with a word (returns its width). */
+	float ReplayChip(const ChaosImpactPaint::FPainter& P, const float X, const float Y, const FString& Word, const float Size, const FLinearColor& Fill,
+		const FLinearColor& WordColor)
+	{
+		namespace CP = ChaosImpactPaint;
+		const float W = CP::HudMeasure(Word, Size, TEXT("Bold")) + Size * 1.2f;
+		const float H = Size * 1.55f;
+		CP::RoundedBox(P, X, Y, W, H, H * 0.5f, Fill);
+		CP::HudAbove(P, 1).Text(Word, X + W * 0.5f, Y + (H - Size * 1.38f) * 0.5f, Size, WordColor, CP::ETextAlign::Center, TEXT("Bold"));
+		return W;
+	}
+
+	/** The buttons' signs: play, save (into a tray), delete (a bin), cancel (a cross), up / down. */
+	void ReplaySign(const ChaosImpactPaint::FPainter& P, const FString& Kind, const FVector2D& At, const float R, const FLinearColor& Color)
+	{
+		namespace CP = ChaosImpactPaint;
+		if (Kind == TEXT("play") || Kind == TEXT("up") || Kind == TEXT("down"))
+		{
+			const FVector2D A = Kind == TEXT("play") ? FVector2D(-R * 0.55f, -R * 0.75f) : Kind == TEXT("up") ? FVector2D(-R * 0.8f, R * 0.45f) : FVector2D(-R * 0.8f, -R * 0.45f);
+			const FVector2D B = Kind == TEXT("play") ? FVector2D(R * 0.8f, 0.0) : Kind == TEXT("up") ? FVector2D(0.0, -R * 0.6f) : FVector2D(0.0, R * 0.6f);
+			const FVector2D C = Kind == TEXT("play") ? FVector2D(-R * 0.55f, R * 0.75f) : Kind == TEXT("up") ? FVector2D(R * 0.8f, R * 0.45f) : FVector2D(R * 0.8f, -R * 0.45f);
+			CP::HudPoly(P, {At + A, At + B, At + C}, CP::SolidFill(Color), 1);
+		}
+		else if (Kind == TEXT("save"))
+		{
+			P.Box(static_cast<float>(At.X) - R * 0.14f, static_cast<float>(At.Y) - R * 0.85f, R * 0.28f, R * 0.75f, Color);
+			CP::HudPoly(P, {At + FVector2D(-R * 0.48f, -R * 0.2f), At + FVector2D(R * 0.48f, -R * 0.2f), At + FVector2D(0.0, R * 0.32f)}, CP::SolidFill(Color), 1);
+			P.Box(static_cast<float>(At.X) - R * 0.85f, static_cast<float>(At.Y) + R * 0.55f, R * 1.7f, R * 0.22f, Color);
+			P.Box(static_cast<float>(At.X) - R * 0.85f, static_cast<float>(At.Y) + R * 0.2f, R * 0.22f, R * 0.5f, Color);
+			P.Box(static_cast<float>(At.X) + R * 0.63f, static_cast<float>(At.Y) + R * 0.2f, R * 0.22f, R * 0.5f, Color);
+		}
+		else if (Kind == TEXT("delete"))
+		{
+			P.Box(static_cast<float>(At.X) - R * 0.8f, static_cast<float>(At.Y) - R * 0.62f, R * 1.6f, R * 0.2f, Color);
+			P.Box(static_cast<float>(At.X) - R * 0.25f, static_cast<float>(At.Y) - R * 0.82f, R * 0.5f, R * 0.22f, Color);
+			CP::HudPoly(P, {At + FVector2D(-R * 0.62f, -R * 0.32f), At + FVector2D(R * 0.62f, -R * 0.32f), At + FVector2D(R * 0.5f, R * 0.85f),
+				At + FVector2D(-R * 0.5f, R * 0.85f)}, CP::SolidFill(Color), 1);
+			for (int32 Line = -1; Line <= 1; ++Line)
+			{
+				CP::HudAbove(P, 1).Box(static_cast<float>(At.X) + Line * R * 0.28f - R * 0.05f, static_cast<float>(At.Y) - R * 0.15f, R * 0.1f, R * 0.85f,
+					WithAlpha(CP::Navy, 0.8f));
+			}
+		}
+		else if (Kind == TEXT("cancel"))
+		{
+			P.Line(At + FVector2D(-R * 0.6f, -R * 0.6f), At + FVector2D(R * 0.6f, R * 0.6f), Color, R * 0.3f);
+			P.Line(At + FVector2D(R * 0.6f, -R * 0.6f), At + FVector2D(-R * 0.6f, R * 0.6f), Color, R * 0.3f);
+		}
+	}
+}
+
+void UChaosImpactMenuWidget::RefreshReplayRows()
+{
+	ReplayRows.Reset();
+	if (const UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this))
+	{
+		// The last battle first while it is not saved (保存 is offered on it), then the saved ones, newest first.
+		FChaosImpactReplayInfo Last;
+		if (Replays->GetLast(Last) && !Last.bSaved)
+		{
+			ReplayRows.Add(Last);
+		}
+		ReplayRows.Append(Replays->ListSaved());
+	}
+	ReplayPick = FMath::Clamp(ReplayPick, 0, FMath::Max(0, ReplayRows.Num() - 1));
+	constexpr int32 Shown = ReplayListLayout::Rows;
+	ReplayTop = FMath::Clamp(ReplayTop, 0, FMath::Max(0, ReplayRows.Num() - Shown));
+	// (The chosen row always on the page.)
+	if (ReplayPick < ReplayTop)
+	{
+		ReplayTop = ReplayPick;
+	}
+	else if (ReplayPick >= ReplayTop + Shown)
+	{
+		ReplayTop = ReplayPick - Shown + 1;
+	}
+}
+
+void UChaosImpactMenuWidget::OpenReplayList()
+{
+	bReplayConfirm = false;
+	ReplayTop = 0;
+	ReplayPick = 0;
+	ReplayPickedAt = FPlatformTime::Seconds();
+	RefreshReplayRows();
+	// Back from watching one: on that one again.
+	if (const UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this))
+	{
+		const FString Watched = Replays->GetLastWatched();
+		const int32 Found = ReplayRows.IndexOfByPredicate([&Watched](const FChaosImpactReplayInfo& Row) { return Row.Id == Watched; });
+		if (Found != INDEX_NONE)
+		{
+			ReplayPick = Found;
+			RefreshReplayRows();
+		}
+	}
+}
+
+int32 UChaosImpactMenuWidget::ReplayEntryOf(const FString& Detail) const
+{
+	return Entries.IndexOfByPredicate([&Detail](const FMenuEntry& Entry) { return Entry.Detail == Detail; });
+}
+
+int32 UChaosImpactMenuWidget::ReplayRowOf(const int32 EntryIndex) const
+{
+	return Entries.IsValidIndex(EntryIndex) && Entries[EntryIndex].Detail.StartsWith(TEXT("rp_row_"))
+		? FCString::Atoi(*Entries[EntryIndex].Detail.RightChop(7)) : INDEX_NONE;
+}
+
+void UChaosImpactMenuWidget::BuildReplayListEntries()
+{
+	const bool bUpright = IsPortraitCanvas();
+	const int32 Shown = FMath::Min(ReplayListLayout::Rows, ReplayRows.Num() - ReplayTop);
+	for (int32 Visible = 0; Visible < Shown; ++Visible)
+	{
+		const int32 Row = ReplayTop + Visible;
+		Entries.Add({ReplayListLayout::Row(bUpright, Visible), ReplayRows[Row].Rule, FString::Printf(TEXT("rp_row_%d"), Row), TEXT(""),
+			ReplayRows[Row].bSaved ? Gold : Ice});
+	}
+	const FChaosImpactReplayInfo* Picked = ReplayRows.IsValidIndex(ReplayPick) ? &ReplayRows[ReplayPick] : nullptr;
+	// 再生 and the other button: 削除 (a saved one), 保存 (the last battle); asking about 削除, 削除する and やめる.
+	FMenuEntry Play{ReplayListLayout::Play(bUpright), bReplayConfirm ? TEXT("削除する") : TEXT("再生"), TEXT("rp_play"), TEXT(""), bReplayConfirm ? Fire : Gold};
+	Play.bDisabled = !Picked;
+	Entries.Add(Play);
+	const UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this);
+	const int32 SavedCount = ReplayRows.FilterByPredicate([](const FChaosImpactReplayInfo& Row) { return Row.bSaved; }).Num();
+	const bool bLastRow = Picked && !Picked->bSaved;
+	const bool bFull = SavedCount >= UChaosImpactReplaySubsystem::MaxSaved;
+	FMenuEntry Side{ReplayListLayout::Side(bUpright), bReplayConfirm ? TEXT("やめる") : bLastRow ? (bFull ? TEXT("保存がいっぱい") : TEXT("保存"))
+		: TEXT("削除"), TEXT("rp_side"), TEXT(""), bReplayConfirm ? Muted : bLastRow ? Ice : Fire};
+	Side.bDisabled = !Picked || !Replays || (!bReplayConfirm && bLastRow && bFull);
+	Entries.Add(Side);
+	Entries.Add({ReplayListLayout::Back(bUpright), TEXT("VSモードへ"), TEXT("back"), TEXT(""), Muted});
+	if (ReplayRows.Num() > ReplayListLayout::Rows)
+	{
+		FMenuEntry Up{ReplayListLayout::Up(bUpright), TEXT("前へ"), TEXT("rp_up"), TEXT(""), Ice};
+		Up.bDisabled = ReplayTop <= 0;
+		Entries.Add(Up);
+		FMenuEntry Down{ReplayListLayout::Down(bUpright), TEXT("次へ"), TEXT("rp_down"), TEXT(""), Ice};
+		Down.bDisabled = ReplayTop + ReplayListLayout::Rows >= ReplayRows.Num();
+		Entries.Add(Down);
+	}
+}
+
+void UChaosImpactMenuWidget::ScrollReplayRows(const int32 Rows)
+{
+	const int32 Was = ReplayTop;
+	ReplayTop = FMath::Clamp(ReplayTop + Rows, 0, FMath::Max(0, ReplayRows.Num() - ReplayListLayout::Rows));
+	if (ReplayTop == Was)
+	{
+		return;
+	}
+	// (The cursor on a row stays where it is on the screen: the rows move under it, and the one under it is chosen.)
+	const int32 Visible = ReplayRowOf(SelectedIndex) != INDEX_NONE ? SelectedIndex : INDEX_NONE;
+	RefreshEntries();
+	if (Visible != INDEX_NONE && ReplayRowOf(Visible) != INDEX_NONE)
+	{
+		SelectedIndex = Visible;
+		PickReplayRow(ReplayRowOf(Visible));
+	}
+	SelectedIndex = FMath::Clamp(SelectedIndex, 0, Entries.Num() - 1);
+	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiMove);
+}
+
+void UChaosImpactMenuWidget::PickReplayRow(const int32 Row)
+{
+	if (Row == ReplayPick || !ReplayRows.IsValidIndex(Row))
+	{
+		return;
+	}
+	ReplayPick = Row;
+	ReplayPickedAt = FPlatformTime::Seconds();
+	bReplayConfirm = false;
+	// (再生 / 保存 / 削除 follow the chosen one.)
+	const int32 Keep = SelectedIndex;
+	RefreshEntries();
+	SelectedIndex = FMath::Clamp(Keep, 0, Entries.Num() - 1);
+}
+
+void UChaosImpactMenuWidget::NavigateReplayList(const FKey Key)
+{
+	const bool bLeft = Key == EKeys::Left || Key == EKeys::Gamepad_DPad_Left;
+	const bool bRight = Key == EKeys::Right || Key == EKeys::Gamepad_DPad_Right;
+	const bool bUp = Key == EKeys::Up || Key == EKeys::Gamepad_DPad_Up;
+	const bool bDown = Key == EKeys::Down || Key == EKeys::Gamepad_DPad_Down;
+	const bool bUpright = IsPortraitCanvas();
+	const int32 Play = ReplayEntryOf(TEXT("rp_play"));
+	const int32 Side = ReplayEntryOf(TEXT("rp_side"));
+	const int32 Back = ReplayEntryOf(TEXT("back"));
+	const int32 Shown = FMath::Min(ReplayListLayout::Rows, ReplayRows.Num() - ReplayTop);
+	const auto PickedVisible = [this, Shown]() { return FMath::Clamp(ReplayPick - ReplayTop, 0, FMath::Max(0, Shown - 1)); };
+	if (ReplayRowOf(SelectedIndex) != INDEX_NONE)
+	{
+		// On the rows: up and down through them (the list scrolling at its ends; below the last, VSモードへ; upright, above
+		// the first, the buttons over the list), across to 再生.
+		if (bUp)
+		{
+			if (SelectedIndex > 0) { --SelectedIndex; }
+			else if (ReplayTop > 0) { ScrollReplayRows(-1); return; }
+			else if (bUpright) { SelectedIndex = Entries[Play].bDisabled ? Side : Play; return; }
+		}
+		else if (bDown)
+		{
+			if (SelectedIndex < Shown - 1) { ++SelectedIndex; }
+			else if (ReplayTop + Shown < ReplayRows.Num()) { ScrollReplayRows(1); return; }
+			else { SelectedIndex = Back; }
+		}
+		else if (bRight)
+		{
+			PickReplayRow(ReplayRowOf(SelectedIndex));
+			SelectedIndex = Entries[Play].bDisabled ? Side : Play;
+			return;
+		}
+		PickReplayRow(ReplayRowOf(SelectedIndex));
+		return;
+	}
+	if (SelectedIndex == Play || SelectedIndex == Side)
+	{
+		if (bLeft && SelectedIndex == Side) { SelectedIndex = Play; }
+		else if (bRight && SelectedIndex == Play) { SelectedIndex = Side; }
+		else if (bUpright ? bDown : (bLeft || bUp)) { SelectedIndex = Shown > 0 ? PickedVisible() : Back; }
+		else if (!bUpright && bDown) { SelectedIndex = Back; }
+		return;
+	}
+	if (SelectedIndex == Back)
+	{
+		if (bUp) { SelectedIndex = Shown > 0 ? Shown - 1 : Play; if (Shown > 0) { PickReplayRow(ReplayRowOf(SelectedIndex)); } }
+		else if (bRight && !bUpright) { SelectedIndex = Play; }
+		return;
+	}
+	// The scroll arrows (a mouse's or a finger's): back onto the rows.
+	SelectedIndex = Shown > 0 ? PickedVisible() : Back;
+}
+
+void UChaosImpactMenuWidget::ConfirmReplayList()
+{
+	if (!Entries.IsValidIndex(SelectedIndex))
+	{
+		return;
+	}
+	// (A copy: choosing a row builds the entries again.)
+	const FMenuEntry Entry = Entries[SelectedIndex];
+	UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this);
+	const auto Deny = [this]() { ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiDeny); };
+	if (Entry.Detail == TEXT("back"))
+	{
+		GoBack();
+		return;
+	}
+	if (Entry.Detail == TEXT("rp_up") || Entry.Detail == TEXT("rp_down"))
+	{
+		if (Entry.bDisabled) { Deny(); return; }
+		ScrollReplayRows(Entry.Detail == TEXT("rp_up") ? -ReplayListLayout::Rows : ReplayListLayout::Rows);
+		return;
+	}
+	const int32 Row = ReplayRowOf(SelectedIndex);
+	if (Row != INDEX_NONE && bPointerConfirm && Row != ReplayPick)
+	{
+		// A click or a tap on another row chooses it (its card beside the list); one more plays it.
+		PickReplayRow(Row);
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiSelect);
+		return;
+	}
+	if (Row != INDEX_NONE)
+	{
+		PickReplayRow(Row);
+	}
+	if (Entry.bDisabled || !Replays || !ReplayRows.IsValidIndex(ReplayPick))
+	{
+		Deny();
+		return;
+	}
+	const FChaosImpactReplayInfo Picked = ReplayRows[ReplayPick];
+	const bool bPlay = Row != INDEX_NONE || Entry.Detail == TEXT("rp_play");
+	if (bReplayConfirm)
+	{
+		// 削除する / やめる.
+		bReplayConfirm = false;
+		if (Entry.Detail == TEXT("rp_play"))
+		{
+			Replays->Delete(Picked.Id);
+			ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiErase);
+			RefreshReplayRows();
+			ReplayPickedAt = FPlatformTime::Seconds();
+			RefreshEntries();
+			SelectedIndex = ReplayRows.IsEmpty() ? ReplayEntryOf(TEXT("back")) : FMath::Clamp(ReplayPick - ReplayTop, 0, Entries.Num() - 1);
+			return;
+		}
+		ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiBack);
+		RefreshEntries();
+		SelectedIndex = ReplayEntryOf(TEXT("rp_side"));
+		return;
+	}
+	if (bPlay)
+	{
+		if (Replays->Play(this, Picked.Id))
+		{
+			ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiStart);
+		}
+		else
+		{
+			Deny();
+		}
+		return;
+	}
+	if (!Picked.bSaved)
+	{
+		// 保存: the last battle into the saved ones (it stays in the list, now among them).
+		const UChaosImpactReplaySubsystem::ESaveResult Result = Replays->SaveLast();
+		ChaosImpactSfx::Play2D(this, Result == UChaosImpactReplaySubsystem::ESaveResult::Saved ? EChaosImpactSfx::UiReady : EChaosImpactSfx::UiDeny);
+		const FString Id = Picked.Id;
+		RefreshReplayRows();
+		ReplayPick = FMath::Max(0, ReplayRows.IndexOfByPredicate([&Id](const FChaosImpactReplayInfo& Info) { return Info.Id == Id; }));
+		RefreshReplayRows();
+		ReplayPickedAt = FPlatformTime::Seconds();
+		RefreshEntries();
+		SelectedIndex = ReplayEntryOf(TEXT("rp_side"));
+		return;
+	}
+	// 削除: asked first (it cannot be undone), the cursor on やめる.
+	bReplayConfirm = true;
+	ReplayPickedAt = FPlatformTime::Seconds();
+	ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiOpen);
+	RefreshEntries();
+	SelectedIndex = ReplayEntryOf(TEXT("rp_side"));
+}
+
+const FSlateBrush* UChaosImpactMenuWidget::ReplayStagePicture(const FChaosImpactReplayInfo& Info) const
+{
+	const TArray<FSlateBrush>& Brushes = Info.bDuel ? DuelShotBrushes : StageShotBrushes;
+	return Brushes.IsValidIndex(Info.StageIndex) && Brushes[Info.StageIndex].GetResourceObject() ? &Brushes[Info.StageIndex] : nullptr;
+}
+
+FString UChaosImpactMenuWidget::ReplayEntryKind(const int32 Index) const
+{
+	// The bar's words for what the cursor is on (ChaosImpactModeMenu::Detail).
+	if (!Entries.IsValidIndex(Index))
+	{
+		return FString();
+	}
+	const FMenuEntry& Entry = Entries[Index];
+	if (ReplayRowOf(Index) != INDEX_NONE)
+	{
+		return TEXT("replay_row");
+	}
+	if (Entry.Detail == TEXT("rp_play"))
+	{
+		return bReplayConfirm ? TEXT("replay_yes") : TEXT("replay_play");
+	}
+	if (Entry.Detail == TEXT("rp_side"))
+	{
+		return bReplayConfirm ? TEXT("replay_no") : Entry.bDisabled ? TEXT("replay_full")
+			: ReplayRows.IsValidIndex(ReplayPick) && !ReplayRows[ReplayPick].bSaved ? TEXT("replay_save") : TEXT("replay_delete");
+	}
+	if (Entry.Detail == TEXT("rp_up") || Entry.Detail == TEXT("rp_down"))
+	{
+		return TEXT("replay_page");
+	}
+	return TEXT("replayback");
+}
+
+int32 UChaosImpactMenuWidget::PaintStageSelect(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer, const float T) const
+{
+	namespace CP = ChaosImpactPaint;
+	PaintHeader(Design, Elements, Layer, TEXT("STAGE SELECT"), T);
+	const bool bUpright = IsPortraitCanvas();
+	const double NowSeconds = FPlatformTime::Seconds();
+	const float Now = static_cast<float>(NowSeconds);
+	const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 4.0f);
+	const AChaosImpactPlayerController* Controller = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
+	const bool bDuelCards = IsDuelStageSelect();
+	// (The cards: every stage, then おまかせ; after them the way back and the button that chooses.)
+	const int32 Cards = FMath::Max(Entries.Num() - 2, 1);
+	const int32 Stages = FMath::Max(Cards - 1, 1);
+	if (SelectedIndex >= 0 && SelectedIndex < Cards && SelectedIndex != StagePreview)
+	{
+		StagePreview = SelectedIndex;
+		StagePreviewAt = NowSeconds;
+	}
+	const int32 Shown = FMath::Clamp(StagePreview, 0, Cards - 1);
+	const auto ShotOf = [this, bDuelCards](const int32 Index) -> const FSlateBrush*
+	{
+		const TArray<TObjectPtr<UTexture2D>>& Shots = bDuelCards ? DuelShots : StageShots;
+		const TArray<FSlateBrush>& Brushes = bDuelCards ? DuelShotBrushes : StageShotBrushes;
+		return Shots.IsValidIndex(Index) && Shots[Index] && Brushes.IsValidIndex(Index) ? &Brushes[Index] : nullptr;
+	};
+
+	// The rules just chosen, as a reminder of what the stage is for.
+	if (Controller)
+	{
+		const FChaosImpactMatchRules& Rules = Controller->GetPendingMatchRules();
+		const float ChipIn = EaseOut((T - 0.1f) / 0.3f);
+		const FGeometry ChipSide = bUpright ? MoveDesign(Design, FVector2D(770.0, 96.0), FVector2D(110.0, 152.0), 1.0f) : Design;
+		const FMenuPainter Chip{MakeSkewed(ChipSide, 770.0f + (1.0f - ChipIn) * 80.0f, 96.0f, 680.0f, 70.0f, -0.3f), Elements, Layer, ChipIn};
+		Chip.Box(0.0f, 0.0f, 680.0f, 70.0f, FLinearColor(0.012f, 0.016f, 0.03f, 0.92f));
+		Chip.Box(0.0f, 0.0f, 10.0f, 70.0f, Rules.bSpectate ? Ice : Gold);
+		const FString About = Rules.bTournament || Rules.bDuel
+			? FString::Printf(TEXT("%s%s"), *ChaosImpactMatch::DescribeRule(Rules), Rules.bTournament ? TEXT(" ・ おまかせ：試合ごとに抽選") : TEXT(""))
+			: FString::Printf(TEXT("%s%s ・ %d分 ・ CPU %d人%s"), Rules.bSpectate ? TEXT("観戦 ・ ") : TEXT(""),
+				*ChaosImpactMatch::DescribeRule(Rules), Rules.Minutes, Rules.CPUCount,
+				Rules.CPUCount > 0 ? *FString::Printf(TEXT("（%s）"), ChaosImpactMatch::GetCPULevelName(Rules.CPULevel)) : TEXT(""));
+		Chip.Text(About, 346.0f, 18.0f, ChaosImpactPaint::HudFit(About, 24.0f, 640.0f, TEXT("Bold")), Paper, ETextAlign::Center, TEXT("Bold"));
+	}
+
+	int32 TopLayer = Layer + 10;
+	// ---- The stage shown large: its picture, what kind of stage and which of how many, its name and a line about it.
+	{
+		const FSlateRect Box = StageSelectLayout::Preview(bUpright);
+		const float W = Box.Right - Box.Left, H = Box.Bottom - Box.Top;
+		const float In = EaseOut((T - 0.04f) / 0.35f);
+		const float Swap = EaseOut(static_cast<float>(NowSeconds - StagePreviewAt) / 0.24f);
+		const bool bRandom = Shown >= Stages;
+		// (おまかせ: the stages' pictures going by, one after another.)
+		const int32 Pictured = bRandom ? static_cast<int32>(NowSeconds / 0.42) % Stages : Shown;
+		const FLinearColor Accent = Entries.IsValidIndex(Shown) ? Entries[Shown].Accent : Gold;
+		const FGeometry Panel = ReplayLean(Design, Box.Left - (1.0f - In) * 90.0f + (1.0f - Swap) * 16.0f, Box.Top, W, H);
+		const CP::FPainter P{Panel, Elements, TopLayer, In};
+		P.Box(12.0f, 14.0f, W, H, FLinearColor(0.0f, 0.0f, 0.0f, 0.5f));
+		CP::HudPoly(CP::HudAbove(P, 1), ReplayBox(-4.0f, -4.0f, W + 8.0f, H + 8.0f), CP::SolidFill(CP::Navy), 1);
+		CP::HudPoly(CP::HudAbove(P, 2), ReplayBox(0.0f, 0.0f, W, H), CP::MakeFill(FLinearColor(0.05f, 0.07f, 0.15f, 1.0f), FLinearColor(0.012f, 0.016f, 0.04f, 1.0f)));
+		const CP::FPainter Pic = CP::HudAbove(P, 3);
+		if (const FSlateBrush* Shot = ShotOf(Pictured))
+		{
+			const float Light = bRandom ? 0.42f : 1.0f;
+			ReplayPicture(Pic, *Shot, 0.0f, 0.0f, W, H, FLinearColor(Light, Light, Light, bRandom ? 1.0f : Swap));
+		}
+		// The picture darkening toward its foot, where the name stands; a line of the card's colour along its top.
+		CP::HudPoly(CP::HudAbove(P, 5), ReplayBox(0.0f, H * 0.46f, W, H * 0.54f), CP::MakeFill(FLinearColor(0.0f, 0.0f, 0.02f, 0.0f), FLinearColor(0.0f, 0.0f, 0.03f, 0.94f)), 6);
+		const CP::FPainter Over = CP::HudAbove(P, 7);
+		Over.Box(0.0f, 0.0f, W, 6.0f, Accent);
+		Over.Box(0.0f, H - 6.0f, W * (0.25f + 0.75f * Swap), 6.0f, WithAlpha(Accent, 0.85f));
+		float ChipX = 18.0f;
+		ChipX += ReplayChip(Over, ChipX, 20.0f, bDuelCards ? TEXT("1対1ステージ") : TEXT("8人ステージ"), bUpright ? 18.0f : 17.0f, WithAlpha(Accent, 0.94f), CP::Ink) + 8.0f;
+		if (!bDuelCards && !bRandom)
+		{
+			ChipX += ReplayChip(Over, ChipX, 20.0f, TEXT("バトルロイヤル対応"), bUpright ? 18.0f : 17.0f, FLinearColor(0.0f, 0.0f, 0.03f, 0.74f), Paper) + 8.0f;
+		}
+		const FString Count = bRandom ? FString(TEXT("?")) : FString::Printf(TEXT("%d"), Shown + 1);
+		const FString Of = FString::Printf(TEXT("/ %d"), Stages);
+		const float OfW = CP::HudMeasure(Of, 20.0f, TEXT("Black"));
+		Over.Text(Of, W - 22.0f, 30.0f, 20.0f, WithAlpha(Paper, 0.75f), CP::ETextAlign::Right, TEXT("Black"));
+		CP::HudText3D(Over, Count, W - 30.0f - OfW, 10.0f, 40.0f, Accent, CP::ETextAlign::Right);
+		// Its name large. (No line about the stage under it: the user, 2026-12-02, 「ステージ名の下の説明みたいなのいらない」. Only
+		// おまかせ in a tournament says how it works: a new draw each match.)
+		const FString Name = bRandom ? FString(TEXT("おまかせ")) : bDuelCards ? FString(ChaosImpactMatch::GetDuelStageName(Shown))
+			: FString(ChaosImpactMatch::GetStageName(Shown)).IsEmpty() ? ChaosImpactMatch::GetStageLabel(Shown)
+			: FString::Printf(TEXT("%s"), ChaosImpactMatch::GetStageName(Shown));
+		const FString Small = bRandom ? FString(TEXT("RANDOM")) : bDuelCards ? FString::Printf(TEXT("1v1 STAGE %d"), Shown + 1) : ChaosImpactMatch::GetStageLabel(Shown);
+		const bool bEachMatch = Controller && Controller->GetPendingMatchRules().bTournament;
+		const FString Note = bRandom && bEachMatch ? FString(TEXT("試合ごとに、ちがうステージをくじで決める")) : FString();
+		const float NameSize = CP::HudFit(Name, bUpright ? 54.0f : 62.0f, W - 60.0f, TEXT("BlackItalic"));
+		const float Foot = H - (Note.IsEmpty() ? 36.0f : 70.0f);
+		Over.Text(Small, 26.0f, Foot - NameSize * 1.38f - 26.0f, 20.0f, WithAlpha(Accent, 0.95f), CP::ETextAlign::Left, TEXT("Black"));
+		CP::HudText3D(Over, Name, 24.0f + (1.0f - Swap) * 24.0f, Foot - NameSize * 1.38f, NameSize, Paper, CP::ETextAlign::Left);
+		if (!Note.IsEmpty())
+		{
+			Over.Text(Note, 28.0f, H - 60.0f, CP::HudFit(Note, bUpright ? 22.0f : 23.0f, W - 56.0f, TEXT("Bold")), WithAlpha(Paper, 0.88f), CP::ETextAlign::Left, TEXT("Bold"));
+		}
+		if (bRandom)
+		{
+			// A great question mark over the pictures going by, rocking a little.
+			const float Rock = FMath::Sin(Now * 2.2f) * 10.0f;
+			CP::HudText3D(CP::HudAbove(Over, 1), TEXT("？"), W * 0.5f + Rock, H * 0.12f, H * 0.42f, Paper, CP::ETextAlign::Center);
+		}
+		TopLayer += 12;
+	}
+
+	// ---- The small cards, the button that chooses, the way back.
+	for (int32 Index = 0; Index < Entries.Num(); ++Index)
+	{
+		const FMenuEntry& Entry = Entries[Index];
+		const float X = Entry.Rect.Left, Y = Entry.Rect.Top, W = Entry.Rect.Right - Entry.Rect.Left, H = Entry.Rect.Bottom - Entry.Rect.Top;
+		const float Blend = EaseOut(SelectBlend.IsValidIndex(Index) ? SelectBlend[Index] : (Index == SelectedIndex ? 1.0f : 0.0f));
+		const bool bPressed = PressedIndex == Index;
+		const float In = EaseOut((T - 0.1f - 0.035f * Index) / 0.32f);
+		const int32 EntryLayer = TopLayer + Index * 16;
+		if (Entry.Detail == TEXT("stageback"))
+		{
+			ChaosImpactModeMenu::FTile Tile;
+			Tile.Rect = Entry.Rect.OffsetBy(FVector2D(0.0f, (1.0f - In) * 60.0f));
+			Tile.Name = Entry.Title;
+			Tile.Kind = TEXT("stageback");
+			Tile.Accent = Entry.Accent;
+			ChaosImpactModeMenu::PaintTile(Design, Elements, EntryLayer, Tile, Blend, bPressed, In, T);
+			continue;
+		}
+		if (Entry.Detail == TEXT("stagego"))
+		{
+			// このステージで決定: a broad gold bar, a start sign on it.
+			const FGeometry Box = ReplayLean(Design, X + (1.0f - In) * 70.0f, Y - 4.0f * Blend, W, H, bPressed ? 0.97f : 1.0f + 0.02f * Blend);
+			const CP::FPainter P{Box, Elements, EntryLayer, In};
+			P.Box(8.0f, 9.0f, W, H, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+			if (Blend > 0.01f)
+			{
+				CP::HudPoly(P, ReplayBox(-5.0f, -5.0f, W + 10.0f, H + 10.0f), CP::SolidFill(WithAlpha(Paper, Blend * (0.6f + 0.35f * Pulse))), 1);
+			}
+			CP::HudPoly(CP::HudAbove(P, 1), ReplayBox(0.0f, 0.0f, W, H), CP::MakeFill(FMath::Lerp(FLinearColor(0.75f, 0.5f, 0.05f, 1.0f), FLinearColor(1.0f, 0.8f, 0.2f, 1.0f), Blend),
+				FMath::Lerp(FLinearColor(0.42f, 0.22f, 0.02f, 1.0f), FLinearColor(0.85f, 0.5f, 0.05f, 1.0f), Blend)));
+			const CP::FPainter Up = CP::HudAbove(P, 2);
+			Up.Box(0.0f, 0.0f, W, 4.0f, WithAlpha(Paper, 0.55f));
+			const float Size = CP::HudFit(Entry.Title, H >= 76.0f ? 30.0f : 26.0f, W - 110.0f, TEXT("BlackItalic"));
+			ReplaySign(CP::HudAbove(Up, 1), TEXT("play"), FVector2D(46.0f, H * 0.5f), H * 0.2f, CP::Ink);
+			CP::HudAbove(Up, 1).Text(Entry.Title, 84.0f, (H - Size * 1.38f) * 0.5f, Size, CP::Ink, CP::ETextAlign::Left, TEXT("BlackItalic"));
+			continue;
+		}
+		// A stage's card: its picture, its name under; the one shown large stays framed while the cursor is elsewhere.
+		const bool bRandom = Index >= Stages;
+		const bool bShown = Index == Shown;
+		const float LabelH = bUpright ? 36.0f : 22.0f;
+		const float PicH = H - LabelH;
+		const FGeometry Box = ReplayLean(Design, X + (1.0f - In) * 60.0f, Y - 5.0f * Blend, W, H, bPressed ? 0.96f : 1.0f + 0.05f * Blend);
+		const CP::FPainter P{Box, Elements, EntryLayer + (Blend > 0.01f ? 8 : 0), In};
+		P.Box(6.0f, 7.0f, W, H, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+		if (Blend > 0.01f)
+		{
+			CP::HudPoly(P, ReplayBox(-5.0f, -5.0f, W + 10.0f, H + 10.0f), CP::SolidFill(WithAlpha(Gold, Blend * (0.6f + 0.35f * Pulse))), 1);
+		}
+		else if (bShown)
+		{
+			CP::HudPoly(P, ReplayBox(-3.0f, -3.0f, W + 6.0f, H + 6.0f), CP::SolidFill(WithAlpha(Paper, 0.85f)), 1);
+		}
+		CP::HudPoly(CP::HudAbove(P, 1), ReplayBox(0.0f, 0.0f, W, H), CP::MakeFill(FLinearColor(0.06f, 0.08f, 0.17f, 1.0f), FLinearColor(0.012f, 0.016f, 0.04f, 1.0f)));
+		const CP::FPainter Up = CP::HudAbove(P, 2);
+		const float Light = Blend > 0.3f || bShown ? 1.0f : 0.72f;
+		if (bRandom)
+		{
+			CP::HudPoly(Up, ReplayBox(0.0f, 0.0f, W, PicH), CP::MakeFill(FLinearColor(0.2f, 0.12f, 0.42f, 1.0f), FLinearColor(0.04f, 0.03f, 0.12f, 1.0f)));
+			// (Dice dots in its corners, the question mark in its middle.)
+			for (int32 Dot = 0; Dot < 4; ++Dot)
+			{
+				CP::RoundedBox(CP::HudAbove(Up, 1), Dot % 2 ? W - 20.0f : 10.0f, Dot / 2 ? PicH - 20.0f : 10.0f, 10.0f, 10.0f, 5.0f, WithAlpha(Paper, 0.35f + 0.25f * Light));
+			}
+			CP::HudText3D(CP::HudAbove(Up, 1), TEXT("？"), W * 0.5f, PicH * 0.5f - PicH * 0.42f, PicH * 0.6f, WithAlpha(Paper, Light), CP::ETextAlign::Center);
+		}
+		else if (const FSlateBrush* Shot = ShotOf(Index))
+		{
+			ReplayPicture(Up, *Shot, 0.0f, 0.0f, W, PicH, FLinearColor(Light, Light, Light, 1.0f));
+		}
+		else
+		{
+			const FString Number = FString::Printf(TEXT("%d"), Index + 1);
+			CP::HudAbove(Up, 1).Text(Number, W * 0.5f, PicH * 0.14f, PicH * 0.52f, WithAlpha(Paper, 0.25f), CP::ETextAlign::Center, TEXT("BlackItalic"));
+		}
+		const CP::FPainter Over = CP::HudAbove(Up, 2);
+		Over.Box(0.0f, 0.0f, W, 3.0f, Entry.Accent);
+		Over.Box(0.0f, PicH, W, LabelH, FLinearColor(0.0f, 0.0f, 0.03f, 0.92f));
+		Over.Box(0.0f, PicH, 4.0f, LabelH, Entry.Accent);
+		const float NameSize = CP::HudFit(Entry.Title, bUpright ? 21.0f : 14.0f, W - 16.0f, TEXT("Bold"));
+		CP::HudAbove(Over, 1).Text(Entry.Title, W * 0.5f + 2.0f, PicH + (LabelH - NameSize * 1.38f) * 0.5f, NameSize, WithAlpha(Paper, Blend > 0.3f || bShown ? 1.0f : 0.8f),
+			CP::ETextAlign::Center, TEXT("Bold"));
+	}
+	TopLayer += Entries.Num() * 16 + 10;
+
+	// The bar: what the cursor is on, and (not by touch) the keys.
+	const FSlateRect Bar = StageSelectLayout::Bar(bUpright);
+	if (Entries.IsValidIndex(SelectedIndex) && Bar.Right > Bar.Left)
+	{
+		const EChaosImpactDevice Device = ChaosImpactHints::GetDevice(GetOwningPlayer());
+		const float BarIn = EaseOut((T - 0.35f) / 0.35f);
+		const bool bTouchKeys = IsPhoneLayout() && !ChaosImpactHints::IsPad(Device);
+		ChaosImpactModeMenu::FTile Tile;
+		Tile.Rect = Entries[SelectedIndex].Rect;
+		Tile.Name = Entries[SelectedIndex].Title;
+		Tile.Kind = Entries[SelectedIndex].Detail == TEXT("stage") ? (SelectedIndex >= Stages ? FString(TEXT("stagerandom")) : FString(TEXT("stage"))) : Entries[SelectedIndex].Detail;
+		Tile.Accent = Entries[SelectedIndex].Accent;
+		ChaosImpactModeMenu::SetPhone(IsPhoneLayout());
+		ChaosImpactModeMenu::PaintInfoBar(Design, Elements, TopLayer, Tile, Bar.OffsetBy(FVector2D((1.0f - BarIn) * 80.0f, 0.0f)),
+			bTouchKeys ? FString() : ChaosImpactHints::Confirm(Device), bTouchKeys ? FString() : ChaosImpactHints::Back(Device), BarIn, T);
+		TopLayer += 20;
+	}
+	return TopLayer + 10;
+}
+
+int32 UChaosImpactMenuWidget::PaintReplayList(const FGeometry& Design, FSlateWindowElementList& Elements, const int32 Layer, const float T) const
+{
+	namespace CP = ChaosImpactPaint;
+	PaintHeader(Design, Elements, Layer, TEXT("REPLAY"), T);
+	const bool bUpright = IsPortraitCanvas();
+	const float Now = static_cast<float>(FPlatformTime::Seconds());
+	const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 4.0f);
+	const int32 Saved = ReplayRows.FilterByPredicate([](const FChaosImpactReplayInfo& Row) { return Row.bSaved; }).Num();
+
+	// How many are kept, of 30: the number and a gauge, at the header's end.
+	{
+		const float Right = bUpright ? 840.0f : 1490.0f;
+		const float Top = bUpright ? 170.0f : 104.0f;
+		const CP::FPainter G{Design, Elements, Layer + 4, EaseOut((T - 0.2f) / 0.3f)};
+		const FString Number = FString::Printf(TEXT("%d"), Saved);
+		const FString Of = FString::Printf(TEXT("/ %d"), UChaosImpactReplaySubsystem::MaxSaved);
+		const float OfW = CP::HudMeasure(Of, 20.0f, TEXT("Black"));
+		G.Text(Of, Right, Top + 12.0f, 20.0f, WithAlpha(Paper, 0.7f), CP::ETextAlign::Right, TEXT("Black"));
+		CP::HudText3D(G, Number, Right - OfW - 16.0f, Top - 4.0f, 34.0f, Saved >= UChaosImpactReplaySubsystem::MaxSaved ? Fire : Gold, CP::ETextAlign::Right);
+		const float NumberW = CP::HudMeasure(Number, 34.0f, TEXT("BlackItalic"));
+		G.Text(TEXT("保存したリプレイ"), Right - OfW - NumberW - 30.0f, Top + 12.0f, 18.0f, WithAlpha(Paper, 0.8f), CP::ETextAlign::Right, TEXT("Bold"));
+		const float GaugeW = 260.0f;
+		for (int32 Tick = 0; Tick < UChaosImpactReplaySubsystem::MaxSaved; ++Tick)
+		{
+			const float TW = GaugeW / UChaosImpactReplaySubsystem::MaxSaved;
+			G.Box(Right - GaugeW + Tick * TW, Top + 44.0f, TW - 2.0f, 6.0f, Tick < Saved ? Gold : FLinearColor(0.2f, 0.24f, 0.36f, 0.8f));
+		}
+	}
+
+	if (ReplayRows.IsEmpty())
+	{
+		// Nothing yet: where they come from, under a turning replay sign.
+		const FSlateRect First = ReplayListLayout::Row(bUpright, 0);
+		const FSlateRect Box(First.Left, bUpright ? 236.0f : First.Top, bUpright ? 840.0f : 1490.0f, bUpright ? 1250.0f : 600.0f);
+		const float W = Box.Right - Box.Left, H = Box.Bottom - Box.Top;
+		const float In = EaseOut(T / 0.35f);
+		const FGeometry Panel = ReplayLean(Design, Box.Left + (1.0f - In) * 60.0f, Box.Top, W, H);
+		const CP::FPainter P{Panel, Elements, Layer + 10, In};
+		P.Box(10.0f, 12.0f, W, H, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+		CP::HudPoly(P, ReplayBox(0.0f, 0.0f, W, H), CP::MakeFill(FLinearColor(0.05f, 0.07f, 0.15f, 0.96f), FLinearColor(0.012f, 0.016f, 0.04f, 0.96f)));
+		const CP::FPainter Up = CP::HudAbove(P, 1);
+		Up.Box(0.0f, 0.0f, 10.0f, H, FLinearColor(0.66f, 0.46f, 1.0f, 1.0f));
+		const FVector2D Mid(W * 0.5f, H * 0.5f - 70.0f);
+		// (Kept within a turn: a clock this large loses the arc's points.)
+		const float Turn = FMath::Fmod(Now * 40.0f, 360.0f);
+		Up.Arc(Mid, 54.0f, Turn + 40.0f, Turn + 330.0f, WithAlpha(Paper, 0.35f), 8.0f);
+		ReplaySign(Up, TEXT("play"), Mid, 30.0f, WithAlpha(FLinearColor(0.66f, 0.46f, 1.0f, 1.0f), 0.8f));
+		const FString Line1 = TEXT("まだリプレイがありません");
+		const FString Line2 = TEXT("VSのバトルが終わると、そのバトルがここに入ります");
+		const FString Line3 = TEXT("結果画面の「リプレイを保存」か、ここの「保存」で残せます（30件まで）");
+		CP::HudText3D(Up, Line1, W * 0.5f, H * 0.5f + 10.0f, CP::HudFit(Line1, 38.0f, W - 80.0f, TEXT("BlackItalic")), Paper, CP::ETextAlign::Center);
+		Up.Text(Line2, W * 0.5f, H * 0.5f + 82.0f, CP::HudFit(Line2, 20.0f, W - 80.0f, TEXT("Bold")), WithAlpha(Paper, 0.75f), CP::ETextAlign::Center, TEXT("Bold"));
+		Up.Text(Line3, W * 0.5f, H * 0.5f + 116.0f, CP::HudFit(Line3, 18.0f, W - 80.0f, TEXT("Bold")), WithAlpha(Paper, 0.6f), CP::ETextAlign::Center, TEXT("Bold"));
+	}
+
+	int32 TopLayer = Layer + 20;
+	for (int32 Index = 0; Index < Entries.Num(); ++Index)
+	{
+		const FMenuEntry& Entry = Entries[Index];
+		const float X = Entry.Rect.Left, Y = Entry.Rect.Top, W = Entry.Rect.Right - Entry.Rect.Left, H = Entry.Rect.Bottom - Entry.Rect.Top;
+		const float Blend = EaseOut(SelectBlend.IsValidIndex(Index) ? SelectBlend[Index] : (Index == SelectedIndex ? 1.0f : 0.0f));
+		const bool bPressed = PressedIndex == Index;
+		const float In = EaseOut((T - 0.08f - 0.05f * Index) / 0.35f);
+		const int32 Row = ReplayRowOf(Index);
+		const int32 EntryLayer = Layer + 20 + Index * 24;
+		TopLayer = FMath::Max(TopLayer, EntryLayer + 24);
+		if (Entry.Detail == TEXT("back"))
+		{
+			ChaosImpactModeMenu::FTile Tile;
+			Tile.Rect = Entry.Rect.OffsetBy(FVector2D(0.0f, (1.0f - In) * 60.0f));
+			Tile.Name = Entry.Title;
+			Tile.Kind = TEXT("replayback");
+			Tile.Accent = Entry.Accent;
+			ChaosImpactModeMenu::PaintTile(Design, Elements, EntryLayer, Tile, Blend, bPressed, In, T);
+			continue;
+		}
+		const FGeometry Box = ReplayLean(Design, X + (1.0f - In) * 70.0f + (Row != INDEX_NONE ? 14.0f * Blend : 0.0f), Y, W, H, bPressed ? 0.97f : 1.0f);
+		const CP::FPainter P{Box, Elements, EntryLayer, In};
+		if (Row != INDEX_NONE)
+		{
+			// A row: the stage's picture, the rule big, the stage / when / how long, the faces of who played (the winner crowned).
+			const FChaosImpactReplayInfo& Info = ReplayRows[Row];
+			const bool bPick = Row == ReplayPick;
+			P.Box(8.0f, 9.0f, W, H, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+			if (Blend > 0.01f)
+			{
+				CP::HudPoly(P, ReplayBox(-5.0f, -5.0f, W + 10.0f, H + 10.0f), CP::SolidFill(WithAlpha(Gold, Blend * (0.55f + 0.35f * Pulse))), 1);
+			}
+			const FLinearColor Top = bPick ? FLinearColor(0.12f, 0.17f, 0.36f, 0.98f) : FLinearColor(0.05f, 0.07f, 0.14f, 0.96f);
+			CP::HudPoly(CP::HudAbove(P, 1), ReplayBox(0.0f, 0.0f, W, H), CP::MakeFill(Top, FLinearColor(0.012f, 0.016f, 0.04f, 0.97f)));
+			const CP::FPainter Up = CP::HudAbove(P, 2);
+			const float TH = H - 14.0f;
+			const float TW = TH * 16.0f / 9.0f;
+			if (const FSlateBrush* Shot = ReplayStagePicture(Info))
+			{
+				ReplayPicture(Up, *Shot, 14.0f, 7.0f, TW, TH, FLinearColor(1.0f, 1.0f, 1.0f, bPick || Blend > 0.5f ? 1.0f : 0.75f));
+			}
+			else
+			{
+				Up.Box(14.0f, 7.0f, TW, TH, FMath::Lerp(FLinearColor(0.04f, 0.05f, 0.1f, 1.0f), Entry.Accent, 0.25f));
+			}
+			const CP::FPainter Over = CP::HudAbove(P, 3);
+			Over.Box(0.0f, 0.0f, 8.0f, H, Entry.Accent);
+			Over.Outline(14.0f, 7.0f, TW, TH, WithAlpha(Paper, 0.25f + 0.5f * Blend), 2.0f);
+			if (Blend > 0.01f)
+			{
+				// (Chosen: a play sign over its picture.)
+				const FVector2D Mid(14.0f + TW * 0.5f, 7.0f + TH * 0.5f);
+				Over.Disc(Mid, 22.0f * Blend, WithAlpha(CP::Navy, 0.7f * Blend));
+				ReplaySign(CP::HudAbove(Over, 1), TEXT("play"), Mid + FVector2D(2.0, 0.0), 13.0f * Blend, WithAlpha(Gold, Blend));
+			}
+			// The faces on the right (up to 6; the rest a number).
+			const int32 Faces = FMath::Min(Info.Players.Num(), 6);
+			const float FaceSize = 30.0f;
+			const float FaceStep = 33.0f;
+			const float FacesW = Faces > 0 ? (Faces - 1) * FaceStep + FaceSize : 0.0f;
+			const float FacesX = W - 18.0f - FacesW - (Info.Players.Num() > 6 ? 34.0f : 0.0f);
+			for (int32 Face = 0; Face < Faces; ++Face)
+			{
+				const bool bWinner = !Info.Winner.IsEmpty() && Info.Players[Face] == Info.Winner;
+				const int32 Character = Info.Characters.IsValidIndex(Face) ? Info.Characters[Face] : INDEX_NONE;
+				const int32 Team = Info.Teams.IsValidIndex(Face) ? Info.Teams[Face] : INDEX_NONE;
+				ReplayFace(CP::HudAbove(Over, 2), FacesX + Face * FaceStep, H - FaceSize - 12.0f, FaceSize, Character, Info.Players[Face],
+					Team >= 0 ? ChaosImpactMatch::GetTeamColor(Team) : Muted, bWinner);
+			}
+			if (Info.Players.Num() > 6)
+			{
+				Over.Text(FString::Printf(TEXT("+%d"), Info.Players.Num() - 6), W - 18.0f, H - FaceSize - 8.0f, 18.0f, WithAlpha(Paper, 0.8f), CP::ETextAlign::Right, TEXT("Black"));
+			}
+			// The words.
+			const float TextX = 14.0f + TW + 18.0f;
+			const float TextW = FacesX - TextX - 14.0f;
+			CP::HudText3D(Over, Info.Rule, TextX, 8.0f, CP::HudFit(Info.Rule, 27.0f, TextW, TEXT("BlackItalic")), Paper, CP::ETextAlign::Left);
+			const FString Line = FString::Printf(TEXT("%s　%s"), *Info.Stage, *Info.When.ToString(TEXT("%m/%d %H:%M")));
+			Over.Text(Line, TextX, H - 32.0f, CP::HudFit(Line, 17.0f, TextW, TEXT("Bold")), WithAlpha(Paper, 0.72f), CP::ETextAlign::Left, TEXT("Bold"));
+			// Top right: how long, and a mark on the last battle (not saved yet).
+			float ChipX = W - 16.0f;
+			const FString Length = ReplayLength(Info.Seconds);
+			ChipX -= CP::HudMeasure(Length, 14.0f, TEXT("Bold")) + 14.0f * 1.2f;
+			ReplayChip(Over, ChipX, 9.0f, Length, 14.0f, FLinearColor(0.0f, 0.0f, 0.02f, 0.7f), Paper);
+			if (!Info.bSaved)
+			{
+				const FString Mark = TEXT("前回のバトル");
+				ChipX -= CP::HudMeasure(Mark, 14.0f, TEXT("Bold")) + 14.0f * 1.2f + 6.0f;
+				ReplayChip(Over, ChipX, 9.0f, Mark, 14.0f, WithAlpha(Ice, 0.85f + 0.15f * Pulse), Paper);
+			}
+			continue;
+		}
+		// A button: 再生, 保存 / 削除, 削除する / やめる, the page arrows.
+		const bool bArrow = Entry.Detail == TEXT("rp_up") || Entry.Detail == TEXT("rp_down");
+		const FLinearColor Accent = Entry.Accent;
+		P.Box(7.0f, 8.0f, W, H, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+		if (Entry.bDisabled)
+		{
+			CP::HudPoly(CP::HudAbove(P, 1), ReplayBox(0.0f, 0.0f, W, H), CP::SolidFill(FLinearColor(0.05f, 0.055f, 0.075f, 0.92f)), 1);
+		}
+		else
+		{
+			CP::HudPoly(CP::HudAbove(P, 1), ReplayBox(0.0f, 0.0f, W, H), CP::MakeFill(FMath::Lerp(FLinearColor(0.06f, 0.08f, 0.16f, 0.97f), Accent, 0.45f),
+				FMath::Lerp(FLinearColor(0.01f, 0.014f, 0.035f, 0.97f), Accent, 0.18f)));
+			// Chosen: filling white from the left.
+			CP::HudAbove(P, 2).Box(0.0f, 0.0f, W * Blend, H, WithAlpha(Paper, 0.96f));
+			CP::HudAbove(P, 3).Box(0.0f, H - 5.0f, W, 5.0f, WithAlpha(Accent, 0.9f));
+		}
+		const FLinearColor Words = Entry.bDisabled ? WithAlpha(Paper, 0.3f) : FMath::Lerp(Paper, CP::Ink, Blend);
+		const FString Sign = bArrow ? (Entry.Detail == TEXT("rp_up") ? TEXT("up") : TEXT("down"))
+			: Entry.Detail == TEXT("rp_play") ? (bReplayConfirm ? TEXT("delete") : TEXT("play"))
+			: bReplayConfirm ? TEXT("cancel") : Entry.Title == TEXT("削除") ? TEXT("delete") : TEXT("save");
+		if (bArrow)
+		{
+			ReplaySign(CP::HudAbove(P, 4), Sign, FVector2D(W * 0.5f, H * 0.5f), 14.0f, Entry.bDisabled ? WithAlpha(Paper, 0.25f) : Words);
+			continue;
+		}
+		const float SignR = H * 0.2f;
+		const float Size = CP::HudFit(Entry.Title, 30.0f, W - SignR * 2.0f - 46.0f, TEXT("BlackItalic"));
+		const float LabelW = CP::HudMeasure(Entry.Title, Size, TEXT("BlackItalic"));
+		const float GroupW = SignR * 2.0f + 12.0f + LabelW;
+		const float GX = (W - GroupW) * 0.5f;
+		ReplaySign(CP::HudAbove(P, 4), Sign, FVector2D(GX + SignR, H * 0.5f - 2.0f), SignR,
+			Entry.bDisabled ? WithAlpha(Paper, 0.25f) : FMath::Lerp(Accent == Muted ? Paper : FMath::Lerp(Accent, Paper, 0.35f), CP::Ink, Blend));
+		CP::HudAbove(P, 4).Text(Entry.Title, GX + SignR * 2.0f + 12.0f, (H - Size * 1.38f) * 0.5f - 2.0f, Size, Words, CP::ETextAlign::Left, TEXT("BlackItalic"));
+	}
+
+	if (ReplayRows.IsValidIndex(ReplayPick))
+	{
+		// The chosen one's card: its stage big (the rule over it), then who played, the winner crowned.
+		const FChaosImpactReplayInfo& Info = ReplayRows[ReplayPick];
+		const FSlateRect Card = ReplayListLayout::Card(bUpright);
+		const float W = Card.Right - Card.Left, H = Card.Bottom - Card.Top;
+		const float PH = ReplayListLayout::PictureH(bUpright);
+		const float In = EaseOut((T - 0.12f) / 0.35f);
+		const float Swap = EaseOut(static_cast<float>(FPlatformTime::Seconds() - ReplayPickedAt) / 0.22f);
+		const FGeometry Box = ReplayLean(Design, Card.Left + (1.0f - In) * 80.0f + (1.0f - Swap) * 18.0f, Card.Top, W, H);
+		const CP::FPainter P{Box, Elements, TopLayer, In};
+		P.Box(10.0f, 12.0f, W, H, FLinearColor(0.0f, 0.0f, 0.0f, 0.5f));
+		CP::HudPoly(CP::HudAbove(P, 1), ReplayBox(-3.0f, -3.0f, W + 6.0f, H + 6.0f), CP::SolidFill(CP::Navy), 1);
+		CP::HudPoly(CP::HudAbove(P, 2), ReplayBox(0.0f, 0.0f, W, H), CP::MakeFill(FLinearColor(0.05f, 0.07f, 0.15f, 0.98f), FLinearColor(0.012f, 0.016f, 0.04f, 0.98f)));
+		const CP::FPainter Pic = CP::HudAbove(P, 3);
+		if (const FSlateBrush* Shot = ReplayStagePicture(Info))
+		{
+			ReplayPicture(Pic, *Shot, 0.0f, 0.0f, W, PH, FLinearColor(1.0f, 1.0f, 1.0f, Swap));
+		}
+		else
+		{
+			Pic.Box(0.0f, 0.0f, W, PH, FLinearColor(0.08f, 0.1f, 0.2f, 1.0f));
+			CP::HudAbove(Pic, 1).Text(Info.Stage, W * 0.5f, PH * 0.3f, CP::HudFit(Info.Stage, 60.0f, W - 40.0f, TEXT("BlackItalic")), WithAlpha(Paper, 0.12f),
+				CP::ETextAlign::Center, TEXT("BlackItalic"));
+		}
+		// The picture darkening toward its foot, where the rule stands.
+		CP::HudPoly(CP::HudAbove(P, 5), ReplayBox(0.0f, PH * 0.38f, W, PH * 0.62f),
+			CP::MakeFill(FLinearColor(0.0f, 0.0f, 0.02f, 0.0f), FLinearColor(0.0f, 0.0f, 0.03f, 0.92f)), 6);
+		const CP::FPainter Over = CP::HudAbove(P, 7);
+		Over.Box(0.0f, 0.0f, W, 5.0f, Info.bSaved ? Gold : Ice);
+		// Chips over the picture: saved or not, where it was played, 1v1; how long on the right.
+		float ChipX = 16.0f;
+		ChipX += ReplayChip(Over, ChipX, 16.0f, Info.bSaved ? TEXT("保存ずみ") : TEXT("未保存"), 16.0f,
+			Info.bSaved ? WithAlpha(Gold, 0.92f) : WithAlpha(Ice, 0.92f), Info.bSaved ? CP::Ink : Paper) + 8.0f;
+		ChipX += ReplayChip(Over, ChipX, 16.0f, Info.bOnline ? TEXT("通信") : TEXT("ローカル"), 16.0f, FLinearColor(0.0f, 0.0f, 0.03f, 0.72f), Paper) + 8.0f;
+		if (Info.bDuel)
+		{
+			ReplayChip(Over, ChipX, 16.0f, TEXT("1対1"), 16.0f, FLinearColor(0.0f, 0.0f, 0.03f, 0.72f), Paper);
+		}
+		const FString Length = ReplayLength(Info.Seconds);
+		const float LengthW = CP::HudMeasure(Length, 20.0f, TEXT("Black"));
+		CP::RoundedBox(Over, W - 34.0f - LengthW - 30.0f, 12.0f, LengthW + 46.0f, 34.0f, 17.0f, FLinearColor(0.0f, 0.0f, 0.03f, 0.78f));
+		ReplaySign(CP::HudAbove(Over, 1), TEXT("play"), FVector2D(W - 34.0f - LengthW - 10.0f, 29.0f), 8.0f, Gold);
+		CP::HudAbove(Over, 1).Text(Length, W - 22.0f, 14.0f, 20.0f, Paper, CP::ETextAlign::Right, TEXT("Black"));
+		const float RuleSize = CP::HudFit(Info.Rule, bUpright ? 40.0f : 38.0f, W - 40.0f, TEXT("BlackItalic"));
+		CP::HudText3D(Over, Info.Rule, 20.0f, PH - 46.0f - RuleSize * 1.38f, RuleSize, Paper, CP::ETextAlign::Left);
+		const FString Under = FString::Printf(TEXT("%s　・　%s"), *Info.Stage, *Info.When.ToString(TEXT("%Y/%m/%d %H:%M")));
+		Over.Text(Under, 22.0f, PH - 34.0f, CP::HudFit(Under, 18.0f, W - 44.0f, TEXT("Bold")), WithAlpha(Paper, 0.85f), CP::ETextAlign::Left, TEXT("Bold"));
+		if (bReplayConfirm)
+		{
+			// The question, over where the players are.
+			const float QY = PH + 10.0f;
+			const float QH = H - PH - 20.0f;
+			CP::HudPoly(Over, ReplayBox(12.0f, QY, W - 24.0f, QH), CP::SolidFill(FLinearColor(0.42f, 0.03f, 0.06f, 0.75f + 0.15f * Pulse)), 1);
+			ReplaySign(CP::HudAbove(Over, 1), TEXT("delete"), FVector2D(48.0f, QY + QH * 0.5f), 20.0f, Paper);
+			const FString Ask = TEXT("このリプレイを削除しますか？");
+			const FString Note = TEXT("削除すると元に戻せません");
+			CP::HudText3D(CP::HudAbove(Over, 1), Ask, 84.0f, QY + QH * 0.5f - 38.0f, CP::HudFit(Ask, 26.0f, W - 120.0f, TEXT("BlackItalic")), Paper);
+			CP::HudAbove(Over, 1).Text(Note, 86.0f, QY + QH * 0.5f + 6.0f, CP::HudFit(Note, 17.0f, W - 120.0f, TEXT("Bold")), WithAlpha(Paper, 0.85f),
+				CP::ETextAlign::Left, TEXT("Bold"));
+		}
+		else
+		{
+			// Who played: a face and a name each (two columns lying, four upright), the winner in gold under a crown.
+			// (Bigger while there are few: the rows share the room under the picture.)
+			const int32 Columns = bUpright ? 4 : 2;
+			const int32 Most = 8;
+			const float ColW = (W - 40.0f) / Columns;
+			const int32 RowsUsed = FMath::Max(1, FMath::DivideAndRoundUp(FMath::Min(Info.Players.Num(), Most), Columns));
+			const float RowH = FMath::Min(bUpright ? 70.0f : 58.0f, (H - PH - 30.0f) / RowsUsed);
+			const float Face = FMath::Min(RowH - 12.0f, 44.0f);
+			for (int32 Name = 0; Name < FMath::Min(Info.Players.Num(), Most); ++Name)
+			{
+				const bool bWinner = !Info.Winner.IsEmpty() && Info.Players[Name] == Info.Winner;
+				const bool bMore = Name == Most - 1 && Info.Players.Num() > Most;
+				const FString Shown = bMore ? FString::Printf(TEXT("ほか%d人"), Info.Players.Num() - Most + 1) : Info.Players[Name];
+				const float NX = 20.0f + (Name % Columns) * ColW;
+				// (The block in the middle of the room under the picture.)
+				const float NY = PH + 18.0f + FMath::Max(0.0f, (H - PH - 30.0f - RowsUsed * RowH) * 0.5f) + (Name / Columns) * RowH + (RowH - 12.0f - Face) * 0.5f;
+				const int32 Team = Info.Teams.IsValidIndex(Name) ? Info.Teams[Name] : INDEX_NONE;
+				const FLinearColor Side = Team >= 0 ? ChaosImpactMatch::GetTeamColor(Team) : Muted;
+				if (!bMore)
+				{
+					ReplayFace(Over, NX, NY, Face, Info.Characters.IsValidIndex(Name) ? Info.Characters[Name] : INDEX_NONE, Info.Players[Name], Side, bWinner);
+				}
+				const FLinearColor NameColor = bWinner ? Gold : Info.Humans.IsValidIndex(Name) && Info.Humans[Name] ? Paper : WithAlpha(Paper, 0.78f);
+				if (bUpright)
+				{
+					Over.Text(Shown, NX + Face + 10.0f, NY + Face * 0.5f - 11.0f, CP::HudFit(Shown, 18.0f, ColW - Face - 16.0f, TEXT("Bold")), NameColor,
+						CP::ETextAlign::Left, TEXT("Bold"));
+				}
+				else
+				{
+					const float NameSize = CP::HudFit(Shown, FMath::Clamp(Face * 0.62f, 17.0f, 24.0f), ColW - Face - 16.0f, TEXT("Bold"));
+					Over.Text(Shown, NX + Face + 12.0f, NY + (Face - NameSize * 1.38f) * 0.5f, NameSize, NameColor, CP::ETextAlign::Left, TEXT("Bold"));
+				}
+			}
+			if (Info.Winner.IsEmpty())
+			{
+				ReplayChip(Over, W - 120.0f, H - 40.0f, TEXT("勝者なし"), 15.0f, FLinearColor(0.0f, 0.0f, 0.03f, 0.7f), WithAlpha(Paper, 0.8f));
+			}
+		}
+		TopLayer += 40;
+	}
+
+	// The page in a long list: a slim track between the arrows.
+	if (ReplayRows.Num() > ReplayListLayout::Rows)
+	{
+		const FSlateRect UpBox = ReplayListLayout::Up(bUpright), DownBox = ReplayListLayout::Down(bUpright);
+		const float TrackTop = UpBox.Bottom + 12.0f, TrackH = DownBox.Top - 12.0f - TrackTop;
+		const float CX = (UpBox.Left + UpBox.Right) * 0.5f;
+		const CP::FPainter S{Design, Elements, TopLayer};
+		CP::RoundedBox(S, CX - 4.0f, TrackTop, 8.0f, TrackH, 4.0f, FLinearColor(0.12f, 0.15f, 0.26f, 0.9f));
+		const float Part = static_cast<float>(ReplayListLayout::Rows) / ReplayRows.Num();
+		const float From = static_cast<float>(ReplayTop) / ReplayRows.Num();
+		CP::RoundedBox(CP::HudAbove(S, 1), CX - 4.0f, TrackTop + TrackH * From, 8.0f, FMath::Max(TrackH * Part, 26.0f), 4.0f, Gold);
+		const FString Page = FString::Printf(TEXT("%d-%d / %d"), ReplayTop + 1, FMath::Min(ReplayTop + ReplayListLayout::Rows, ReplayRows.Num()), ReplayRows.Num());
+		// (Over the list's right end, clear of the header's stripes.)
+		S.Text(Page, bUpright ? 840.0f : ReplayListLayout::Row(bUpright, 0).Right, bUpright ? DownBox.Bottom + 6.0f : ReplayListLayout::Row(bUpright, 0).Top - 30.0f, 17.0f, WithAlpha(Paper, 0.65f), CP::ETextAlign::Right, TEXT("Bold"));
+		TopLayer += 4;
+	}
+
+	// The bar: what the cursor is on, and (not by touch) the keys.
+	if (Entries.IsValidIndex(SelectedIndex))
+	{
+		const EChaosImpactDevice Device = ChaosImpactHints::GetDevice(GetOwningPlayer());
+		const float BarIn = EaseOut((T - 0.35f) / 0.35f);
+		const bool bTouchKeys = IsPhoneLayout() && !ChaosImpactHints::IsPad(Device);
+		ChaosImpactModeMenu::FTile Tile;
+		Tile.Rect = Entries[SelectedIndex].Rect;
+		const int32 Row = ReplayRowOf(SelectedIndex);
+		Tile.Name = Row != INDEX_NONE ? ReplayRows[Row].Rule : Entries[SelectedIndex].Title;
+		Tile.Kind = ReplayEntryKind(SelectedIndex);
+		Tile.Accent = Row != INDEX_NONE ? FLinearColor(0.66f, 0.46f, 1.0f, 1.0f) : Entries[SelectedIndex].Accent;
+		const FSlateRect Bar = ReplayListLayout::Bar(bUpright);
+		ChaosImpactModeMenu::SetPhone(IsPhoneLayout());
+		ChaosImpactModeMenu::PaintInfoBar(Design, Elements, TopLayer, Tile, Bar.OffsetBy(FVector2D((1.0f - BarIn) * 80.0f, 0.0f)),
+			bTouchKeys ? FString() : ChaosImpactHints::Confirm(Device), bTouchKeys ? FString() : ChaosImpactHints::Back(Device), BarIn, T);
+		TopLayer += 20;
+	}
+	return TopLayer + 10;
+}
+
 int32 UChaosImpactMenuWidget::SpatialMove(const int32 From, const bool bLeft, const bool bRight, const bool bUp, const bool bDown) const
 {
 	if (!Entries.IsValidIndex(From) || !(bLeft || bRight || bUp || bDown))
@@ -4881,7 +5941,7 @@ bool UChaosImpactMenuWidget::HasPortraitLayout(const EChaosImpactScreen Which)
 	// The screens laid out upright too (the rest stay landscape, letterboxed, until they are).
 	return Which == EChaosImpactScreen::Title || Which == EChaosImpactScreen::ModeSelect || Which == EChaosImpactScreen::VSSelect
 		|| Which == EChaosImpactScreen::PracticeSelect || Which == EChaosImpactScreen::MyRoom || Which == EChaosImpactScreen::MovieRoom
-		|| Which == EChaosImpactScreen::TrainingSetup || Which == EChaosImpactScreen::CharacterSelect || Which == EChaosImpactScreen::MatchRules
+		|| Which == EChaosImpactScreen::ReplayList || Which == EChaosImpactScreen::TrainingSetup || Which == EChaosImpactScreen::CharacterSelect || Which == EChaosImpactScreen::MatchRules
 		|| Which == EChaosImpactScreen::StageSelect || Which == EChaosImpactScreen::Pause || Which == EChaosImpactScreen::Settings
 		|| Which == EChaosImpactScreen::ColourEdit || Which == EChaosImpactScreen::MyCharaMaker || Which == EChaosImpactScreen::DojoSelect
 		|| Which == EChaosImpactScreen::TourneyEntry
@@ -4905,6 +5965,18 @@ void UChaosImpactMenuWidget::NativeTick(const FGeometry& MyGeometry, const float
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(CIMenuTick);
 	UpdateMenuCanvas(MyGeometry);
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (Screen == EChaosImpactScreen::MatchEnd && !Entries.IsEmpty())
+	{
+		// (リプレイ: 準備中 turns into 保存 as soon as the recording has been written.)
+		const UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this);
+		const FMenuEntry* Save = Entries.FindByPredicate([](const FMenuEntry& Entry) { return Entry.Detail == TEXT("replay_save"); });
+		if (Replays && Save && Save->bDisabled && Save->Title == TEXT("リプレイ準備中") && !Replays->IsRecording())
+		{
+			const int32 Keep = SelectedIndex;
+			BuildEntries();
+			SelectedIndex = FMath::Clamp(Keep, 0, FMath::Max(Entries.Num() - 1, 0));
+		}
+	}
 	// (The menus pause the game: the cursor follows the device from here too.)
 	if (AChaosImpactPlayerController* Player = Cast<AChaosImpactPlayerController>(GetOwningPlayer()))
 	{
@@ -5413,6 +6485,14 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 	{
 		return PaintMovieRoom(DesignGeometry, OutDrawElements, BaseLayer + 2, T);
 	}
+	if (Screen == EChaosImpactScreen::ReplayList)
+	{
+		return PaintReplayList(DesignGeometry, OutDrawElements, BaseLayer + 2, T);
+	}
+	if (Screen == EChaosImpactScreen::StageSelect)
+	{
+		return PaintStageSelect(DesignGeometry, OutDrawElements, BaseLayer + 2, T);
+	}
 	if (Screen == EChaosImpactScreen::Collection && CollectionBoard)
 	{
 		PaintHeader(DesignGeometry, OutDrawElements, BaseLayer + 2, CollectionBoard->GetPageTitle(), T);
@@ -5430,14 +6510,14 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 	}
 	const bool bPhoneLocal = Screen == EChaosImpactScreen::TrainingSetup && Entries.Num() == 3 && Entries[0].Detail == TEXT("play");
 	const bool bKindTiles = Screen == EChaosImpactScreen::ModeSelect || Screen == EChaosImpactScreen::PracticeSelect || Screen == EChaosImpactScreen::MyRoom;
-	if (bKindTiles || (Screen == EChaosImpactScreen::VSSelect && Entries.Num() == 4) || bPhoneLocal)
+	if (bKindTiles || (Screen == EChaosImpactScreen::VSSelect && Entries.Num() >= 4) || bPhoneLocal)
 	{
 		// The online menu's tiles: the chosen one drawn last (its glow over its neighbours), the bar along the bottom.
 		const bool bMode = Screen == EChaosImpactScreen::ModeSelect;
 		ChaosImpactModeMenu::SetPhone(IsPhoneLayout());
 		PaintHeader(DesignGeometry, OutDrawElements, BaseLayer + 2, bMode ? TEXT("MODE SELECT") : Screen == EChaosImpactScreen::PracticeSelect ? TEXT("PRACTICE")
 			: Screen == EChaosImpactScreen::MyRoom ? TEXT("MY ROOM") : bPhoneLocal ? TEXT("VS LOCAL") : TEXT("VS MODE"), T);
-		static const TCHAR* VersusKinds[] = {TEXT("local"), TEXT("online"), TEXT("vsback"), TEXT("tourney")};
+		static const TCHAR* VersusKinds[] = {TEXT("local"), TEXT("online"), TEXT("vsback"), TEXT("tourney"), TEXT("replay")};
 		static const TCHAR* LocalKinds[] = {TEXT("cpuvs"), TEXT("watch"), TEXT("localback")};
 		const auto TileOf = [&](const int32 Index, const FSlateRect& At)
 		{
@@ -5467,6 +6547,9 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 				TileLayer += 10;
 			}
 		}
+		// (2026-12-01, the user: the tiles' words showed through スマホをつなぐ's panel. A tile draws its words and its NEW
+		// up to 91 layers over its own; what comes after the tiles (the bar, the panel, the invitation) starts above them all.)
+		TileLayer += 100;
 		if (Entries.IsValidIndex(SelectedIndex))
 		{
 			// The keys of what this player is using now.
@@ -6153,7 +7236,7 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 			if (bCurrent) { TileText.Text(TEXT("✓"),X + W - 22,Y + 8,22,Gold,ChaosImpactPaint::ETextAlign::Center); }
 		}
 		else if ((Screen == EChaosImpactScreen::ModeSelect || Screen == EChaosImpactScreen::VSSelect
-			|| Screen == EChaosImpactScreen::OnlinePrivate) && (Index < 2 || (Screen == EChaosImpactScreen::VSSelect && Index == 3)))
+			|| Screen == EChaosImpactScreen::OnlinePrivate) && (Index < 2 || (Screen == EChaosImpactScreen::VSSelect && Index >= 3)))
 		{
 			PaintCard(DesignGeometry, OutDrawElements, BaseLayer + 3, Rect, Entry.Number, Entry.Title,
 				Entry.Accent, Blend, bPressed, EntryIn, T, 118.0f, 0);
@@ -6179,7 +7262,7 @@ int32 UChaosImpactMenuWidget::NativePaint(const FPaintArgs& Args, const FGeometr
 			else
 			{
 				PaintCard(DesignGeometry, OutDrawElements, BaseLayer + 3, Rect, Entry.Number, Entry.Title,
-					Entry.Accent, Blend, bPressed, EntryIn, T, 56.0f, 0);
+					Entry.Accent, Blend, bPressed, EntryIn, T, (Rect.Right - Rect.Left) < 400.0f ? 44.0f : 56.0f, 0);
 			}
 		}
 		else if (Screen == EChaosImpactScreen::StageSelect && !IsDuelStageSelect() && Index < ChaosImpactMatch::StageCount)
@@ -6592,6 +7675,10 @@ void UChaosImpactMenuWidget::Navigate(const FKey Key)
 			SelectedIndex = SelectedIndex / TrainingBallColumns >= LastRow ? Back : FMath::Min(SelectedIndex + TrainingBallColumns, Back - 1);
 		}
 	}
+	else if (Screen == EChaosImpactScreen::ReplayList && Key != EKeys::Tab)
+	{
+		NavigateReplayList(Key);
+	}
 	else if (Screen == EChaosImpactScreen::MatchEnd && Key != EKeys::Tab)
 	{
 		NavigateResults(Key);
@@ -6630,37 +7717,70 @@ void UChaosImpactMenuWidget::Navigate(const FKey Key)
 	}
 	else if (Screen == EChaosImpactScreen::StageSelect && Key != EKeys::Tab)
 	{
-		// 3x2 grid of stages (0..2 top row, 3..5 bottom row) above the back button (Stages).
+		// The small cards three to a row (the last of them おまかせ), このステージで決定 under them, the way back under that.
 		const bool bHorizontal = Key == EKeys::Left || Key == EKeys::Right
 			|| Key == EKeys::Gamepad_DPad_Left || Key == EKeys::Gamepad_DPad_Right;
 		const bool bUp = Key == EKeys::Up || Key == EKeys::Gamepad_DPad_Up;
 		const AChaosImpactPlayerController* CardOwner = Cast<AChaosImpactPlayerController>(GetOwningPlayer());
-		const int32 Stages = CardOwner ? CardOwner->GetStageCardCount() : ChaosImpactMatch::StageCount;
-		constexpr int32 Cols = 3;
-		if (bHorizontal)
+		const int32 Stages = CardOwner ? CardOwner->GetStageCardCount() : ChaosImpactMatch::StageCount + 1;
+		const int32 Back = Stages;
+		const int32 Go = Stages + 1;
+		constexpr int32 Cols = StageSelectLayout::Columns;
+		if (SelectedIndex < Stages)
 		{
-			if (SelectedIndex < Stages)
+			LastStageCard = SelectedIndex;
+			if (bHorizontal)
 			{
 				const bool bToLeft = Key == EKeys::Left || Key == EKeys::Gamepad_DPad_Left;
 				const int32 RowStart = (SelectedIndex / Cols) * Cols;
 				const int32 RowCount = FMath::Min(Cols, Stages - RowStart);
 				SelectedIndex = RowStart + (SelectedIndex - RowStart + (bToLeft ? RowCount - 1 : 1)) % RowCount;
 			}
+			else if (bUp)
+			{
+				SelectedIndex = SelectedIndex >= Cols ? SelectedIndex - Cols : Back;
+			}
+			else
+			{
+				SelectedIndex = SelectedIndex + Cols < Stages ? SelectedIndex + Cols : Go;
+			}
 		}
-		else if (SelectedIndex >= Stages)
+		else if (SelectedIndex == Go)
 		{
-			SelectedIndex = bUp ? FMath::Clamp(LastStageCard >= Cols ? LastStageCard : LastStageCard + Cols, 0, Stages - 1)
-				: FMath::Clamp(LastStageCard % Cols, 0, Stages - 1);
-		}
-		else if (bUp)
-		{
-			LastStageCard = SelectedIndex;
-			SelectedIndex = SelectedIndex >= Cols ? SelectedIndex - Cols : Stages;
+			// (Up: back to the card the cursor came down from.)
+			SelectedIndex = bHorizontal || !bUp ? Back : FMath::Clamp(LastStageCard, 0, Stages - 1);
 		}
 		else
 		{
-			LastStageCard = SelectedIndex;
-			SelectedIndex = SelectedIndex + Cols < Stages ? SelectedIndex + Cols : Stages;
+			SelectedIndex = bHorizontal || bUp ? Go : FMath::Clamp(LastStageCard % Cols, 0, Stages - 1);
+		}
+	}
+	else if (Screen == EChaosImpactScreen::VSSelect && Key != EKeys::Tab && Entries.Num() >= 5)
+	{
+		// ローカル / 通信 / トーナメント (リプレイ under it) across, the back button under them; upright, one column (ローカル,
+		// 通信, トーナメント, リプレイ, the back button).
+		const bool bHorizontal = Key == EKeys::Left || Key == EKeys::Right || Key == EKeys::Gamepad_DPad_Left || Key == EKeys::Gamepad_DPad_Right;
+		const bool bForward = Key == EKeys::Right || Key == EKeys::Gamepad_DPad_Right;
+		const bool bUp = Key == EKeys::Up || Key == EKeys::Gamepad_DPad_Up;
+		if (IsPortraitCanvas())
+		{
+			if (!bHorizontal)
+			{
+				const int32 Column[] = {0, 1, 3, 4, 2};
+				int32 At = 0;
+				for (int32 Place = 0; Place < 5; ++Place) { At = Column[Place] == SelectedIndex ? Place : At; }
+				SelectedIndex = Column[(At + (bUp ? 4 : 1)) % 5];
+			}
+		}
+		else if (bHorizontal && SelectedIndex != 2)
+		{
+			const int32 Across[] = {0, 1, 3};
+			const int32 At = SelectedIndex >= 3 ? 2 : SelectedIndex;
+			SelectedIndex = Across[(At + (bForward ? 1 : 2)) % 3];
+		}
+		else if (!bHorizontal)
+		{
+			SelectedIndex = SelectedIndex == 3 ? (bUp ? 2 : 4) : SelectedIndex == 4 ? (bUp ? 3 : 2) : SelectedIndex == 2 ? (bUp ? 0 : 0) : 2;
 		}
 	}
 	else if (Screen == EChaosImpactScreen::VSSelect && Key != EKeys::Tab && Entries.Num() == 4)
@@ -7256,6 +8376,12 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		}
 		return;
 	}
+	if (Screen == EChaosImpactScreen::ReplayList)
+	{
+		// (Its own sound for each: choosing, playing, saving, asking, deleting.)
+		ConfirmReplayList();
+		return;
+	}
 	ChaosImpactSfx::Play2D(this, Entries[SelectedIndex].bDisabled ? EChaosImpactSfx::UiDeny
 		: Screen == EChaosImpactScreen::Title ? EChaosImpactSfx::UiStart : EChaosImpactSfx::UiConfirm);
 	switch (Screen)
@@ -7378,6 +8504,7 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		if (SelectedIndex == 0) { Controller->BeginVersusLocal(); }
 		else if (SelectedIndex == 1) { Controller->BeginVersusOnline(); }
 		else if (SelectedIndex == 3) { Controller->BeginLocalTourney(); }
+		else if (SelectedIndex == 4) { Controller->ShowMenuScreen(EChaosImpactScreen::ReplayList); }
 		else { GoBack(); }
 		break;
 	case EChaosImpactScreen::OnlinePlayers:
@@ -7667,15 +8794,30 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		}
 		break;
 	case EChaosImpactScreen::StageSelect:
-		if (SelectedIndex < Controller->GetStageCardCount())
+	{
+		const int32 Stages = Controller->GetStageCardCount();
+		if (SelectedIndex < Stages)
 		{
+			if (bPointerConfirm && !bStagePressOnPreview)
+			{
+				// A tap on another card shows it large; one more (or このステージで決定) chooses it.
+				StagePreview = SelectedIndex;
+				StagePreviewAt = FPlatformTime::Seconds();
+				ChaosImpactSfx::Play2D(this, EChaosImpactSfx::UiSelect);
+				break;
+			}
 			Controller->ChooseStage(SelectedIndex);
+		}
+		else if (SelectedIndex == Stages + 1)
+		{
+			Controller->ChooseStage(FMath::Clamp(StagePreview, 0, Stages - 1));
 		}
 		else
 		{
 			GoBack();
 		}
 		break;
+	}
 	case EChaosImpactScreen::TeamSelect:
 		if (SelectedIndex == 0)
 		{
@@ -7726,6 +8868,17 @@ void UChaosImpactMenuWidget::ConfirmSelection()
 		else if (Choice == TEXT("rematch"))
 		{
 			Controller->RetryVersusMatch();
+		}
+		else if (Choice == TEXT("replay_save"))
+		{
+			if (UChaosImpactReplaySubsystem* Replays = UChaosImpactReplaySubsystem::Get(this); Replays && !Entries[SelectedIndex].bDisabled)
+			{
+				const bool bSaved = Replays->SaveLast() == UChaosImpactReplaySubsystem::ESaveResult::Saved;
+				ChaosImpactSfx::Play2D(this, bSaved ? EChaosImpactSfx::UiReady : EChaosImpactSfx::UiDeny);
+				const int32 Keep = SelectedIndex;
+				BuildEntries();
+				SelectedIndex = FMath::Clamp(Keep, 0, FMath::Max(Entries.Num() - 1, 0));
+			}
 		}
 		else if (Choice == TEXT("rules"))
 		{
@@ -8017,6 +9170,17 @@ void UChaosImpactMenuWidget::GoBack()
 			break;
 		case EChaosImpactScreen::MovieRoom:
 			Controller->ShowMenuScreen(EChaosImpactScreen::MyRoom);
+			break;
+		case EChaosImpactScreen::ReplayList:
+			if (bReplayConfirm)
+			{
+				// (削除's question: back is やめる.)
+				bReplayConfirm = false;
+				RefreshEntries();
+				SelectedIndex = FMath::Max(0, ReplayEntryOf(TEXT("rp_side")));
+				break;
+			}
+			Controller->ShowMenuScreen(EChaosImpactScreen::VSSelect);
 			break;
 		case EChaosImpactScreen::Pause:
 			if (!PauseConfirm.IsEmpty())
@@ -8429,6 +9593,11 @@ FReply UChaosImpactMenuWidget::NativeOnMouseWheel(const FGeometry& InGeometry, c
 	if (IsSettingsActive())
 	{
 		SettingsScreen->HandleWheel(InMouseEvent.GetWheelDelta());
+		return FReply::Handled();
+	}
+	if (Screen == EChaosImpactScreen::ReplayList)
+	{
+		ScrollReplayRows(InMouseEvent.GetWheelDelta() > 0.0f ? -1 : 1);
 		return FReply::Handled();
 	}
 	return Super::NativeOnMouseWheel(InGeometry, InMouseEvent);
@@ -8904,7 +10073,7 @@ bool UChaosImpactMenuWidget::HasTouchBackButton() const
 	return Controller && Controller->ShouldUseTouchControls() && Screen != EChaosImpactScreen::Title && Screen != EChaosImpactScreen::Playing
 		&& Screen != EChaosImpactScreen::ModeSelect && Screen != EChaosImpactScreen::VSSelect && Screen != EChaosImpactScreen::TrainingSetup
 		&& Screen != EChaosImpactScreen::PracticeSelect && Screen != EChaosImpactScreen::MyRoom && Screen != EChaosImpactScreen::Collection
-		&& Screen != EChaosImpactScreen::MovieRoom
+		&& Screen != EChaosImpactScreen::MovieRoom && Screen != EChaosImpactScreen::ReplayList
 		&& Screen != EChaosImpactScreen::CharacterSelect && Screen != EChaosImpactScreen::Settings && Screen != EChaosImpactScreen::ColourEdit
 		&& Screen != EChaosImpactScreen::MyCharaMaker && SecretChoice == INDEX_NONE
 		&& !IsBoardScreen() && Screen != EChaosImpactScreen::Gallery && Screen != EChaosImpactScreen::DojoSelect
@@ -9099,6 +10268,8 @@ FReply UChaosImpactMenuWidget::NativeOnMouseButtonDown(const FGeometry& InGeomet
 	if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
 	{
 		PressedIndex = HitTestEntry(InGeometry, InMouseEvent.GetScreenSpacePosition());
+		// (Stage select: whether the card pressed is the one already shown large, before the press moves the cursor.)
+		bStagePressOnPreview = Screen != EChaosImpactScreen::StageSelect || PressedIndex == StagePreview;
 		if (PressedIndex != INDEX_NONE)
 		{
 			SelectedIndex = PressedIndex;
@@ -9193,7 +10364,9 @@ FReply UChaosImpactMenuWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry
 		if (bActivate)
 		{
 			SelectedIndex = Released;
+			bPointerConfirm = true;
 			ConfirmSelection();
+			bPointerConfirm = false;
 		}
 		return FReply::Handled().ReleaseMouseCapture();
 	}

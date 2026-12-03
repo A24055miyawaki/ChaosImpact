@@ -5252,6 +5252,7 @@ void AChaosImpactCharacter::UpdateNetPathBuffer(const float DeltaSeconds, const 
 	UWorld* World = GetWorld();
 	UCharacterMovementComponent* Movement = GetCharacterMovement();
 	// Host: the time sent with every position (it changes whenever the character does).
+	// (Not for a replay's recording: its playback smooths the characters itself, without a guest's wait for late packets.)
 	if (HasAuthority() && World && GetNetMode() != NM_Standalone && !GetVelocity().IsNearlyZero(1.0f))
 	{
 		NetPathServerTime = static_cast<float>(World->GetTimeSeconds());

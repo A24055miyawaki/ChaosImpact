@@ -245,6 +245,11 @@ private:
 	FVector BodyPivot = FVector::ZeroVector;
 	/** Distance from the body's centre line a hanging hand keeps, so arms do not sink into the round body. */
 	float BodyRadius = 24.0f;
+	/**
+	 * (2026-12-01) A skinned character whose belly is wider than its shoulders (どんぐりす): how far out from its middle
+	 * (cm) a hanging hand is kept, so it rests beside the belly instead of in it. 0: as the source pose has it.
+	 */
+	float SkinnedHandKeepOut = 0.0f;
 	float RightHandExactWeight = 0.0f;
 	float ArmsRaisedWeight = 0.0f;
 	/** Where a raised arm's hand goes, reaching up and a little out from its shoulder, and which way its elbow points. */

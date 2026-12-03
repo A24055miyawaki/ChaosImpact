@@ -78,4 +78,14 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category="Chaos Impact|Versus Stage")
 	TArray<TObjectPtr<UStaticMeshComponent>> LowCoverBlocks;
+
+public:
+	virtual FStageGrade GetStageGrade() const override;
+
+protected:
+	/** (2026-12-02) Every older stage raised to the new ones' level: the existing pieces' looks, and the added detail. */
+	void ApplyLookUpgrade();
+	/** A stage saved in a level before the look upgrade still carries its old flat material: give it the class's. */
+	void ReassertLookUpgrade();
+	void BuildDetailPass();
 };
